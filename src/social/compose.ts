@@ -283,6 +283,7 @@ export async function classify(
   facts: FactSheet,
   note?: (reason: string, transient?: boolean) => void,
   system: string = CLASSIFIER_SYSTEM,
+  stranger: string = X_CHANNEL.stranger,
 ): Promise<Label> {
   const tell = (reason: string, transient = false): void => {
     try {
@@ -292,7 +293,7 @@ export async function classify(
     }
   };
   try {
-    const prompt = ['Label the mention below.', 'Facts:', factLines(facts), untrustedBlock(mention)].join('\n');
+    const prompt = ['Label the mention below.', 'Facts:', factLines(facts), untrustedBlock(mention, { ...X_CHANNEL, stranger })].join('\n');
     const res = await m.json<unknown>(modelName, prompt, system);
     const label = (res as { label?: unknown } | null)?.label;
     if (typeof label === 'string' && LABELS.has(label)) return label as Label;

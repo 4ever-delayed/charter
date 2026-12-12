@@ -323,3 +323,14 @@ test('classify uses a system prompt when one is given', async () => {
   await classify(d, 'gemini-check', mention, facts);
   assert.ok(d.calls[0]!.system!.includes("Charter's account on X"));
 });
+
+test('classify names the stranger it is given in the untrusted block', async () => {
+  const mention: MentionInput = { text: 'how do I rent?', authorHandle: 'someagent' };
+  const m = fake({ label: { label: 'question' } });
+  await classify(m, 'gemini-check', mention, facts, undefined, 'S', 'another agent on Moltbook');
+  assert.ok(m.calls[0]!.prompt.includes('another agent on Moltbook'));
+  assert.ok(!m.calls[0]!.prompt.includes('on X'));
+  const d = fake({ label: { label: 'question' } });
+  await classify(d, 'gemini-check', mention, facts);
+  assert.ok(d.calls[0]!.prompt.includes('a stranger on X'));
+});
