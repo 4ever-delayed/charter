@@ -224,3 +224,9 @@ test('digits inside a handle are not numbers', () => {
   assert.deepEqual(run('@tester2 Morning.', { replyToHandle: 'tester2' }), []);
   assert.ok(run('@tester2 Morning, 99 times.', { replyToHandle: 'tester2' }).some((p) => p.includes('number not in the facts: 99')));
 });
+
+test('maxChars raises the length limit', () => {
+  const text = 'A home keeps its disk. '.repeat(20).trim();
+  assert.ok(lint(text, ctx).some((p) => p.startsWith('over 280 characters')));
+  assert.deepEqual(lint(text, { ...ctx, maxChars: 600 }), []);
+});
