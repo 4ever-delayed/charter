@@ -3,7 +3,7 @@ import { ago, clock, decodeOutput, duration, formatUsdc, landingLink, offerFresh
 import { call, makePost, type Answer, type DoorInfo } from './pay.js';
 import { leaseSettled, nextTickAt, pollMs } from './schedule.js';
 import { applyStatus, clearHalt, newTickState, runTick, shouldTick, type TickState } from './ticker.js';
-import { CHOOSE_WALLET, NO_WALLET, chooseWallet, discoverWallets, onWalletChange, requestAccounts } from './providers.js';
+import { CHOOSE_WALLET, NO_WALLET, announcedWalletsKey, chooseWallet, discoverWallets, onWalletChange, requestAccounts } from './providers.js';
 import { BASE_CHAIN_ID_HEX, type Eip1193 } from './wallet.js';
 import { channelSummary, readChannels, type ChannelSummary } from './channel.js';
 import { newTimeline, noteOutput, observe, type Timeline } from './timeline.js';
@@ -867,7 +867,9 @@ function render(p: LeasePage): void {
 
   const closed = lease?.state === 'closed' ? (lease.closedReason ? CLOSE_REASON[lease.closedReason] : undefined) ?? 'The lease closed.' : '';
   const needsWallet = !dev && !wallet && !!lease && !isFinal(lease);
-  setRegion(ui.msg, `${p.t.halt?.message}|${p.t.halt?.retry}|${p.notice}|${closed}|${needsWallet}|${lease?.state}`, () => {
+  // The announced wallets are in the key: a second wallet announcing late must rebuild the connect box
+  // with its picker, or Connect throws CHOOSE_WALLET with no picker ever appearing to choose from.
+  setRegion(ui.msg, `${p.t.halt?.message}|${p.t.halt?.retry}|${p.notice}|${closed}|${needsWallet}|${lease?.state}|${announcedWalletsKey(wallets)}`, () => {
     const out: Child[] = [];
     if (lease?.state === 'booting') out.push(el('p', 'muted', 'Starting the machine. The host is a hidden service, so the first answer can take 15 to 30 seconds.'));
     if (closed) out.push(el('div', 'msg warn', closed));
