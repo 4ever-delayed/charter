@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { MoltbookClient, MoltbookError, MOLTBOOK_API } from './moltbook.js';
+import { MoltbookClient, MoltbookError, MoltbookUnknownResultError, MOLTBOOK_API } from './moltbook.js';
 
 interface Call {
   url: string;
@@ -213,4 +213,46 @@ test('commentAlive is false when gone, deleted or spam', async () => {
   assert.equal(await new MoltbookClient('k', del.fn).commentAlive('p', 'c1'), false);
   const spam = fake([page([rawComment('c1', { is_spam: true })])]);
   assert.equal(await new MoltbookClient('k', spam.fn).commentAlive('p', 'c1'), false);
+});
+
+test('the key is scrubbed from server error text', async () => {
+  const { fn } = fake([{ status: 401, body: { error: 'bad key sekret-123 and sekret-123 again' } }]);
+  await assert.rejects(new MoltbookClient('sekret-123', fn).home(), (e: unknown) => {
+    assert.ok(e instanceof MoltbookError);
+    assert.ok(!e.message.includes('sekret-123'));
+    assert.equal(e.message, '401 bad key [redacted] and [redacted] again');
+    return true;
+  });
+});
+
+test('verification required without a challenge throws 502', async () => {
+  const { fn } = fake([{ status: 201, body: { comment: { id: 'n1' }, verification_required: true } }]);
+  await assert.rejects(new MoltbookClient('k', fn).comment('p', 'c', 'hi'), (e: unknown) => {
+    assert.ok(e instanceof MoltbookError);
+    assert.equal(e.status, 502);
+    assert.match(e.message, /challenge is missing/);
+    return true;
+  });
+});
+
+test('a 2xx comment with no id throws MoltbookUnknownResultError', async () => {
+  const { fn } = fake([{ status: 201, body: { success: true } }]);
+  await assert.rejects(new MoltbookClient('k', fn).comment('p', 'c', 'hi'), (e: unknown) => {
+    assert.ok(e instanceof MoltbookUnknownResultError);
+    assert.ok(e instanceof MoltbookError);
+    return true;
+  });
+});
+
+test('retry_after_seconds as a numeric string is parsed', async () => {
+  const { fn } = fake([{ status: 429, body: { error: 'slow', retry_after_seconds: '30' } }]);
+  await assert.rejects(new MoltbookClient('k', fn).home(), (e: unknown) => e instanceof MoltbookError && e.retryAfterSeconds === 30);
+  const bad = fake([{ status: 429, body: { error: 'slow', retry_after_seconds: 'soon' } }]);
+  await assert.rejects(new MoltbookClient('k', bad.fn).home(), (e: unknown) => e instanceof MoltbookError && e.retryAfterSeconds === undefined);
+});
+
+test('every fetch passes redirect error', async () => {
+  const { fn, calls } = fake([{ body: {} }]);
+  await new MoltbookClient('k', fn).home();
+  assert.equal(calls[0].init.redirect, 'error');
 });

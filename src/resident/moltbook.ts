@@ -40,6 +40,14 @@ export class MoltbookError extends Error {
   }
 }
 
+/** A 2xx came back without the comment id: the comment may be live, so the caller must not retry. */
+export class MoltbookUnknownResultError extends MoltbookError {
+  constructor(status: number, message: string) {
+    super(status, message);
+    this.name = 'MoltbookUnknownResultError';
+  }
+}
+
 type Json = Record<string, unknown>;
 
 function obj(v: unknown): Json {
@@ -108,6 +116,7 @@ export class MoltbookClient {
         method,
         headers,
         body: body === undefined ? undefined : JSON.stringify(body),
+        redirect: 'error',
       });
     } catch {
       throw new MoltbookError(0, `${method} ${path} failed: network error`);
@@ -122,8 +131,10 @@ export class MoltbookClient {
     }
     const b = obj(parsed);
     if (!res.ok && !okStatuses.includes(res.status)) {
-      const detail = jsonOk ? str(b.error) || str(b.message) : '';
-      const retry = typeof b.retry_after_seconds === 'number' ? b.retry_after_seconds : undefined;
+      const raw = jsonOk ? str(b.error) || str(b.message) : '';
+      const detail = this.apiKey ? raw.split(this.apiKey).join('[redacted]') : raw;
+      const n = b.retry_after_seconds === undefined || b.retry_after_seconds === '' ? NaN : Number(b.retry_after_seconds);
+      const retry = Number.isFinite(n) ? n : undefined;
       throw new MoltbookError(res.status, `${res.status} ${detail}`.trim().slice(0, 200), retry);
     }
     if (!jsonOk) throw new MoltbookError(res.status, `${res.status} response was not JSON`);
@@ -169,17 +180,18 @@ export class MoltbookClient {
   }
 
   async comment(postId: string, parentId: string, text: string): Promise<MbPosted> {
-    const { body } = await this.call('POST', `/posts/${encodeURIComponent(postId)}/comments`, {
+    const { status, body } = await this.call('POST', `/posts/${encodeURIComponent(postId)}/comments`, {
       content: text,
       parent_id: parentId,
     });
     const inner = obj(body.comment);
     const id = str(inner.id) || str(body.id);
-    if (!id) throw new MoltbookError(502, 'comment created but the response had no id');
+    if (!id) throw new MoltbookUnknownResultError(status, 'comment response had no id; the comment may be live');
     const required = body.verification_required === true || inner.verification_required === true;
     const v = obj(body.verification ?? inner.verification);
     const code = str(v.verification_code);
-    if (required && code) {
+    if (required && !code) throw new MoltbookError(502, 'verification required but the challenge is missing');
+    if (required) {
       return { id, challenge: { code, text: str(v.challenge_text), expiresAt: ms(v.expires_at) } };
     }
     return { id };
