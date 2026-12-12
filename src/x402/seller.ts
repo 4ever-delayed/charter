@@ -272,11 +272,6 @@ export function buildSchemes(cfg: X402Config): Schemes {
   return { server, batch, facilitator };
 }
 
-/**
- * Whether the facilitator lists `batch-settlement` on the network. A door that offers batch against a
- * facilitator that does not would fail every tick, exact included (the route cannot be built), so the
- * door asks at boot and offers batch only on a yes. Unreachable counts as no.
- */
 /** How long a boot probe waits for a facilitator to list what it supports before counting it unreachable. */
 export const FACILITATOR_PROBE_TIMEOUT_MS = 10_000;
 
@@ -299,6 +294,11 @@ export async function facilitatorSupportedKinds(config: FacilitatorConfig, timeo
   }
 }
 
+/**
+ * Whether the facilitator lists `batch-settlement` on the network. A door that offers batch against a
+ * facilitator that does not would fail every tick, exact included (the route cannot be built), so the
+ * door asks at boot and offers batch only on a yes. Unreachable counts as no.
+ */
 export async function facilitatorOffersBatch(facilitatorUrl: string, network: string, timeoutMs = FACILITATOR_PROBE_TIMEOUT_MS): Promise<boolean> {
   try {
     const kinds = await facilitatorSupportedKinds({ url: facilitatorUrl }, timeoutMs);
