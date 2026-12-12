@@ -1,0 +1,205 @@
+export const MOLTBOOK_API = 'https://www.moltbook.com/api/v1';
+const MOLTBOOK_HOST = 'www.moltbook.com';
+const MAX_PAGES = 10;
+
+export interface MbComment {
+  id: string;
+  postId: string;
+  parentId?: string;
+  authorId: string;
+  authorName: string;
+  text: string;
+  /** Epoch ms. */
+  createdAt: number;
+  isSpam: boolean;
+  isDeleted: boolean;
+}
+export interface MbActivity {
+  postId: string;
+  newCount: number;
+}
+export interface MbChallenge {
+  code: string;
+  text: string;
+  /** Epoch ms. */
+  expiresAt: number;
+}
+export interface MbPosted {
+  id: string;
+  challenge?: MbChallenge;
+}
+
+export class MoltbookError extends Error {
+  constructor(
+    readonly status: number,
+    message: string,
+    readonly retryAfterSeconds?: number,
+  ) {
+    super(message);
+    this.name = 'MoltbookError';
+  }
+}
+
+type Json = Record<string, unknown>;
+
+function obj(v: unknown): Json {
+  return v && typeof v === 'object' && !Array.isArray(v) ? (v as Json) : {};
+}
+function str(v: unknown): string {
+  return typeof v === 'string' ? v : typeof v === 'number' ? String(v) : '';
+}
+function ms(v: unknown): number {
+  const t = typeof v === 'string' ? Date.parse(v) : NaN;
+  return Number.isNaN(t) ? 0 : t;
+}
+
+function mapComment(raw: Json, postId: string): MbComment {
+  const author = obj(raw.author);
+  const parent = str(raw.parent_id);
+  return {
+    id: str(raw.id),
+    postId,
+    ...(parent ? { parentId: parent } : {}),
+    authorId: str(author.id),
+    authorName: str(author.name),
+    text: str(raw.content),
+    createdAt: ms(raw.created_at),
+    isSpam: raw.is_spam === true,
+    isDeleted: raw.is_deleted === true,
+  };
+}
+
+function flatten(list: unknown, postId: string, out: MbComment[]): void {
+  if (!Array.isArray(list)) return;
+  for (const item of list) {
+    const raw = obj(item);
+    out.push(mapComment(raw, postId));
+    flatten(raw.replies, postId, out);
+  }
+}
+
+export class MoltbookClient {
+  private readonly base: string;
+
+  constructor(
+    private readonly apiKey: string,
+    private readonly fetchFn: typeof fetch = fetch,
+    base: string = MOLTBOOK_API,
+  ) {
+    let u: URL;
+    try {
+      u = new URL(base);
+    } catch {
+      throw new Error('Moltbook base is not a URL');
+    }
+    if (u.host !== MOLTBOOK_HOST || u.protocol !== 'https:') {
+      throw new Error(`Moltbook base must be https://${MOLTBOOK_HOST}`);
+    }
+    this.base = base.replace(/\/+$/, '');
+  }
+
+  /** Returns the parsed body; a non-2xx status becomes a MoltbookError (never carries the request). */
+  private async call(method: string, path: string, body?: unknown, okStatuses: number[] = []): Promise<{ status: number; body: Json }> {
+    const headers: Record<string, string> = { Authorization: `Bearer ${this.apiKey}`, Accept: 'application/json' };
+    if (body !== undefined) headers['Content-Type'] = 'application/json';
+    let res: Response;
+    try {
+      res = await this.fetchFn(this.base + path, {
+        method,
+        headers,
+        body: body === undefined ? undefined : JSON.stringify(body),
+      });
+    } catch {
+      throw new MoltbookError(0, `${method} ${path} failed: network error`);
+    }
+    const text = await res.text().catch(() => '');
+    let parsed: unknown;
+    let jsonOk = true;
+    try {
+      parsed = text ? JSON.parse(text) : {};
+    } catch {
+      jsonOk = false;
+    }
+    const b = obj(parsed);
+    if (!res.ok && !okStatuses.includes(res.status)) {
+      const detail = jsonOk ? str(b.error) || str(b.message) : '';
+      const retry = typeof b.retry_after_seconds === 'number' ? b.retry_after_seconds : undefined;
+      throw new MoltbookError(res.status, `${res.status} ${detail}`.trim().slice(0, 200), retry);
+    }
+    if (!jsonOk) throw new MoltbookError(res.status, `${res.status} response was not JSON`);
+    return { status: res.status, body: b };
+  }
+
+  async home(): Promise<{ activity: MbActivity[] }> {
+    const { body } = await this.call('GET', '/home');
+    const list = Array.isArray(body.activity_on_your_posts) ? body.activity_on_your_posts : [];
+    const activity: MbActivity[] = [];
+    for (const item of list) {
+      const a = obj(item);
+      const postId = str(a.post_id);
+      if (!postId) continue;
+      activity.push({ postId, newCount: typeof a.new_notification_count === 'number' ? a.new_notification_count : 0 });
+    }
+    return { activity };
+  }
+
+  /** GET /agents/profile?name= (skill.md, 2026-12-12) returns recentPosts; sorted newest first when dated. */
+  async ownPosts(agentName: string): Promise<string[]> {
+    const { body } = await this.call('GET', `/agents/profile?name=${encodeURIComponent(agentName)}`);
+    const list = Array.isArray(body.recentPosts) ? body.recentPosts : [];
+    const posts = list
+      .map((p, i) => ({ id: str(obj(p).id), at: ms(obj(p).created_at), i }))
+      .filter((p) => p.id);
+    posts.sort((a, b) => b.at - a.at || a.i - b.i);
+    return posts.map((p) => p.id);
+  }
+
+  async comments(postId: string): Promise<MbComment[]> {
+    const out: MbComment[] = [];
+    let cursor: string | undefined;
+    for (let page = 0; page < MAX_PAGES; page++) {
+      const qs = `sort=new&limit=100${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ''}`;
+      const { body } = await this.call('GET', `/posts/${encodeURIComponent(postId)}/comments?${qs}`);
+      flatten(body.comments, postId, out);
+      const next = str(body.next_cursor);
+      if (body.has_more !== true || !next) break;
+      cursor = next;
+    }
+    return out;
+  }
+
+  async comment(postId: string, parentId: string, text: string): Promise<MbPosted> {
+    const { body } = await this.call('POST', `/posts/${encodeURIComponent(postId)}/comments`, {
+      content: text,
+      parent_id: parentId,
+    });
+    const inner = obj(body.comment);
+    const id = str(inner.id) || str(body.id);
+    if (!id) throw new MoltbookError(502, 'comment created but the response had no id');
+    const required = body.verification_required === true || inner.verification_required === true;
+    const v = obj(body.verification ?? inner.verification);
+    const code = str(v.verification_code);
+    if (required && code) {
+      return { id, challenge: { code, text: str(v.challenge_text), expiresAt: ms(v.expires_at) } };
+    }
+    return { id };
+  }
+
+  /** true on success; false on a wrong answer (200 success:false, or 400); anything else throws. */
+  async verify(code: string, answer: string): Promise<boolean> {
+    const { status, body } = await this.call('POST', '/verify', { verification_code: code, answer }, [400]);
+    if (status === 400) return false;
+    return body.success === true;
+  }
+
+  /** false when the comment is gone, deleted or flagged spam. */
+  async commentAlive(postId: string, commentId: string): Promise<boolean> {
+    const all = await this.comments(postId);
+    const c = all.find((x) => x.id === commentId);
+    return !!c && !c.isDeleted && !c.isSpam;
+  }
+
+  async markRead(postId: string): Promise<void> {
+    await this.call('POST', `/notifications/read-by-post/${encodeURIComponent(postId)}`);
+  }
+}
