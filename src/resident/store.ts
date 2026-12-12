@@ -18,6 +18,8 @@ export interface ResidentState {
   removedStreak: number;
   haltedAt?: number;
   haltReason?: string;
+  /** The operator has been told about the halt. A halt set by the store itself (a state file set aside) starts false. */
+  haltAnnounced: boolean;
   pendingVerify?: { commentId: string; at: number };
   nextAllowedAt?: number;
   lastSendAt?: number;
@@ -27,11 +29,12 @@ export interface ResidentState {
 
 export const HANDLED_MAX = 2000;
 export const SENT_MAX = 200;
+export const SET_ASIDE_REASON = 'the state file did not parse and was set aside';
 
 const utcDay = (ms: number): string => new Date(ms).toISOString().slice(0, 10);
 
 function fresh(day: string): ResidentState {
-  return { day, repliesToday: 0, authorRepliesToday: {}, handled: [], dryHandled: [], sent: [], verifyFailStreak: 0, removedStreak: 0 };
+  return { day, repliesToday: 0, authorRepliesToday: {}, handled: [], dryHandled: [], sent: [], verifyFailStreak: 0, removedStreak: 0, haltAnnounced: false };
 }
 
 /** The resident's own state, one JSON file. Every update re-reads it first. */
@@ -87,14 +90,17 @@ export class ResidentStore {
     return s;
   }
 
-  /** An unreadable or malformed file: keep it for Drew as `<file>.corrupt-<ms>` (best effort) and start fresh. */
+  /** An unreadable or malformed file: keep it for Drew as `<file>.corrupt-<ms>` (best effort) and start fresh and halted. */
   private setAside(day: string): ResidentState {
     try {
       renameSync(this.file, `${this.file}.corrupt-${this.now()}`);
     } catch {
       // Best effort.
     }
+    // `handled` is lost with the file, so every comment would be answered again: start halted and unannounced.
     const s = fresh(day);
+    s.haltedAt = this.now();
+    s.haltReason = SET_ASIDE_REASON;
     try {
       this.write(s);
     } catch {
@@ -123,6 +129,8 @@ function checked(raw: Record<string, unknown>, day: string): ResidentState {
     sent: Array.isArray(raw.sent) && raw.sent.every(isSent) ? raw.sent : d.sent,
     verifyFailStreak: isNum(raw.verifyFailStreak) ? raw.verifyFailStreak : d.verifyFailStreak,
     removedStreak: isNum(raw.removedStreak) ? raw.removedStreak : d.removedStreak,
+    // A file from before this field: a halt it already holds counts as announced.
+    haltAnnounced: typeof raw.haltAnnounced === 'boolean' ? raw.haltAnnounced : isNum(raw.haltedAt),
   };
   if (isNum(raw.haltedAt)) s.haltedAt = raw.haltedAt;
   if (typeof raw.haltReason === 'string') s.haltReason = raw.haltReason;

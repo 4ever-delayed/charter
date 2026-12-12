@@ -19,6 +19,8 @@ test('a missing file is a fresh state', () => {
   assert.equal(s.verifyFailStreak, 0);
   assert.equal(s.removedStreak, 0);
   assert.equal(s.haltedAt, undefined);
+  assert.equal(s.haltReason, undefined);
+  assert.equal(s.haltAnnounced, false);
   assert.equal(s.pendingVerify, undefined);
 });
 
@@ -120,6 +122,37 @@ test('a file that does not parse is set aside and a fresh state is used', () => 
   writeFileSync(f, '[1,2]');
   new ResidentStore(f, () => D1).get();
   assert.equal(readdirSync(d).filter((n) => n.startsWith('state.json.corrupt-')).length, 1);
+});
+
+test('a set-aside file leaves a halted, unannounced state, and the halt is on disk', () => {
+  for (const bad of ['{nope', '[1,2]']) {
+    const d = dir();
+    const f = join(d, 'state.json');
+    writeFileSync(f, bad);
+    const s = new ResidentStore(f, () => D1).get();
+    assert.equal(s.haltedAt, D1);
+    assert.equal(s.haltReason, 'the state file did not parse and was set aside');
+    assert.equal(s.haltAnnounced, false);
+    const disk = JSON.parse(readFileSync(f, 'utf8'));
+    assert.equal(disk.haltedAt, D1);
+    assert.equal(disk.haltAnnounced, false);
+  }
+});
+
+test('a missing file is a plain fresh state with no halt', () => {
+  const s = new ResidentStore(join(dir(), 'state.json'), () => D1).get();
+  assert.equal(s.haltedAt, undefined);
+  assert.equal(s.haltAnnounced, false);
+});
+
+test('haltAnnounced from an older file: false without a halt, true with one', () => {
+  const f = join(dir(), 'state.json');
+  writeFileSync(f, JSON.stringify({ day: '2026-12-12' }));
+  assert.equal(new ResidentStore(f, () => D1).get().haltAnnounced, false);
+  writeFileSync(f, JSON.stringify({ day: '2026-12-12', haltedAt: 5, haltReason: 'x' }));
+  assert.equal(new ResidentStore(f, () => D1).get().haltAnnounced, true);
+  writeFileSync(f, JSON.stringify({ day: '2026-12-12', haltedAt: 5, haltAnnounced: false }));
+  assert.equal(new ResidentStore(f, () => D1).get().haltAnnounced, false);
 });
 
 test('an older file that lacks fields loads with their defaults; wrong types fall back', () => {
