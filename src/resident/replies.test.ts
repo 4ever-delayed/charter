@@ -8,7 +8,7 @@ import type { Telegram } from '../social/telegram.js';
 import type { Model } from '../social/model.js';
 import { DEFAULT_BANNED, type ConfigFiles } from '../social/files.js';
 import { MAX_ATTEMPTS } from '../social/publish.js';
-import { MoltbookError, MoltbookUnknownResultError, type MbComment, type MbPosted } from './moltbook.js';
+import { MoltbookChallengeMissingError, MoltbookError, MoltbookUnknownResultError, type MbComment, type MbPosted } from './moltbook.js';
 import type { ResidentConfig } from './config.js';
 import { ResidentStore, type ResidentState } from './store.js';
 import {
@@ -117,7 +117,9 @@ function fakeMb(o: MbOpts = {}) {
   const posted: { postId: string; parentId: string; text: string }[] = [];
   const verifies: { code: string; answer: string }[] = [];
   let n = 0;
+  const calls = { comment: 0 };
   return {
+    calls,
     posted,
     verifies,
     async home() {
@@ -130,6 +132,7 @@ function fakeMb(o: MbOpts = {}) {
       return [];
     },
     async comment(postId: string, parentId: string, text: string): Promise<MbPosted> {
+      calls.comment++;
       const f = typeof o.commentFail === 'function' ? o.commentFail() : o.commentFail;
       if (f) throw f;
       posted.push({ postId, parentId, text });
@@ -454,12 +457,23 @@ test('paused or a stale heartbeat: nothing is sent and the comment is not handle
   }
 });
 
-test('a halted store sends nothing', async () => {
-  const { deps, mb, store } = setup();
+test('a halted store sends nothing and spends no model call', async () => {
+  const { deps, mb, model, store } = setup();
   store.update((s) => void (s.haltedAt = NOW - 1000));
   assert.equal(await handleComment(deps, comment()), 'skipped');
   assert.equal(mb.posted.length, 0);
+  assert.equal(model.prompts.length, 0);
   assert.deepEqual(store.get().handled, []);
+});
+
+test('paused: no model call, nothing recorded', async () => {
+  const { deps, mb, model, store, kill } = setup({ dryRun: true });
+  kill.update((s) => void (s.paused = true));
+  assert.equal(await handleComment(deps, comment()), 'skipped');
+  assert.equal(model.prompts.length, 0);
+  assert.equal(mb.calls.comment, 0);
+  assert.deepEqual(store.get().handled, []);
+  assert.deepEqual(store.get().dryHandled, []);
 });
 
 test('offers() throwing is retry and burns nothing', async () => {
@@ -505,7 +519,7 @@ test('the solver giving no answer counts as a failure and verify is never called
 });
 
 test('verification required with no code counts as a failed challenge and stays handled', async () => {
-  const { deps, store } = setup({ commentFail: new MoltbookError(502, 'verification required but the challenge is missing') });
+  const { deps, store } = setup({ commentFail: new MoltbookChallengeMissingError() });
   assert.equal(await handleComment(deps, comment()), 'skipped');
   const s = store.get();
   assert.equal(s.verifyFailStreak, 1);
@@ -535,6 +549,17 @@ test('three failures in a row halt: kill.paused is true, haltedAt is set, result
   assert.equal(s.haltAnnounced, true);
   assert.equal(kill.get().paused, true);
   assert.equal(tg.sent.filter((m) => m.startsWith('resident halted')).length, 1);
+});
+
+test('a halt after the tick cleared haltedAt records the new reason', async () => {
+  const { deps, store } = setup();
+  await halt(deps, 'first reason');
+  assert.equal(store.get().haltReason, 'first reason');
+  store.update((s) => void delete s.haltedAt);
+  await halt(deps, 'second reason');
+  assert.equal(store.get().haltReason, 'second reason');
+  assert.equal(store.get().haltedAt, NOW);
+  assert.equal(store.get().haltAnnounced, true);
 });
 
 test('halt tells Drew once and keeps the first halt time', async () => {
@@ -603,17 +628,51 @@ test('a 429 releases the reservation and sets nextAllowedAt', async () => {
   }
 });
 
-test('another send failure retries twice then gives up handled', async () => {
-  const { deps, store, tg, kill } = setup({ commentFail: new MoltbookError(500, '500 server error') });
-  for (let i = 1; i < MAX_ATTEMPTS; i++) {
-    assert.equal(await handleComment(deps, comment()), 'retry');
-    assert.deepEqual(store.get().handled, []);
-    assert.equal(store.get().repliesToday, 0);
-  }
+for (const [name, err] of [
+  ['a MoltbookError with a 2xx status', new MoltbookError(200, '200 response was not JSON')],
+  ['a MoltbookError 502', new MoltbookError(502, '502 bad gateway')],
+  ['a MoltbookError 0 (network)', new MoltbookError(0, 'POST /posts/p1/comments failed: network error')],
+  ['a MoltbookError 400', new MoltbookError(400, '400 bad request')],
+  ['a plain Error', new Error('socket hang up')],
+] as const) {
+  test(`${name} from comment() is final: one call across two tries, handled, Drew told`, async () => {
+    const { deps, mb, store, tg, kill } = setup({ commentFail: err });
+    assert.equal(await handleComment(deps, comment()), 'skipped');
+    assert.equal(await handleComment(deps, comment()), 'skipped');
+    assert.equal(mb.calls.comment, 1);
+    const s = store.get();
+    assert.deepEqual(s.handled, ['c1']);
+    assert.equal(s.repliesToday, 1);
+    assert.equal(s.verifyFailStreak, 0);
+    assert.equal(kill.get().attempts['mb:c1'], undefined);
+    assert.ok(tg.sent.some((m) => m.startsWith('reply failed, not retried') && m.includes(commentUrl('p1', 'c1'))));
+  });
+}
+
+test('a 429 is retried and then sent once', async () => {
+  let first = true;
+  const { deps, mb, store } = setup({
+    challenge: false,
+    commentFail: () => {
+      if (!first) return undefined;
+      first = false;
+      return new MoltbookError(429, '429 slow down', 30);
+    },
+  });
+  assert.equal(await handleComment(deps, comment()), 'retry');
+  assert.equal(await handleComment(deps, comment()), 'replied');
+  assert.equal(mb.calls.comment, 2);
+  assert.equal(mb.posted.length, 1);
+  assert.equal(store.get().repliesToday, 1);
+});
+
+test('an "attempts used" refusal at publish records the comment as handled', async () => {
+  const { deps, mb, store, kill } = setup();
+  kill.update((s) => void (s.attempts['mb:c1'] = MAX_ATTEMPTS));
   assert.equal(await handleComment(deps, comment()), 'skipped');
+  assert.equal(mb.calls.comment, 0);
   assert.deepEqual(store.get().handled, ['c1']);
-  assert.equal(kill.get().attempts['mb:c1'], MAX_ATTEMPTS);
-  assert.ok(has(tg.sent, /gave up/));
+  assert.equal(store.get().repliesToday, 0);
 });
 
 test('two handleComment calls on the same comment send one reply', async () => {

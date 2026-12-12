@@ -8,7 +8,7 @@ import type { Sources } from '../social/sources.js';
 import type { LogRow, StateStore } from '../social/state.js';
 import { HEARTBEAT_MAX_AGE_MS, type Telegram } from '../social/telegram.js';
 import type { ResidentConfig } from './config.js';
-import { MoltbookError, MoltbookUnknownResultError, type MbComment, type MbPosted, type MoltbookClient } from './moltbook.js';
+import { MoltbookChallengeMissingError, MoltbookError, MoltbookUnknownResultError, type MbComment, type MbPosted, type MoltbookClient } from './moltbook.js';
 import type { ResidentState, ResidentStore } from './store.js';
 import { solveChallenge } from './verify.js';
 
@@ -25,8 +25,6 @@ const QUOTE_CHARS = 300;
 const MAX_COMMENT_CHARS = 2000;
 /** The wait after a 429 that names none. */
 const DEFAULT_RETRY_S = 60;
-/** What MoltbookClient.comment() throws when a challenge was asked for but none came back. */
-const NO_CHALLENGE_MESSAGE = 'verification required but the challenge is missing';
 
 export const RESIDENT_CHANNEL: Channel = {
   account: 'the Moltbook account charterresident',
@@ -126,8 +124,11 @@ export async function halt(deps: ResidentDeps, reason: string): Promise<void> {
         announce = false;
         return;
       }
-      s.haltedAt ??= now;
-      s.haltReason ??= reason;
+      // Time and reason belong together: a halt already in force keeps both.
+      if (s.haltedAt === undefined) {
+        s.haltedAt = now;
+        s.haltReason = reason;
+      }
       s.haltAnnounced = true;
     });
   } catch {
@@ -218,6 +219,19 @@ export async function handleComment(deps: ResidentDeps, c: MbComment): Promise<'
     return 'skipped';
   }
 
+  // Paused or halted: no model call is spent. Nothing is recorded, so a later tick reads the comment again.
+  let stopped: string | undefined;
+  try {
+    if (kill.get().paused) stopped = 'paused';
+    else if (store.get().haltedAt !== undefined) stopped = 'halted';
+  } catch (e) {
+    stopped = `state unreadable: ${errText(e)}`;
+  }
+  if (stopped) {
+    log('skip', `comment ${c.id}: ${stopped}`, c.id);
+    return 'skipped';
+  }
+
   const filtered = preFilter(c.text, files.rules);
   if (filtered) return done('skipped', filtered);
 
@@ -284,7 +298,11 @@ export async function handleComment(deps: ResidentDeps, c: MbComment): Promise<'
       if (s.haltedAt !== undefined) return void (refusal = 'halted');
       if (s.handled.includes(c.id) || (cfg.dryRun && s.dryHandled.includes(c.id))) return void (refusal = 'already handled');
       if (cfg.dryRun) return void s.dryHandled.push(c.id);
-      if ((k.attempts[attemptKey] ?? 0) >= MAX_ATTEMPTS) return void (refusal = 'attempts used');
+      if ((k.attempts[attemptKey] ?? 0) >= MAX_ATTEMPTS) {
+        // Its tries are spent: the comment is done for good.
+        s.handled.push(c.id);
+        return void (refusal = 'attempts used');
+      }
       if (s.repliesToday >= MAX_REPLIES_DAY || countOf(s.authorRepliesToday, c.authorId) >= MAX_REPLIES_AUTHOR_DAY) return void (refusal = 'cap');
       s.handled.push(c.id);
       s.repliesToday += 1;
@@ -326,30 +344,23 @@ export async function handleComment(deps: ResidentDeps, c: MbComment): Promise<'
   try {
     posted = await deps.mb.comment(c.postId, c.id, text);
   } catch (e) {
-    if (e instanceof MoltbookUnknownResultError) {
-      // The comment may be live: never send it again.
-      log('error', `comment ${c.id}: ${errText(e)}`);
-      await say(`reply result unknown, not retried (the reply may be live): ${errText(e)}\n${text}\nin reply to ${url}`);
-      return 'skipped';
-    }
+    // Only a 429 is tried again. Any other failure may have left a live reply behind (a 2xx Moltbook could not
+    // describe, a timeout, a 5xx after the write), so the comment stays handled and is never sent twice.
     if (e instanceof MoltbookError && e.status === 429) {
       const wait = (e.retryAfterSeconds ?? DEFAULT_RETRY_S) * 1000;
       release((s) => void (s.nextAllowedAt = now + wait));
       log('error', `comment ${c.id}: Moltbook 429, next send after ${Math.round(wait / 1000)} s`);
       return 'retry';
     }
-    if (e instanceof MoltbookError && e.message === NO_CHALLENGE_MESSAGE) {
+    if (e instanceof MoltbookChallengeMissingError) {
       return challengeFailed(deps, c, text, 'no challenge came back', scrub, log);
     }
-    const tries = countAttempt(kill, attemptKey);
     const status = e instanceof MoltbookError ? `Moltbook status ${e.status}` : 'no Moltbook status';
-    log('error', `comment ${c.id}: send try ${tries} of ${MAX_ATTEMPTS}: ${status}: ${errText(e)}`);
-    if (tries < MAX_ATTEMPTS) {
-      release();
-      await say(`reply failed for comment ${c.id} (attempt ${tries} of ${MAX_ATTEMPTS}): ${status}: ${errText(e)}`);
-      return 'retry';
-    }
-    await say(`gave up on comment ${c.id} after ${MAX_ATTEMPTS} attempts: ${status}: ${errText(e)}\n${quote}`);
+    const maybeLive = e instanceof MoltbookUnknownResultError ? ' (the reply may be live)' : '';
+    log('error', `comment ${c.id}: send failed, not retried${maybeLive}: ${status}: ${errText(e)}`);
+    await say(`reply failed, not retried${maybeLive}: ${status}: ${errText(e)}
+${text}
+in reply to ${url}`);
     return 'skipped';
   }
 

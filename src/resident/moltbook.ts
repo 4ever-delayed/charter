@@ -48,6 +48,14 @@ export class MoltbookUnknownResultError extends MoltbookError {
   }
 }
 
+/** The reply was created and verification is required, but no challenge came back: it cannot be verified. */
+export class MoltbookChallengeMissingError extends MoltbookError {
+  constructor() {
+    super(502, 'verification required but the challenge is missing');
+    this.name = 'MoltbookChallengeMissingError';
+  }
+}
+
 type Json = Record<string, unknown>;
 
 function obj(v: unknown): Json {
@@ -190,7 +198,7 @@ export class MoltbookClient {
     const required = body.verification_required === true || inner.verification_required === true;
     const v = obj(body.verification ?? inner.verification);
     const code = str(v.verification_code);
-    if (required && !code) throw new MoltbookError(502, 'verification required but the challenge is missing');
+    if (required && !code) throw new MoltbookChallengeMissingError();
     if (required) {
       return { id, challenge: { code, text: str(v.challenge_text), expiresAt: ms(v.expires_at) } };
     }

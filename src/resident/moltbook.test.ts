@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { MoltbookClient, MoltbookError, MoltbookUnknownResultError, MOLTBOOK_API } from './moltbook.js';
+import { MoltbookChallengeMissingError, MoltbookClient, MoltbookError, MoltbookUnknownResultError, MOLTBOOK_API } from './moltbook.js';
 
 interface Call {
   url: string;
@@ -225,9 +225,10 @@ test('the key is scrubbed from server error text', async () => {
   });
 });
 
-test('verification required without a challenge throws 502', async () => {
+test('verification required without a challenge throws MoltbookChallengeMissingError (502)', async () => {
   const { fn } = fake([{ status: 201, body: { comment: { id: 'n1' }, verification_required: true } }]);
   await assert.rejects(new MoltbookClient('k', fn).comment('p', 'c', 'hi'), (e: unknown) => {
+    assert.ok(e instanceof MoltbookChallengeMissingError);
     assert.ok(e instanceof MoltbookError);
     assert.equal(e.status, 502);
     assert.match(e.message, /challenge is missing/);
