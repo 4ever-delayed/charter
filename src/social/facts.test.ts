@@ -124,6 +124,21 @@ test('totals count running leases, outside hours, listed hosts and approved gran
   assert.match(byId['totals:grants'], /\b1\b/);
 });
 
+test('leases running counts a lease that paid several ticks ahead until its paid time ends', () => {
+  const DAY = 86_400_000;
+  const s = src({
+    leases: [
+      // 192 hourly ticks paid in the first minutes, 7.5 days ago: still running on paid time,
+      // though its last tick is far outside two intervals.
+      lease({ leaseId: 'A', createdAt: NOW - 7.5 * DAY, lastTickAt: NOW - 7.5 * DAY + 60_000, ticksPaidByRenter: 192, ticksPaidToHost: 192 }),
+      // The same lease a day later: its 8 days of paid time have run out.
+      lease({ leaseId: 'B', createdAt: NOW - 9 * DAY, lastTickAt: NOW - 9 * DAY + 60_000, ticksPaidByRenter: 192, ticksPaidToHost: 192 }),
+    ],
+  });
+  const byId = Object.fromEntries(build(undefined, s).facts.map((f) => [f.id, f.text]));
+  assert.match(byId['totals:running'], /\b1\b/);
+});
+
 test('leases running leaves out first-party and probe payers but counts grant leases', () => {
   const s = src({
     leases: [
