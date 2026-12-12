@@ -3,6 +3,9 @@ import type { Model } from '../social/model.js';
 /** Longest challenge text sent to a model; the real ones are a few hundred characters. */
 const MAX_CHALLENGE_CHARS = 2000;
 
+/** A plain decimal: optional minus, digits, optional fraction. Nothing else counts as a number in a string. */
+const NUMERIC = /^-?(\d+(\.\d*)?|\.\d+)$/;
+
 const SYSTEM =
   'You solve obfuscated arithmetic word problems. The problem is written in mixed case with stray symbols and split words ' +
   '(for example "tW]eNn-Tyy" is "twenty"). It holds two numbers and one operation (add, subtract, multiply or divide). ' +
@@ -18,12 +21,15 @@ function prompt(challengeText: string): string {
 async function ask(model: Model, name: string, challengeText: string): Promise<number | undefined> {
   const res = await model.json<{ answer?: unknown } | null>(name, prompt(challengeText), SYSTEM);
   const a = res?.answer;
-  return typeof a === 'number' && Number.isFinite(a) ? a : undefined;
+  if (typeof a === 'number') return Number.isFinite(a) ? a : undefined;
+  if (typeof a === 'string' && NUMERIC.test(a.trim())) return Number(a.trim());
+  return undefined;
 }
 
 /**
  * Two models read the challenge one after the other; the answer stands only if both give the same number after
- * rounding to two decimals. Never throws: a failed call, a non-number or a disagreement is a `noAnswer` reason.
+ * rounding to two decimals. Never throws: a failed call, a non-number or a disagreement is a `noAnswer`. Reasons are fixed
+ * strings; a thrown error's message is never passed through.
  */
 export async function solveChallenge(
   model: Model,
@@ -37,11 +43,11 @@ export async function solveChallenge(
     first = await ask(model, writeModel, challengeText);
     second = await ask(model, checkModel, challengeText);
   } catch (e) {
-    return { noAnswer: `a model call failed: ${e instanceof Error ? e.message : String(e)}` };
+    return { noAnswer: 'a model call failed' };
   }
-  if (first === undefined || second === undefined) return { noAnswer: 'a model gave no finite number' };
+  if (first === undefined || second === undefined) return { noAnswer: 'an answer is not a number' };
   const a = first.toFixed(2);
   const b = second.toFixed(2);
-  if (a !== b) return { noAnswer: `the models disagree: ${a} and ${b}` };
+  if (a !== b) return { noAnswer: 'the models disagree' };
   return { answer: a === '-0.00' ? '0.00' : a };
 }

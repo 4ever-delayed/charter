@@ -37,7 +37,7 @@ test('agreement is judged after rounding to two decimals', async () => {
 });
 
 test('one answer is not a number, is NaN, or is Infinity: no answer', async () => {
-  const bad: unknown[] = [{ answer: 'fifteen' }, { answer: '15' }, { answer: NaN }, { answer: Infinity }, { answer: null }, {}, null, 'x'];
+  const bad: unknown[] = [{ answer: 'fifteen' }, { answer: '15 apples' }, { answer: '1e3' }, { answer: '' }, { answer: '0x10' }, { answer: NaN }, { answer: Infinity }, { answer: null }, {}, null, 'x'];
   for (const b of bad) {
     for (const order of [[{ answer: 15 }, b], [b, { answer: 15 }]]) {
       const r = await solveChallenge(fake(...order), 'w', 'c', TEXT);
@@ -80,4 +80,17 @@ test('the worked example from the Moltbook docs', async () => {
   const m = fake({ answer: 15 }, { answer: 15 });
   assert.deepEqual(await solveChallenge(m, 'w', 'c', challenge), { answer: '15.00' });
   assert.ok(m.calls[0].prompt.includes(challenge));
+});
+
+test('a numeric string answer is parsed as that number', async () => {
+  assert.deepEqual(await solveChallenge(fake({ answer: '15' }, { answer: ' 15.0 ' }), 'w', 'c', TEXT), { answer: '15.00' });
+  assert.deepEqual(await solveChallenge(fake({ answer: '-3.456' }, { answer: -3.456 }), 'w', 'c', TEXT), { answer: '-3.46' });
+});
+
+test('noAnswer reasons are fixed strings and never carry a thrown message', async () => {
+  const secret = 'sk-SECRET-123';
+  const r = await solveChallenge(fake(new Error(secret), { answer: 1 }), 'w', 'c', TEXT);
+  assert.deepEqual(r, { noAnswer: 'a model call failed' });
+  assert.deepEqual(await solveChallenge(fake({ answer: 1 }, { answer: 2 }), 'w', 'c', TEXT), { noAnswer: 'the models disagree' });
+  assert.deepEqual(await solveChallenge(fake({ answer: 'x' }, { answer: 2 }), 'w', 'c', TEXT), { noAnswer: 'an answer is not a number' });
 });
