@@ -6,7 +6,6 @@ import { createPublicClient, http, isAddress } from 'viem';
 import { base } from 'viem/chains';
 import { idleMsFor, startClaims, x402Command } from '../x402/claims.js';
 import { createFacilitatorConfig } from '@coinbase/x402';
-import { HTTPFacilitatorClient } from '@x402/core/server';
 import type { ReceiptSigner } from './receipts.js';
 import { privateKeyToAccount } from 'viem/accounts';
 import type { HostApi } from '../tenant/host-api.js';
@@ -27,7 +26,7 @@ import { errorReason } from './redact.js';
 import { doorApp } from './server.js';
 import { AllowanceStore } from './allowances.js';
 import { GrantStore, readFundPublic } from './grants.js';
-import { BASE_USDC, buildSchemes, facilitatorOffersBatch, parseClaimKey, type Schemes, type X402Config } from '../x402/seller.js';
+import { BASE_USDC, buildSchemes, facilitatorOffersBatch, facilitatorSupportedKinds, parseClaimKey, type Schemes, type X402Config } from '../x402/seller.js';
 import { baseUsdcWallet, startSweep } from './sweep.js';
 import { unblockCommand } from './unblock.js';
 import { enforceWeb, WEB_BLOCKS_FILE, WebBlocks, webCommand } from './web-blocks.js';
@@ -229,7 +228,7 @@ async function main(): Promise<void> {
   if (x402.exactFacilitator) {
     // Said at boot because the resource server falls back to the main facilitator without a word.
     try {
-      const kinds = (await new HTTPFacilitatorClient(x402.exactFacilitator).getSupported()).kinds;
+      const kinds = await facilitatorSupportedKinds(x402.exactFacilitator);
       const ok = kinds.some((k) => k.scheme === 'exact' && k.network === x402.network);
       if (ok) console.log(`charter-door: exact settles through ${x402.exactFacilitator.url}`);
       else console.error(`charter-door: ${x402.exactFacilitator.url} does not list exact on ${x402.network}; exact settles through ${x402.facilitatorUrl}`);
