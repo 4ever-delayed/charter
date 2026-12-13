@@ -91,7 +91,8 @@ function fakeMb(o: MbOpts = {}, now: () => number = () => NOW) {
     },
     async ownPosts(_name: string) {
       calls.ownPosts++;
-      return o.ownPosts ?? [];
+      // By default every post in the activity feed is one of our own.
+      return o.ownPosts ?? o.activity ?? ['p1'];
     },
     async comments(postId: string) {
       calls.comments.push(postId);
@@ -795,4 +796,29 @@ test('a new halt confirms its own pause in haltPauseSeen', async () => {
   assert.notEqual(s.haltedAt, undefined);
   assert.equal(s.haltPauseSeen, true);
   assert.equal(t.kill.get().paused, true);
+});
+
+test("a post in the activity feed that is not our own (someone else's post that mentions us) is never read", async () => {
+  // Seen live on 2026-12-13: /home listed another agent's post titled "Something about @charterresident".
+  const t = setup({ activity: ['p1', 'px'], ownPosts: ['p1'], byPost: { p1: [comment({ id: 'c1' })], px: [comment({ id: 'cx', postId: 'px' })] } });
+  await t.tick();
+  assert.deepEqual(t.mb.calls.comments, ['p1']);
+  assert.deepEqual(parents(t.mb), ['c1']);
+  assert.deepEqual(t.store.get().ownPostIds, ['p1']);
+  await t.next();
+  assert.equal(t.mb.calls.ownPosts, 1, 'the own-post list is kept between ticks');
+  assert.ok(!t.mb.calls.comments.includes('px'));
+});
+
+test('a post named in RESIDENT_POST_IDS counts as our own even when the profile does not list it', async () => {
+  const t = setup({ activity: ['p9'], ownPosts: ['p1'], postIds: ['p9'], byPost: { p9: [comment({ id: 'c9', postId: 'p9' })] } });
+  await t.tick();
+  assert.deepEqual(parents(t.mb), ['c9']);
+});
+
+test('a dry run does not store the own-post list', async () => {
+  const t = setup({ dryRun: true, activity: ['p1', 'px'], ownPosts: ['p1'], byPost: { px: [comment({ id: 'cx', postId: 'px' })] } });
+  await t.tick();
+  assert.deepEqual(t.store.get().ownPostIds, []);
+  assert.ok(!t.mb.calls.comments.includes('px'));
 });

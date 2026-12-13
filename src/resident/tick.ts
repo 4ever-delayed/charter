@@ -18,7 +18,7 @@ import {
   VERIFY_HALT,
   type ResidentDeps,
 } from './replies.js';
-import type { ResidentState } from './store.js';
+import { OWN_POSTS_MAX, type ResidentState } from './store.js';
 
 export const TICK_MS = 5 * 60_000, MAX_PER_TICK = 2, SEND_GAP_MS = 60_000;
 
@@ -112,8 +112,17 @@ export async function residentTick(deps: ResidentDeps, sleep: (ms: number) => Pr
     // 6. The posts to read.
     const today = utcDay(deps.now());
     const fullRead = store.get().lastFullReadDay !== today;
-    const postIds = (await mb.home()).activity.map((a) => a.postId);
-    if (fullRead) postIds.push(...(await mb.ownPosts(cfg.agentName)), ...cfg.postIds);
+    // The activity feed also lists other agents' posts that mention the account (seen live, 2026-12-13). Only a
+    // post of our own is ever read: one the profile lists, or one named in RESIDENT_POST_IDS.
+    const activity = (await mb.home()).activity.map((a) => a.postId);
+    let ownIds = store.get().ownPostIds;
+    if (fullRead || ownIds.length === 0) {
+      ownIds = (await mb.ownPosts(cfg.agentName)).slice(0, OWN_POSTS_MAX);
+      if (!cfg.dryRun) store.update((s) => void (s.ownPostIds = ownIds));
+    }
+    const own = new Set([...ownIds, ...cfg.postIds]);
+    const postIds = activity.filter((id) => own.has(id));
+    if (fullRead) postIds.push(...own);
 
     // 7. The comments on each post, oldest first.
     let sends = 0;

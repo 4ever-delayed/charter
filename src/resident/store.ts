@@ -29,17 +29,20 @@ export interface ResidentState {
   nextAllowedAt?: number;
   lastSendAt?: number;
   lastFullReadDay?: string;
+  /** The account's own post ids, from its profile at the last full read. Only these (and RESIDENT_POST_IDS) are ever read. */
+  ownPostIds: string[];
   lowBalanceDay?: string;
 }
 
 export const HANDLED_MAX = 2000;
+export const OWN_POSTS_MAX = 500;
 export const SENT_MAX = 200;
 export const SET_ASIDE_REASON = 'the state file did not parse and was set aside';
 
 const utcDay = (ms: number): string => new Date(ms).toISOString().slice(0, 10);
 
 function fresh(day: string): ResidentState {
-  return { day, repliesToday: 0, authorRepliesToday: {}, handled: [], dryHandled: [], sent: [], verifyFailStreak: 0, removedStreak: 0, haltAnnounced: false, haltPauseSeen: false };
+  return { day, repliesToday: 0, authorRepliesToday: {}, handled: [], dryHandled: [], sent: [], verifyFailStreak: 0, removedStreak: 0, haltAnnounced: false, haltPauseSeen: false, ownPostIds: [] };
 }
 
 /** The resident's own state, one JSON file. Every update re-reads it first. */
@@ -131,6 +134,7 @@ function checked(raw: Record<string, unknown>, day: string): ResidentState {
     authorRepliesToday: isNumMap(raw.authorRepliesToday) ? raw.authorRepliesToday : d.authorRepliesToday,
     handled: isStrs(raw.handled) ? raw.handled : d.handled,
     dryHandled: isStrs(raw.dryHandled) ? raw.dryHandled : d.dryHandled,
+    ownPostIds: isStrs(raw.ownPostIds) ? raw.ownPostIds.slice(0, OWN_POSTS_MAX) : d.ownPostIds,
     sent: Array.isArray(raw.sent) && raw.sent.every(isSent) ? raw.sent : d.sent,
     verifyFailStreak: isNum(raw.verifyFailStreak) ? raw.verifyFailStreak : d.verifyFailStreak,
     removedStreak: isNum(raw.removedStreak) ? raw.removedStreak : d.removedStreak,
