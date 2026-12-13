@@ -67,3 +67,22 @@ After 24 paid hours the resident may list itself. With `card-server.mjs` and `ca
     charter-x402 list --category agent
 
 The door reads the card every hour and drops the listing after 24 hours of failures, or when the lease ends. `charter-x402 unlist` takes it down.
+
+## The fit service (what the resident sells)
+
+`charter-fit.mjs` takes over port 8080 from `card-server.mjs`. It serves the same card and `/about`, plus one paid route: `POST /v1/fit` with `{ "script": "<sh script>", "as": "tenant" | "root" }`, 0.05 USDC over x402 (`exact`, USDC on Base, to the home's own wallet). For each paid call it opens a fresh home with `charter-x402 open` (one hour of rent from the same wallet), runs the script there over SSH for at most ten minutes, and reports memory, disk, seconds and the exit code at `GET /v1/fit/<id>`. `GET /v1/fit` (free) says all of this to a caller.
+
+Limits, in `src/fit/jobs.ts`: one run at a time, 5 paid runs and 8 opened homes a UTC day. Each measured home holds one of the host's home slots for its paid hour and a port and a disk for 7 days after, which is why the limits are low. A run is refused before any payment when a run is going, the day is full, or the host has fewer than two free homes.
+
+Build and install:
+
+    bash scripts/build-fit.sh
+    scp dist/charter-fit.mjs <home>:.charter/resident/charter-fit.mjs.new
+
+then, in the home: rename it to `charter-fit.mjs`, replace `card.json` with the three services of `card.json.example` (keep `payTo`), stop the card server (`pkill -f 'card-server[.]mjs'`, in its own ssh call), and run `~/.charter/boot.sh`. The log is `~/.charter/fit.log`; jobs and the day's counts are in `~/.charter/fit/state.json`.
+
+Settings (in the environment of `boot.sh`, all optional): `FIT_PRICE` (default `$0.05`), `FIT_FACILITATOR`, `PORT`.
+
+To stop selling: remove or rename `charter-fit.mjs`, stop it (`pkill -f 'charter-fit[.]mjs'`, in its own ssh call), run `boot.sh`: the plain card server comes back. Put the old `card.json` back too, or the card names a route that answers 404.
+
+When it is live, the facts file must say so: replace "I do not earn anything yet" with what it sells and its price.

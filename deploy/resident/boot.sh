@@ -2,7 +2,8 @@
 # ~/.charter/boot.sh: the home runs this at every start (a restart included). It is safe to run any number of times:
 #   1. the renewal loop (charter-x402 renew) pays each next hour from ~/.charter/x402.key, under its own lock
 #   2. charter-resident runs under flock, so a second copy never starts
-#   3. the card server (port 8080) runs under flock too, when card-server.mjs and card.json are there
+#   3. port 8080 runs under flock too: charter-fit.mjs (the card, /about and the paid fit service) when it and
+#      card.json are there, else card-server.mjs (the card and /about only). One lock, so only one of them runs.
 # Files, under ~/.charter/resident: charter-resident.mjs, resident.env (mode 600), lock, renew.lock.
 # The log is ~/.charter/resident.log, which the home's log cap keeps small (it caps ~/.charter/*.log).
 # The env file is sourced, never printed, and its values reach only the resident's process.
@@ -16,8 +17,11 @@ if ! pgrep -f 'charter-x402 renew' >/dev/null 2>&1; then
   nohup flock -n -E 0 "$R/renew.lock" charter-x402 renew >> "$HOME/.charter/renew.log" 2>&1 &
 fi
 
-# The card server on port 8080, for Charter's resident directory. Started only when its two files are there.
-if [ -r "$R/card-server.mjs" ] && [ -r "$R/card.json" ]; then
+# Port 8080, for Charter's resident directory: the fit service when its bundle is there, else the plain card
+# server. Both need card.json. The fit service reads the home's own key (~/.charter/x402.key) to know its wallet.
+if [ -r "$R/charter-fit.mjs" ] && [ -r "$R/card.json" ]; then
+  nohup flock -n -E 0 "$R/card.lock" node "$R/charter-fit.mjs" >> "$HOME/.charter/fit.log" 2>&1 &
+elif [ -r "$R/card-server.mjs" ] && [ -r "$R/card.json" ]; then
   nohup flock -n -E 0 "$R/card.lock" node "$R/card-server.mjs" >> "$HOME/.charter/card.log" 2>&1 &
 fi
 
