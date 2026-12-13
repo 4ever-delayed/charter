@@ -73,7 +73,7 @@ export function usdc(micro: number): string {
 export function fitInfo(d: Pick<FitDeps, 'store' | 'priceMicro' | 'now'>): Record<string, unknown> {
   return {
     service: 'Does my install fit in a Charter home?',
-    what: `POST an sh script. It runs in a fresh Charter home (1 CPU, 1 GiB, the same image a renter gets), for at most ${SCRIPT_SECONDS} seconds. The answer says whether it ended, its exit code and seconds, memory in use before, at its peak and after, disk before and after, the end of its output, and the seconds from the home's first paid hour to an SSH login.`,
+    what: `POST an sh script. It runs in a fresh Charter home (1 CPU, 1 GiB, the same image a renter gets), for at most ${SCRIPT_SECONDS} seconds. The answer says whether it ended, its exit code and seconds, memory in use before, at its peak and after, disk before and after, the end of its output, and the seconds from asking for the home (the payment of its first hour included) to an SSH login.`,
     call: { method: 'POST', path: '/v1/fit', body: { script: `<sh script, at most ${MAX_SCRIPT_BYTES} bytes>`, as: 'tenant (default) or root (apt works)' } },
     price: { usdc: usdc(d.priceMicro), micro: d.priceMicro, how: 'x402, exact, USDC on Base. The 402 answer carries the terms.' },
     then: 'The answer to a paid POST is 202 with an id. Read GET /v1/fit/<id> (free) about once a minute until status is done.',

@@ -99,6 +99,8 @@ export async function runJob(job: FitJob, d: RunDeps): Promise<RunResult> {
     const gen = await d.exec('ssh-keygen', ['-q', '-t', 'ed25519', '-N', '', '-C', 'charter-fit', '-f', keyFile], { timeoutMs: 30_000 });
     if (gen.code !== 0) return { kind: 'no_home', reason: `could not make an SSH key: ${cut(gen.stderr)}` };
 
+    // The clock for "seconds to an SSH login" starts before the home is asked for, so it counts the payment too.
+    const askedAt = d.now();
     const open = await d.exec(d.x402, ['open', '--keys', `${keyFile}.pub`], { timeoutMs: 180_000 });
     const leaseId = lastJson(open.stdout)?.leaseId;
     if (open.code !== 0 || typeof leaseId !== 'string' || !LEASE_ID.test(leaseId)) {
@@ -124,7 +126,7 @@ export async function runJob(job: FitJob, d: RunDeps): Promise<RunResult> {
       if (!up) await d.sleep(SSH_POLL_MS);
     }
     if (!up) return { kind: 'no_home', reason: job.as === 'root' ? 'the home never took an SSH login as root (its host may not offer root)' : 'the home never took an SSH login' };
-    const secondsToSsh = Math.round((d.now() - openedAt) / 1000);
+    const secondsToSsh = Math.round((d.now() - askedAt) / 1000);
 
     const put = await d.exec('ssh', sshArgs(target, 'umask 077 && cat > "$HOME/fit-script"'), { input: job.script, timeoutMs: 120_000 });
     if (put.code !== 0) return { kind: 'no_home', reason: 'the script could not be copied into the home' };

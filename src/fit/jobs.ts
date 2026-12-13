@@ -31,7 +31,7 @@ export interface FitJob {
   retries: number;
   payer?: string;
   tx?: string;
-  /** Seconds from the home's first paid hour to an SSH login. */
+  /** Seconds from asking the door for the home (its first hour's payment included) to an SSH login. */
   secondsToSsh?: number;
   report?: FitReport;
   /** Why no home came up (status no_home). */
