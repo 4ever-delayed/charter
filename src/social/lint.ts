@@ -11,6 +11,8 @@ export interface LintCtx {
   siteHost: string;
   replyToHandle?: string;
   selfHandle?: string;
+  /** The length limit; defaults to X_MAX_CHARS. */
+  maxChars?: number;
 }
 
 const LINK_CHARS = "A-Za-z0-9\\-._~:/?#@!$&'*+,;=%";
@@ -103,7 +105,8 @@ export function lint(text: string, ctx: LintCtx): string[] {
   }
 
   const length = Array.from(stripped.split(PLACEHOLDER).join('x'.repeat(URL_CHARS))).length;
-  if (length > X_MAX_CHARS) out.push(`over ${X_MAX_CHARS} characters (${length})`);
+  const maxChars = ctx.maxChars ?? X_MAX_CHARS;
+  if (length > maxChars) out.push(`over ${maxChars} characters (${length})`);
 
   const allowed = new Set(ctx.facts.mentionable.map((h) => h.toLowerCase()));
   if (ctx.replyToHandle) allowed.add(ctx.replyToHandle.toLowerCase());
