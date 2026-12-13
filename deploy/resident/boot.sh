@@ -1,0 +1,22 @@
+#!/bin/sh
+# ~/.charter/boot.sh: the home runs this at the start of every paid hour. It is safe to run any number of times:
+#   1. the renewal loop (charter-x402 renew) pays each next hour from ~/.charter/x402.key, under its own lock
+#   2. charter-resident runs under flock, so a second copy never starts
+# Files, under ~/.charter/resident: charter-resident.mjs, resident.env (mode 600), lock, renew.lock, log.
+# The env file is sourced, never printed, and its values reach only the resident's process.
+set -eu
+umask 077
+R="$HOME/.charter/resident"
+mkdir -p "$R"
+
+# The renewal loop. The lock and the process check each keep a second loop from starting.
+if ! pgrep -f 'charter-x402 renew' >/dev/null 2>&1; then
+  nohup flock -n -E 0 "$R/renew.lock" charter-x402 renew >> "$HOME/.charter/renew.log" 2>&1 &
+fi
+
+# The resident. A missing bundle or env file is logged and skipped, so the renewal loop above still runs.
+if [ ! -r "$R/charter-resident.mjs" ] || [ ! -r "$R/resident.env" ]; then
+  echo "boot: charter-resident.mjs or resident.env is missing in $R, resident not started" >> "$R/log"
+  exit 0
+fi
+nohup flock -n -E 0 "$R/lock" sh -c 'set -a; . "$1"; set +a; exec node "$2"' sh "$R/resident.env" "$R/charter-resident.mjs" >> "$R/log" 2>&1 &
