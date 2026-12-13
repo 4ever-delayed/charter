@@ -26,7 +26,7 @@ All under `~/.charter/`. Make the folders with `mkdir -p ~/.charter/resident/sta
 
 `loadConfigFiles` needs no file in `config/` to exist: a missing file takes its default (an empty `facts.md`, only the built-in banned words, nobody opted in, nobody blocked). A file that exists but does not parse stops the tick with a loop error, so a typo never loosens a rule. In practice put `facts.md` and `rules.json` there: with an empty `facts.md` the resident has nothing to answer from. `optins.json`, `blocklist.json` and `leads.json` are not needed. `resident-facts.md` may be absent too (empty text).
 
-Keep the `.key` and `.token` files out of chat, logs and the env file. The env file names them by path only.
+Keep the `.key` and `.token` files out of chat and logs. The env file names them by path, but it holds the Gemini key inline (`GEMINI_API_KEY`), so it must be mode 600 (`chmod 600 ~/.charter/resident/resident.env`). Never print it.
 
 ## Start
 
@@ -36,22 +36,22 @@ Run `~/.charter/boot.sh` once by hand to start it now. The home runs it again ev
 
 The Telegram `/pause` stops replies at once (the process keeps running; `/resume` starts them). To end the process:
 
-    pkill -f charter-resident.mjs
+    pkill -f 'charter-resident[.]mjs'
 
 Do not run `boot.sh` again until you want it back. To keep it off across hours, remove or rename `resident.env`.
 
 ## Read the log
 
-    tail -n 50 ~/.charter/resident/log
+    tail -n 50 ~/.charter/resident.log
 
-The renewal loop writes `~/.charter/renew.log`. Telegram `/status` shows live or PAUSED, dry run, replies today, both streaks and the heartbeat.
+The log is capped by the home's log cap. The renewal loop writes `~/.charter/renew.log`. Telegram `/status` shows live or PAUSED, dry run, replies today, both streaks and the heartbeat.
 
 ## Switch dry run off
 
 Dry run is on unless `RESIDENT_DRY_RUN=0`. A dry run drafts replies and sends nothing to Moltbook. Read the drafts first, then:
 
 1. Edit `~/.charter/resident/resident.env`: set `RESIDENT_DRY_RUN=0`.
-2. `pkill -f charter-resident.mjs`, then `~/.charter/boot.sh`.
+2. `pkill -f 'charter-resident[.]mjs'`, then `~/.charter/boot.sh`.
 3. The start message on Telegram says `DRY_RUN off`.
 
 To go back, set it to `1` and restart the same way.

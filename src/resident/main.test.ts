@@ -26,6 +26,10 @@ test('residentStatus names a halt and its reason', () => {
   assert.match(text, /halted: 3 failed challenges in a row/);
   assert.match(text, /DRY_RUN off/);
   assert.doesNotMatch(residentStatus(kill(), res(), { dryRun: false, missing: [], now: NOW }), /PAUSED|halted/);
+  // /resume was sent: the kill switch is live and the halt clears on the next tick.
+  const resumed = residentStatus(kill(), res({ haltedAt: NOW - 5000, haltReason: 'x' }), { dryRun: false, missing: [], now: NOW });
+  assert.match(resumed, /live \(halt clears on the next tick\)/);
+  assert.doesNotMatch(resumed, /PAUSED/);
   assert.match(residentStatus(kill(), res(), { dryRun: false, missing: [], now: NOW }), /live/);
 });
 

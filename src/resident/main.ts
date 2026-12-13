@@ -35,8 +35,10 @@ export function residentStatus(kill: SocialState, s: ResidentState, o: { dryRun:
   const last = s.sent[s.sent.length - 1];
   const lastReply = last ? `${new Date(last.at).toISOString()} ${commentUrl(last.postId, last.replyId)}` : 'none';
   const halt = s.haltedAt === undefined ? '' : ` (halted: ${s.haltReason ?? 'no reason recorded'}, since ${new Date(s.haltedAt).toISOString()})`;
+  // A halt still on record with a live kill switch means /resume was sent: the next tick clears the halt.
+  const state = kill.paused ? 'PAUSED' : s.haltedAt !== undefined ? 'live (halt clears on the next tick)' : 'live';
   return [
-    `charter-resident: ${kill.paused || s.haltedAt !== undefined ? 'PAUSED' : 'live'}${halt}, DRY_RUN ${o.dryRun ? 'on' : 'off'}`,
+    `charter-resident: ${state}${halt}, DRY_RUN ${o.dryRun ? 'on' : 'off'}`,
     `replies today: ${s.repliesToday} of ${MAX_REPLIES_DAY}`,
     `failed challenges in a row: ${s.verifyFailStreak}`,
     `removed replies in a row: ${s.removedStreak}`,
@@ -52,15 +54,19 @@ async function readUsdcOnBase(rpcUrl: string, address: string): Promise<bigint> 
   return client.readContract({ address: BASE_USDC, abi: erc20Abi, functionName: 'balanceOf', args: [address as `0x${string}`] });
 }
 
+/** Secrets known so far, for the top-level catch. */
+const startupSecrets: string[] = [];
+
+/** The message of `e`, cut to 300 characters, with every secret replaced. */
+function scrubText(secrets: string[], e: unknown): string {
+  return secrets.reduce((t, k) => t.split(k).join('[redacted]'), String((e as Error)?.message ?? e)).slice(0, 300);
+}
+
 async function main(): Promise<number> {
   const env = process.env;
   const now = (): number => Date.now();
   const { config, missing } = parseResidentConfig(env, (p) => readFileSync(p, 'utf8'));
   for (const m of missing) console.error(`charter-resident: missing setting: ${m}`);
-  // Anything secret a thrown message could carry is cut out of what goes to the log and Telegram.
-  const secrets = [config?.moltbookKey, config?.gemini.apiKey, config?.telegram.token].filter((v): v is string => !!v);
-  const errText = (e: unknown): string => secrets.reduce((t, k) => t.split(k).join('[redacted]'), String((e as Error)?.message ?? e)).slice(0, 300);
-
   // The bot is the kill switch: without its token and chat nothing else may run.
   let token = '';
   try {
@@ -69,6 +75,10 @@ async function main(): Promise<number> {
     token = '';
   }
   const chatId = env.TELEGRAM_CHAT_ID?.trim() ?? '';
+  // Anything secret a thrown message could carry is cut out of what goes to the log and Telegram.
+  const secrets = [config?.moltbookKey, config?.gemini.apiKey, config?.telegram.token, token].filter((v): v is string => !!v);
+  startupSecrets.push(...secrets);
+  const errText = (e: unknown): string => scrubText(secrets, e);
   if (!token || !chatId) {
     console.error('charter-resident: TELEGRAM_BOT_TOKEN_FILE must name a readable token file and TELEGRAM_CHAT_ID must be set; exiting');
     return 1;
@@ -175,7 +185,7 @@ if (isEntry()) {
   main().then(
     (code) => process.exit(code),
     (e) => {
-      console.error(`charter-resident: ${String((e as Error)?.message ?? e).slice(0, 300)}`);
+      console.error(`charter-resident: ${scrubText(startupSecrets, e)}`);
       process.exit(1);
     },
   );
