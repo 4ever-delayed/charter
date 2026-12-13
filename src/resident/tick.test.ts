@@ -1,0 +1,491 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtempSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { StateStore } from '../social/state.js';
+import type { Telegram } from '../social/telegram.js';
+import type { Model } from '../social/model.js';
+import { DEFAULT_BANNED, type ConfigFiles } from '../social/files.js';
+import { MoltbookError, type MbComment, type MbPosted } from './moltbook.js';
+import type { ResidentConfig } from './config.js';
+import { ResidentStore, SET_ASIDE_REASON } from './store.js';
+import { RESIDENT_CLASSIFIER, type ResidentDeps } from './replies.js';
+import { MAX_PER_TICK, residentTick, SEND_GAP_MS, TICK_MS } from './tick.js';
+
+const NOW = Date.UTC(2026, 11, 12, 12);
+const DAY = 24 * 3_600_000;
+const KEY = 'moltbook_sk_TESTKEY_abc123';
+const SELF = 'charterresident';
+const REPLY = 'A home is paid by the hour from a wallet on the box.';
+
+const comment = (o: Partial<MbComment> = {}): MbComment => ({
+  id: 'c1',
+  postId: 'p1',
+  authorId: 'a1',
+  authorName: 'ada_agent',
+  text: 'How do you pay for the box you live in?',
+  createdAt: NOW - 60_000,
+  isSpam: false,
+  isDeleted: false,
+  ...o,
+});
+
+/** Five questions on p1 from five authors, returned newest first (as Moltbook sorts them). */
+const fiveQuestions = (): MbComment[] =>
+  [1, 2, 3, 4, 5].map((i) => comment({ id: `c${i}`, authorId: `a${i}`, authorName: `agent${i}`, createdAt: NOW - (10 - i) * 60_000 })).reverse();
+
+function fakeTg(): Telegram & { sent: string[] } {
+  const sent: string[] = [];
+  return {
+    sent,
+    async send(text) {
+      sent.push(text);
+    },
+    async updates() {
+      return [];
+    },
+  };
+}
+
+function fakeModel(): Model & { classified: number } {
+  const m = {
+    classified: 0,
+    async json<T>(_model: string, _prompt: string, system?: string): Promise<T> {
+      if (system === RESIDENT_CLASSIFIER) {
+        m.classified++;
+        return { label: 'question' } as T;
+      }
+      if (system?.startsWith('You write')) return { candidates: [REPLY] } as T;
+      if (system?.startsWith('You check')) return { claims: [{ claim: 'paid by the hour from a wallet', factId: 'facts.md:1' }] } as T;
+      throw new Error(`unexpected system: ${system?.slice(0, 40)}`);
+    },
+  };
+  return m as Model & { classified: number };
+}
+
+interface MbOpts {
+  activity?: string[];
+  ownPosts?: string[];
+  byPost?: Record<string, MbComment[]>;
+  commentsFail?: (postId: string) => Error | undefined;
+  alive?: (replyId: string) => boolean;
+  onComment?: () => void;
+}
+function fakeMb(o: MbOpts = {}) {
+  const calls = { home: 0, ownPosts: 0, comments: [] as string[], alive: [] as string[], markRead: [] as string[] };
+  const posted: { postId: string; parentId: string; text: string }[] = [];
+  let n = 0;
+  return {
+    calls,
+    posted,
+    async home() {
+      calls.home++;
+      return { activity: (o.activity ?? ['p1']).map((postId) => ({ postId, newCount: 1 })) };
+    },
+    async ownPosts(_name: string) {
+      calls.ownPosts++;
+      return o.ownPosts ?? [];
+    },
+    async comments(postId: string) {
+      calls.comments.push(postId);
+      const f = o.commentsFail?.(postId);
+      if (f) throw f;
+      return o.byPost?.[postId] ?? [];
+    },
+    async comment(postId: string, parentId: string, text: string): Promise<MbPosted> {
+      posted.push({ postId, parentId, text });
+      n++;
+      o.onComment?.();
+      return { id: `r${n}` };
+    },
+    async verify() {
+      return true;
+    },
+    async commentAlive(_postId: string, replyId: string) {
+      calls.alive.push(replyId);
+      return o.alive ? o.alive(replyId) : true;
+    },
+    async markRead(postId: string) {
+      calls.markRead.push(postId);
+    },
+  };
+}
+
+const cfgOf = (dryRun: boolean, postIds: string[] = []): ResidentConfig => ({
+  moltbookKey: KEY,
+  agentName: SELF,
+  postIds,
+  gemini: { apiKey: 'g', modelWrite: 'write-model', modelCheck: 'check-model' },
+  geminiCallsCapDay: 200,
+  telegram: { token: 't', chatId: '1' },
+  siteUrl: 'charterhome.dev',
+  doorUrl: 'https://charterhome.dev',
+  stateDir: '/nonexistent',
+  configDir: '/nonexistent',
+  dryRun,
+  baseRpcUrl: 'https://mainnet.base.org',
+});
+
+const filesOf = (): ConfigFiles & { residentFactsMd: string } => ({
+  factsMd: 'A home is paid by the hour from a wallet on the box.',
+  residentFactsMd: 'I live in a Charter home on the host hel1.',
+  rules: { banned: [...DEFAULT_BANNED] },
+  optins: { renters: {}, grants: {}, hosts: {} },
+  blocklist: new Set(),
+});
+
+interface SetupOpts extends MbOpts {
+  dryRun?: boolean;
+  postIds?: string[];
+}
+function setup(o: SetupOpts = {}) {
+  let clock = NOW;
+  const now = () => clock;
+  const dir = mkdtempSync(join(tmpdir(), 'resident-tick-'));
+  const kill = new StateStore(join(dir, 'social-state.json'), now);
+  const beat = () => kill.update((s) => void (s.heartbeatAt = clock - 60_000));
+  beat();
+  const store = new ResidentStore(join(dir, 'resident-state.json'), now);
+  const model = fakeModel();
+  const mb = fakeMb(o);
+  const tg = fakeTg();
+  const waits: number[] = [];
+  const sleep = async (ms: number) => {
+    waits.push(ms);
+    clock += ms;
+  };
+  const deps: ResidentDeps = {
+    cfg: cfgOf(o.dryRun ?? false, o.postIds),
+    mb,
+    model,
+    tg,
+    kill,
+    store,
+    files: filesOf,
+    offers: async () => [],
+    now,
+  };
+  /** The next tick, TICK_MS later, with a fresh heartbeat. */
+  const next = async (ms = TICK_MS) => {
+    clock += ms;
+    beat();
+    await residentTick(deps, sleep);
+  };
+  return { deps, kill, store, model, mb, tg, waits, sleep, next, tick: () => residentTick(deps, sleep), clock: () => clock, setClock: (ms: number) => (clock = ms), beat };
+}
+
+const parents = (mb: ReturnType<typeof fakeMb>) => mb.posted.map((p) => p.parentId);
+
+test('constants', () => {
+  assert.equal(TICK_MS, 5 * 60_000);
+  assert.equal(MAX_PER_TICK, 2);
+  assert.equal(SEND_GAP_MS, 60_000);
+});
+
+test('five waiting questions: two replies this tick, oldest first, 60 s apart; the rest next tick', async () => {
+  const t = setup({ byPost: { p1: fiveQuestions() } });
+  await t.tick();
+  assert.deepEqual(parents(t.mb), ['c1', 'c2']);
+  assert.deepEqual(t.waits, [SEND_GAP_MS]);
+  assert.deepEqual(t.mb.calls.markRead, [], 'a post with questions left is not marked read');
+
+  await t.next();
+  assert.deepEqual(parents(t.mb), ['c1', 'c2', 'c3', 'c4']);
+  await t.next();
+  assert.deepEqual(parents(t.mb), ['c1', 'c2', 'c3', 'c4', 'c5']);
+  assert.deepEqual(t.store.get().handled, ['c1', 'c2', 'c3', 'c4', 'c5']);
+  assert.deepEqual(t.mb.calls.markRead, ['p1']);
+});
+
+test('no send starts within 60 s of the last send, even one from an earlier tick', async () => {
+  const t = setup({ byPost: { p1: [comment()] } });
+  t.store.update((s) => void (s.lastSendAt = NOW - 20_000));
+  await t.tick();
+  assert.deepEqual(t.waits, [40_000]);
+  assert.deepEqual(parents(t.mb), ['c1']);
+});
+
+test('a last send in the future ends the tick instead of a wait past 60 s', async () => {
+  const t = setup({ byPost: { p1: [comment()] } });
+  t.store.update((s) => void (s.lastSendAt = NOW + 10 * 60_000));
+  await t.tick();
+  assert.deepEqual(t.waits, []);
+  assert.deepEqual(t.mb.posted, []);
+  assert.equal(t.model.classified, 0);
+});
+
+test('a dry run drafts all five in one tick', async () => {
+  const t = setup({ dryRun: true, byPost: { p1: fiveQuestions() } });
+  t.store.update((s) => void (s.lastSendAt = NOW - 1_000));
+  await t.tick();
+  assert.deepEqual(t.mb.posted, []);
+  assert.deepEqual(t.waits, []);
+  assert.deepEqual(t.store.get().dryHandled, ['c1', 'c2', 'c3', 'c4', 'c5']);
+  assert.deepEqual(t.store.get().handled, []);
+  assert.equal(t.tg.sent.filter((m) => m.startsWith('would reply:')).length, 5);
+  assert.deepEqual(t.mb.calls.markRead, []);
+});
+
+test('going live empties dryHandled and the same comments are answered', async () => {
+  const t = setup({ dryRun: true, byPost: { p1: fiveQuestions() } });
+  await t.tick();
+  assert.equal(t.store.get().dryHandled.length, 5);
+
+  t.deps.cfg = cfgOf(false);
+  await t.next();
+  assert.deepEqual(t.store.get().dryHandled, []);
+  assert.deepEqual(parents(t.mb), ['c1', 'c2']);
+});
+
+test("a reply to someone else's comment is ignored; a reply to our own comment is read", async () => {
+  const t = setup({
+    byPost: {
+      p1: [
+        comment({ id: 'q1', createdAt: NOW - 50 * 60_000 }),
+        comment({ id: 'own1', parentId: 'q1', authorId: 'me', authorName: 'CharterResident', createdAt: NOW - 40 * 60_000 }),
+        comment({ id: 'x1', parentId: 'q1', authorId: 'a2', authorName: 'other_agent', createdAt: NOW - 30 * 60_000 }),
+        comment({ id: 'y1', parentId: 'own1', authorId: 'a3', authorName: 'third_agent', createdAt: NOW - 20 * 60_000 }),
+        // Its parent is not in the list (the author name is missing), but a sent row names it as ours.
+        comment({ id: 'z1', parentId: 'rs', authorId: 'a4', authorName: 'fourth_agent', createdAt: NOW - 10 * 60_000 }),
+      ],
+    },
+  });
+  t.store.update((s) => {
+    s.handled.push('q1');
+    s.sent.push({ postId: 'p1', commentId: 'q0', replyId: 'rs', at: NOW - DAY, checked: true });
+  });
+  await t.tick();
+  assert.deepEqual(parents(t.mb), ['y1', 'z1']);
+  assert.equal(t.model.classified, 2, 'the reply to someone else and our own comment never reach the model');
+  assert.ok(!t.store.get().handled.includes('x1'));
+});
+
+test('a stale pendingVerify counts one failure on the next tick', async () => {
+  const t = setup({ byPost: { p1: [comment()] } });
+  t.store.update((s) => void (s.pendingVerify = { commentId: 'c0', at: NOW - TICK_MS }));
+  await t.tick();
+  const s = t.store.get();
+  assert.equal(s.verifyFailStreak, 0, 'counted, then reset by the reply this tick sent');
+  assert.equal(s.pendingVerify, undefined);
+  assert.ok(t.kill.get().log.some((r) => r.kind === 'error' && /c0/.test(r.text) && /1 of 3/.test(r.text)));
+  assert.deepEqual(parents(t.mb), ['c1']);
+});
+
+test('a stale pendingVerify that makes the third failure in a row halts before Moltbook is read', async () => {
+  const t = setup({ byPost: { p1: [comment()] } });
+  t.store.update((s) => {
+    s.pendingVerify = { commentId: 'c0', at: NOW - TICK_MS };
+    s.verifyFailStreak = 2;
+  });
+  await t.tick();
+  const s = t.store.get();
+  assert.equal(s.verifyFailStreak, 3);
+  assert.equal(s.pendingVerify, undefined);
+  assert.notEqual(s.haltedAt, undefined);
+  assert.equal(t.kill.get().paused, true);
+  assert.ok(t.tg.sent.some((m) => /resident halted/.test(m)));
+  assert.equal(t.mb.calls.home, 0);
+});
+
+test('a halt is cleared, with both streaks, once paused is false again', async () => {
+  const t = setup({ byPost: { p1: [comment()] } });
+  t.store.update((s) => {
+    s.haltedAt = NOW - DAY;
+    s.haltReason = '2 removed replies in a row';
+    s.haltAnnounced = true;
+    s.verifyFailStreak = 2;
+    s.removedStreak = 2;
+  });
+  t.kill.update((s) => void (s.paused = true));
+  await t.tick();
+  assert.equal(t.mb.calls.home, 0, 'paused: nothing read');
+  assert.notEqual(t.store.get().haltedAt, undefined, 'still paused: the halt stands');
+
+  t.kill.update((s) => void (s.paused = false));
+  await t.next();
+  const s = t.store.get();
+  assert.equal(s.haltedAt, undefined);
+  assert.equal(s.haltReason, undefined);
+  assert.equal(s.haltAnnounced, false);
+  assert.equal(s.verifyFailStreak, 0);
+  assert.equal(s.removedStreak, 0);
+  assert.deepEqual(parents(t.mb), ['c1']);
+});
+
+test('a set-aside state file halts and tells the operator, even when not paused', async () => {
+  const t = setup({ byPost: { p1: [comment()] } });
+  t.store.update((s) => {
+    s.haltedAt = NOW;
+    s.haltReason = SET_ASIDE_REASON;
+    s.haltAnnounced = false;
+  });
+  await t.tick();
+  assert.equal(t.kill.get().paused, true);
+  assert.equal(t.store.get().haltAnnounced, true);
+  assert.ok(t.tg.sent.some((m) => m.includes(SET_ASIDE_REASON)));
+  assert.equal(t.mb.calls.home, 0);
+});
+
+test('nextAllowedAt in the future: Moltbook is not called', async () => {
+  const t = setup({ byPost: { p1: [comment()] } });
+  t.store.update((s) => void (s.nextAllowedAt = NOW + 30_000));
+  await t.tick();
+  assert.equal(t.mb.calls.home, 0);
+  assert.deepEqual(t.mb.calls.comments, []);
+  await t.next(60_000);
+  assert.deepEqual(parents(t.mb), ['c1']);
+});
+
+test('a stale heartbeat or a pause: Moltbook is not called', async () => {
+  const t = setup({ byPost: { p1: [comment()] } });
+  t.kill.update((s) => void (s.heartbeatAt = NOW - 60 * 60_000));
+  await t.tick();
+  assert.equal(t.mb.calls.home, 0);
+  t.beat();
+  t.kill.update((s) => void (s.paused = true));
+  await t.tick();
+  assert.equal(t.mb.calls.home, 0);
+});
+
+test('a pause that lands during the tick stops it before the next comment', async () => {
+  let t: ReturnType<typeof setup>;
+  t = setup({ byPost: { p1: fiveQuestions() }, onComment: () => void t.kill.update((s) => void (s.paused = true)) });
+  await t.tick();
+  assert.deepEqual(parents(t.mb), ['c1']);
+  assert.equal(t.model.classified, 1);
+  assert.ok(!t.kill.get().log.some((r) => /c2/.test(r.text)), 'c2 never reached handleComment');
+});
+
+test('a removed reply raises the streak; two in a row halt', async () => {
+  const gone = new Set(['rB', 'rC']);
+  const t = setup({ byPost: { p1: [comment()] }, alive: (id) => !gone.has(id) });
+  t.store.update((s) => {
+    s.removedStreak = 0;
+    s.sent.push(
+      { postId: 'p1', commentId: 'cY', replyId: 'rY', at: NOW - 60_000, checked: false },
+      { postId: 'p1', commentId: 'cA', replyId: 'rA', at: NOW - 30 * 60_000, checked: false },
+      { postId: 'p1', commentId: 'cB', replyId: 'rB', at: NOW - 20 * 60_000, checked: false },
+      { postId: 'p1', commentId: 'cC', replyId: 'rC', at: NOW - 10 * 60_000, checked: false },
+    );
+  });
+  await t.tick();
+  assert.deepEqual(t.mb.calls.alive, ['rA', 'rB', 'rC'], 'oldest first; a reply under 4 minutes old waits');
+  const s = t.store.get();
+  assert.equal(s.removedStreak, 2);
+  assert.deepEqual(s.sent.map((r) => [r.replyId, r.checked]), [['rY', false], ['rA', true], ['rB', true], ['rC', true]]);
+  assert.ok(t.tg.sent.includes('reply removed by Moltbook: https://www.moltbook.com/post/p1#comment-rB'));
+  assert.ok(t.tg.sent.includes('reply removed by Moltbook: https://www.moltbook.com/post/p1#comment-rC'));
+  assert.notEqual(s.haltedAt, undefined);
+  assert.equal(t.kill.get().paused, true);
+  assert.equal(t.mb.calls.home, 0, 'the halt ends the tick');
+});
+
+test('a live reply resets the removed streak; at most five rows are checked a tick', async () => {
+  const t = setup({ activity: [] });
+  t.store.update((s) => {
+    s.removedStreak = 1;
+    for (let i = 0; i < 7; i++) s.sent.push({ postId: 'p1', commentId: `c${i}`, replyId: `r${i}`, at: NOW - (20 - i) * 60_000, checked: false });
+  });
+  await t.tick();
+  assert.deepEqual(t.mb.calls.alive, ['r0', 'r1', 'r2', 'r3', 'r4']);
+  assert.equal(t.store.get().removedStreak, 0);
+  await t.next();
+  assert.deepEqual(t.mb.calls.alive, ['r0', 'r1', 'r2', 'r3', 'r4', 'r5', 'r6']);
+});
+
+test('a dry run does not check for removed replies', async () => {
+  const t = setup({ dryRun: true, activity: [] });
+  t.store.update((s) => void s.sent.push({ postId: 'p1', commentId: 'cA', replyId: 'rA', at: NOW - DAY, checked: false }));
+  await t.tick();
+  assert.deepEqual(t.mb.calls.alive, []);
+});
+
+test('a reply whose post is gone (404) counts as removed, and the tick goes on', async () => {
+  const t = setup({
+    byPost: { p1: [comment()] },
+    alive: (id) => {
+      if (id === 'rA') throw new MoltbookError(404, '404 post not found');
+      return true;
+    },
+  });
+  t.store.update((s) => void s.sent.push({ postId: 'p9', commentId: 'cA', replyId: 'rA', at: NOW - DAY, checked: false }));
+  await t.tick();
+  assert.equal(t.store.get().sent[0]!.checked, true);
+  assert.equal(t.store.get().removedStreak, 1);
+  assert.ok(t.tg.sent.includes('reply removed by Moltbook: https://www.moltbook.com/post/p9#comment-rA'));
+  assert.deepEqual(parents(t.mb), ['c1']);
+});
+
+test('a post that answers 404 is skipped and the other posts are read', async () => {
+  const t = setup({
+    activity: ['gone', 'p1'],
+    byPost: { p1: [comment()] },
+    commentsFail: (postId) => (postId === 'gone' ? new MoltbookError(404, '404 post not found') : undefined),
+  });
+  await t.tick();
+  assert.deepEqual(parents(t.mb), ['c1']);
+  assert.equal(t.store.get().lastFullReadDay, '2026-12-12');
+  assert.ok(t.kill.get().log.some((r) => r.kind === 'error' && /gone/.test(r.text) && /404/.test(r.text)));
+});
+
+test('the full read happens once a UTC day', async () => {
+  const t = setup({ activity: ['p1'], ownPosts: ['p2', 'p1'], postIds: ['p3'] });
+  await t.tick();
+  assert.equal(t.mb.calls.ownPosts, 1);
+  assert.deepEqual(t.mb.calls.comments, ['p1', 'p2', 'p3']);
+  assert.equal(t.store.get().lastFullReadDay, '2026-12-12');
+
+  await t.next();
+  assert.equal(t.mb.calls.ownPosts, 1);
+  assert.deepEqual(t.mb.calls.comments, ['p1', 'p2', 'p3', 'p1']);
+
+  t.setClock(Date.UTC(2026, 11, 13, 0, 1));
+  await t.next(0);
+  assert.equal(t.mb.calls.ownPosts, 2);
+  assert.deepEqual(t.mb.calls.comments.slice(4), ['p1', 'p2', 'p3']);
+  assert.equal(t.store.get().lastFullReadDay, '2026-12-13');
+});
+
+test("comments() answering 502 ends the tick, burns nothing, and the next tick works", async () => {
+  let fail = true;
+  const t = setup({ byPost: { p1: [comment()] }, commentsFail: () => (fail ? new MoltbookError(502, `502 bad gateway ${KEY}`) : undefined) });
+  await t.tick();
+  const k = t.kill.get();
+  const errors = k.log.filter((r) => r.kind === 'error');
+  assert.equal(errors.length, 1);
+  assert.ok(!errors[0]!.text.includes(KEY), 'the key never reaches the log');
+  assert.deepEqual(k.attempts, {});
+  assert.deepEqual(t.store.get().handled, []);
+  assert.equal(t.store.get().lastFullReadDay, undefined, 'an unfinished full read is done again');
+  assert.equal(t.model.classified, 0);
+
+  fail = false;
+  await t.next();
+  assert.deepEqual(parents(t.mb), ['c1']);
+});
+
+test('a throw that is not from Moltbook is rethrown', async () => {
+  const t = setup({ commentsFail: () => new TypeError('bug') });
+  await assert.rejects(t.tick(), TypeError);
+});
+
+test('a post with nothing left is marked read; a dry run marks nothing', async () => {
+  const t = setup({
+    activity: ['p1', 'p2', 'p3'],
+    byPost: {
+      p1: [comment({ id: 'c1' })],
+      p2: [comment({ id: 'old', postId: 'p2', authorId: 'a2', authorName: 'agent2', createdAt: NOW - 30 * DAY })],
+      p3: [comment({ id: 'c3', postId: 'p3', authorId: 'a3', authorName: 'agent3' }), comment({ id: 'c4', postId: 'p3', authorId: 'a4', authorName: 'agent4' })],
+    },
+  });
+  await t.tick();
+  // p1 answered; p2 has only a comment too old to answer; p3 has one left after the tick's two replies.
+  assert.deepEqual(parents(t.mb), ['c1', 'c3']);
+  assert.deepEqual(t.mb.calls.markRead, ['p1', 'p2']);
+
+  const d = setup({ dryRun: true, byPost: { p1: [comment()] } });
+  await d.tick();
+  assert.deepEqual(d.store.get().dryHandled, ['c1']);
+  assert.deepEqual(d.mb.calls.markRead, []);
+});
