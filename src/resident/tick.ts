@@ -1,8 +1,8 @@
-import { tell } from '../social/publish.js';
+import { hourlyAlertDue, tell } from '../social/publish.js';
 import type { LogRow } from '../social/state.js';
 import { HEARTBEAT_MAX_AGE_MS } from '../social/telegram.js';
 import { MoltbookError, type MbComment } from './moltbook.js';
-import { commentUrl, halt, handleComment, MAX_AGE_MS, REMOVED_HALT, VERIFY_HALT, type ResidentDeps } from './replies.js';
+import { commentGate, commentUrl, halt, handleComment, MAX_AGE_MS, MAX_REPLIES_DAY, REMOVED_HALT, scrubber, VERIFY_HALT, type ResidentDeps } from './replies.js';
 import type { ResidentState } from './store.js';
 
 export const TICK_MS = 5 * 60_000, MAX_PER_TICK = 2, SEND_GAP_MS = 60_000;
@@ -15,21 +15,16 @@ const REMOVED_CHECKS_PER_TICK = 5;
 const utcDay = (ms: number): string => new Date(ms).toISOString().slice(0, 10);
 const realSleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
 
-const isNotFound = (e: unknown): boolean => e instanceof MoltbookError && e.status === 404;
-
-/** Thrown inside the tick to end it with no further Moltbook call. */
-class EndTick extends Error {}
-
 /**
  * The five-minute loop body: halts and resumes, the removed-reply check, then the comments on our posts, oldest
- * first, each handed to `handleComment`. Live, at most MAX_PER_TICK replies a tick and SEND_GAP_MS between sends
- * (counted from the last send, even one from an earlier tick); a dry run drafts the whole backlog. A Moltbook error
- * ends the tick with one log row; any other throw is rethrown.
+ * first, each handed to `handleComment`. Live, at most MAX_PER_TICK send reservations a tick and SEND_GAP_MS between
+ * sends (counted from the last send, even one from an earlier tick); a dry run drafts the whole backlog. A Moltbook
+ * error on one post or one sent row skips it with a log row; one from home() or ownPosts() ends the tick with one log
+ * row. Any other throw is rethrown.
  */
 export async function residentTick(deps: ResidentDeps, sleep: (ms: number) => Promise<void> = realSleep): Promise<void> {
   const { cfg, kill, store, mb } = deps;
-  const key = cfg.moltbookKey;
-  const scrub = (text: string): string => (key ? text.split(key).join('[redacted]') : text);
+  const scrub = scrubber(cfg.moltbookKey);
   const log = (kind: LogRow['kind'], text: string): void => {
     try {
       kill.update((s) => void s.log.push({ at: deps.now(), kind, text: scrub(text) }));
@@ -81,6 +76,8 @@ export async function residentTick(deps: ResidentDeps, sleep: (ms: number) => Pr
   try {
     // 5. Replies Moltbook removed.
     if (!cfg.dryRun && (await removedCheck(deps, log))) return;
+    // The day's replies are used up: reading posts would only refuse every comment.
+    if (!cfg.dryRun && store.get().repliesToday >= MAX_REPLIES_DAY) return;
 
     // 6. The posts to read.
     const today = utcDay(deps.now());
@@ -89,22 +86,26 @@ export async function residentTick(deps: ResidentDeps, sleep: (ms: number) => Pr
     if (fullRead) postIds.push(...(await mb.ownPosts(cfg.agentName)), ...cfg.postIds);
 
     // 7. The comments on each post, oldest first.
-    let replies = 0;
+    let sends = 0;
+    // The full read is done when every post was read or answered with a 4xx (one that will not change by retrying).
+    let complete = true;
     for (const postId of [...new Set(postIds)]) {
       let all: MbComment[];
       try {
         all = await mb.comments(postId);
       } catch (e) {
-        // A post that is gone is skipped, so it never stops the posts after it.
-        if (!isNotFound(e)) throw e;
-        log('error', `post ${postId} skipped: Moltbook ${(e as MoltbookError).message}`);
+        // One post failing never stops the posts after it.
+        if (!(e instanceof MoltbookError)) throw e;
+        if (!(e.status >= 400 && e.status < 500)) complete = false;
+        log('error', `post ${postId} skipped: Moltbook ${e.message}`);
         continue;
       }
       const self = cfg.agentName.trim().toLowerCase();
       const isOwn = (c: MbComment): boolean => c.authorName.trim().toLowerCase() === self;
       const ours = new Set([...store.get().sent.filter((r) => r.postId === postId).map((r) => r.replyId), ...all.filter(isOwn).map((c) => c.id)]);
       const read = all.filter((c) => !c.parentId || ours.has(c.parentId)).sort((a, b) => a.createdAt - b.createdAt);
-      const waiting = (c: MbComment, s: ResidentState): boolean =>
+      /** Not yet decided, and never out for good. A comment the gate refuses for now (a cap, the blocklist) stays here. */
+      const unhandled = (c: MbComment, s: ResidentState): boolean =>
         !isOwn(c) &&
         !c.isDeleted &&
         !c.isSpam &&
@@ -113,25 +114,27 @@ export async function residentTick(deps: ResidentDeps, sleep: (ms: number) => Pr
         !(cfg.dryRun && s.dryHandled.includes(c.id));
 
       for (const c of read) {
-        if (!waiting(c, store.get())) continue;
-        if (!cfg.dryRun) await sendGap(deps, sleep);
+        // The gate's refusals are silent here: handleComment would log the same refusal on every tick.
+        if (!unhandled(c, store.get()) || !gatePasses(deps, c)) continue;
+        if (!cfg.dryRun && !(await sendGap(deps, sleep, log))) return;
         if (stopped(deps)) return;
+        const sendBefore = store.get().lastSendAt;
         const result = await handleComment(deps, c);
+        // A send reservation counts toward the cap whatever came of it.
+        if (store.get().lastSendAt !== sendBefore) sends++;
         if (result === 'retry' || result === 'halted') return;
-        if (result === 'replied') replies++;
-        if (!cfg.dryRun && replies >= MAX_PER_TICK) return;
+        if (!cfg.dryRun && sends >= MAX_PER_TICK) return;
       }
 
       if (!cfg.dryRun) {
         const s = store.get();
-        if (!read.some((c) => waiting(c, s))) await mb.markRead(postId);
+        if (!read.some((c) => unhandled(c, s))) await mb.markRead(postId);
       }
     }
 
-    // Every post was read to the end: the full read is done for today.
-    if (fullRead) store.update((s) => void (s.lastFullReadDay = today));
+    // Every post was read to the end. A dry run writes nothing but dryHandled.
+    if (fullRead && complete && !cfg.dryRun) store.update((s) => void (s.lastFullReadDay = today));
   } catch (e) {
-    if (e instanceof EndTick) return;
     if (!(e instanceof MoltbookError)) throw e;
     log('error', `resident tick ended: Moltbook ${e.message}`);
   }
@@ -150,14 +153,45 @@ function stopped(deps: ResidentDeps): boolean {
   }
 }
 
-/** Waits until SEND_GAP_MS after the last send; a wait longer than that (a last send in the future) ends the tick. */
-async function sendGap(deps: ResidentDeps, sleep: (ms: number) => Promise<void>): Promise<void> {
+/** commentGate against the state and config files as they are now. Files that do not load are left to handleComment. */
+function gatePasses(deps: ResidentDeps, c: MbComment): boolean {
+  let files: ReturnType<ResidentDeps['files']>;
+  try {
+    files = deps.files();
+  } catch {
+    return true;
+  }
+  const ctx = { selfName: deps.cfg.agentName, blocklist: files.blocklist, banned: files.rules.banned, now: deps.now(), dryRun: deps.cfg.dryRun };
+  return commentGate(c, deps.store.get(), ctx).ok;
+}
+
+const FUTURE_SEND_ALERT = 'resident_future_send';
+
+/**
+ * Waits until SEND_GAP_MS after the last send. A wait longer than that (a last send in the future) returns false, so
+ * the tick ends; it is logged and told at most once an hour.
+ */
+async function sendGap(deps: ResidentDeps, sleep: (ms: number) => Promise<void>, log: (kind: LogRow['kind'], text: string) => void): Promise<boolean> {
   const last = deps.store.get().lastSendAt;
-  if (last === undefined) return;
+  if (last === undefined) return true;
   const wait = last + SEND_GAP_MS - deps.now();
-  if (wait <= 0) return;
-  if (wait > SEND_GAP_MS) throw new EndTick();
-  await sleep(wait);
+  if (wait <= 0) return true;
+  if (wait <= SEND_GAP_MS) {
+    await sleep(wait);
+    return true;
+  }
+  let due = false;
+  try {
+    deps.kill.update((s) => void (due = hourlyAlertDue(s, FUTURE_SEND_ALERT, deps.now())));
+  } catch {
+    // best effort
+  }
+  if (due) {
+    const text = `resident sends nothing: the last send time is ${Math.round((last - deps.now()) / 60_000)} min in the future (clock or state file wrong).`;
+    log('error', text);
+    await tell(deps.tg, text);
+  }
+  return false;
 }
 
 /**
@@ -176,8 +210,13 @@ async function removedCheck(deps: ResidentDeps, log: (kind: LogRow['kind'], text
     try {
       alive = await deps.mb.commentAlive(row.postId, row.replyId);
     } catch (e) {
-      // The reply's post is gone, and the reply with it. Left unchecked, this row would end every tick.
-      if (!isNotFound(e)) throw e;
+      if (!(e instanceof MoltbookError)) throw e;
+      // Any other Moltbook error: this row waits for a later tick, and never stops the rows after it.
+      if (e.status !== 404) {
+        log('error', `reply ${row.replyId}: removed check skipped: Moltbook ${e.message}`);
+        continue;
+      }
+      // The reply's post is gone, and the reply with it.
       alive = false;
     }
     let streak = 0;

@@ -48,12 +48,13 @@ function fakeTg(): Telegram & { sent: string[] } {
   };
 }
 
-function fakeModel(): Model & { classified: number } {
+function fakeModel(onClassify?: (n: number) => void): Model & { classified: number } {
   const m = {
     classified: 0,
     async json<T>(_model: string, _prompt: string, system?: string): Promise<T> {
       if (system === RESIDENT_CLASSIFIER) {
         m.classified++;
+        onClassify?.(m.classified);
         return { label: 'question' } as T;
       }
       if (system?.startsWith('You write')) return { candidates: [REPLY] } as T;
@@ -71,9 +72,10 @@ interface MbOpts {
   commentsFail?: (postId: string) => Error | undefined;
   alive?: (replyId: string) => boolean;
   onComment?: () => void;
+  commentFail?: () => Error | undefined;
 }
-function fakeMb(o: MbOpts = {}) {
-  const calls = { home: 0, ownPosts: 0, comments: [] as string[], alive: [] as string[], markRead: [] as string[] };
+function fakeMb(o: MbOpts = {}, now: () => number = () => NOW) {
+  const calls = { home: 0, ownPosts: 0, comments: [] as string[], alive: [] as string[], markRead: [] as string[], commentAt: [] as number[] };
   const posted: { postId: string; parentId: string; text: string }[] = [];
   let n = 0;
   return {
@@ -94,6 +96,9 @@ function fakeMb(o: MbOpts = {}) {
       return o.byPost?.[postId] ?? [];
     },
     async comment(postId: string, parentId: string, text: string): Promise<MbPosted> {
+      calls.commentAt.push(now());
+      const f = o.commentFail?.();
+      if (f) throw f;
       posted.push({ postId, parentId, text });
       n++;
       o.onComment?.();
@@ -127,17 +132,20 @@ const cfgOf = (dryRun: boolean, postIds: string[] = []): ResidentConfig => ({
   baseRpcUrl: 'https://mainnet.base.org',
 });
 
-const filesOf = (): ConfigFiles & { residentFactsMd: string } => ({
+const filesOf = (blocklist: string[] = []): ConfigFiles & { residentFactsMd: string } => ({
   factsMd: 'A home is paid by the hour from a wallet on the box.',
   residentFactsMd: 'I live in a Charter home on the host hel1.',
   rules: { banned: [...DEFAULT_BANNED] },
   optins: { renters: {}, grants: {}, hosts: {} },
-  blocklist: new Set(),
+  blocklist: new Set(blocklist),
 });
 
 interface SetupOpts extends MbOpts {
   dryRun?: boolean;
   postIds?: string[];
+  blocklist?: string[];
+  /** Called on each classification, with the clock: n counts from 1. */
+  onClassify?: (n: number, advance: (ms: number) => void) => void;
 }
 function setup(o: SetupOpts = {}) {
   let clock = NOW;
@@ -147,8 +155,8 @@ function setup(o: SetupOpts = {}) {
   const beat = () => kill.update((s) => void (s.heartbeatAt = clock - 60_000));
   beat();
   const store = new ResidentStore(join(dir, 'resident-state.json'), now);
-  const model = fakeModel();
-  const mb = fakeMb(o);
+  const model = fakeModel((n) => o.onClassify?.(n, (ms) => (clock += ms)));
+  const mb = fakeMb(o, now);
   const tg = fakeTg();
   const waits: number[] = [];
   const sleep = async (ms: number) => {
@@ -162,7 +170,7 @@ function setup(o: SetupOpts = {}) {
     tg,
     kill,
     store,
-    files: filesOf,
+    files: () => filesOf(o.blocklist),
     offers: async () => [],
     now,
   };
@@ -447,7 +455,7 @@ test('the full read happens once a UTC day', async () => {
   assert.equal(t.store.get().lastFullReadDay, '2026-12-13');
 });
 
-test("comments() answering 502 ends the tick, burns nothing, and the next tick works", async () => {
+test("comments() answering 502 skips the post, burns nothing, and the next tick works", async () => {
   let fail = true;
   const t = setup({ byPost: { p1: [comment()] }, commentsFail: () => (fail ? new MoltbookError(502, `502 bad gateway ${KEY}`) : undefined) });
   await t.tick();
@@ -463,6 +471,110 @@ test("comments() answering 502 ends the tick, burns nothing, and the next tick w
   fail = false;
   await t.next();
   assert.deepEqual(parents(t.mb), ['c1']);
+});
+
+test('one post failing with any Moltbook error is skipped and the next post is read; a 4xx still completes the full read', async () => {
+  const t = setup({
+    activity: ['bad', 'p1'],
+    byPost: { p1: [comment()] },
+    commentsFail: (postId) => (postId === 'bad' ? new MoltbookError(503, '503 unavailable') : undefined),
+  });
+  await t.tick();
+  assert.deepEqual(parents(t.mb), ['c1']);
+  assert.equal(t.store.get().lastFullReadDay, undefined, 'a 5xx leaves the full read to be done again');
+  assert.ok(t.kill.get().log.some((r) => r.kind === 'error' && /bad/.test(r.text) && /503/.test(r.text)));
+
+  const u = setup({
+    activity: ['bad', 'p1'],
+    byPost: { p1: [comment()] },
+    commentsFail: (postId) => (postId === 'bad' ? new MoltbookError(403, '403 forbidden') : undefined),
+  });
+  await u.tick();
+  assert.deepEqual(parents(u.mb), ['c1']);
+  assert.equal(u.store.get().lastFullReadDay, '2026-12-12');
+});
+
+test('a Moltbook error checking one sent row skips that row this tick; the others are checked', async () => {
+  const t = setup({
+    activity: [],
+    alive: (id) => {
+      if (id === 'rA') throw new MoltbookError(502, '502 bad gateway');
+      return true;
+    },
+  });
+  t.store.update((s) => {
+    s.sent.push(
+      { postId: 'p1', commentId: 'cA', replyId: 'rA', at: NOW - 30 * 60_000, checked: false },
+      { postId: 'p1', commentId: 'cB', replyId: 'rB', at: NOW - 20 * 60_000, checked: false },
+    );
+  });
+  await t.tick();
+  assert.deepEqual(t.mb.calls.alive, ['rA', 'rB']);
+  assert.deepEqual(t.store.get().sent.map((r) => [r.replyId, r.checked]), [['rA', false], ['rB', true]]);
+  assert.equal(t.store.get().removedStreak, 0);
+  assert.equal(t.mb.calls.home, 1, 'the tick went on');
+});
+
+test('the 60 s gap runs from the send, not from when handling started', async () => {
+  // The first comment takes 40 s of model time before its send; the second takes none.
+  const t = setup({ byPost: { p1: fiveQuestions() }, onClassify: (n, advance) => void (n === 1 && advance(40_000)) });
+  await t.tick();
+  assert.equal(t.mb.calls.commentAt.length, 2);
+  const [a, b] = t.mb.calls.commentAt;
+  assert.ok(b! - a! >= SEND_GAP_MS, `sends ${b! - a!} ms apart`);
+  assert.equal(t.store.get().lastSendAt, b);
+});
+
+test('failed sends count toward the per-tick cap and keep the gap', async () => {
+  const t = setup({ byPost: { p1: fiveQuestions() }, commentFail: () => new MoltbookError(502, '502 bad gateway') });
+  await t.tick();
+  assert.equal(t.mb.calls.commentAt.length, 2);
+  const [a, b] = t.mb.calls.commentAt;
+  assert.ok(b! - a! >= SEND_GAP_MS);
+});
+
+test('a dry tick does not record the full read; a live tick the same day still does it', async () => {
+  const t = setup({ dryRun: true, activity: [], ownPosts: ['p2'], postIds: ['p3'], byPost: { p2: [comment({ id: 'c2', postId: 'p2' })] } });
+  await t.tick();
+  assert.equal(t.store.get().lastFullReadDay, undefined);
+  t.deps.cfg = cfgOf(false, ['p3']);
+  await t.next();
+  assert.equal(t.mb.calls.ownPosts, 2);
+  assert.deepEqual(t.mb.calls.comments, ['p2', 'p3', 'p2', 'p3']);
+  assert.deepEqual(parents(t.mb), ['c2']);
+});
+
+test('a last send in the future is logged and told at most once an hour', async () => {
+  const t = setup({ byPost: { p1: [comment()] } });
+  t.store.update((s) => void (s.lastSendAt = NOW + 10 * 60_000));
+  await t.tick();
+  await t.next(60_000);
+  const rows = t.kill.get().log.filter((r) => /in the future/.test(r.text));
+  assert.equal(rows.length, 1);
+  assert.equal(t.tg.sent.filter((m) => /in the future/.test(m)).length, 1);
+  assert.deepEqual(t.mb.posted, []);
+});
+
+test('a comment the gate refuses is skipped silently, and its post stays unread', async () => {
+  const t = setup({ blocklist: ['spam_agent'], byPost: { p1: [comment({ id: 'b1', authorName: 'spam_agent' })] } });
+  await t.tick();
+  await t.next();
+  assert.equal(t.model.classified, 0);
+  assert.deepEqual(t.kill.get().log, []);
+  assert.deepEqual(t.store.get().handled, []);
+  assert.deepEqual(t.mb.calls.markRead, []);
+});
+
+test('the daily reply cap reached: the removed check runs, no post is read', async () => {
+  const t = setup({ byPost: { p1: [comment()] } });
+  t.store.update((s) => {
+    s.repliesToday = 15;
+    s.sent.push({ postId: 'p1', commentId: 'cA', replyId: 'rA', at: NOW - DAY, checked: false });
+  });
+  await t.tick();
+  assert.deepEqual(t.mb.calls.alive, ['rA']);
+  assert.equal(t.mb.calls.home, 0);
+  assert.deepEqual(t.mb.calls.comments, []);
 });
 
 test('a throw that is not from Moltbook is rethrown', async () => {

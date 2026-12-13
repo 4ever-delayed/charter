@@ -106,7 +106,7 @@ export function commentGate(
 }
 
 /** Removes the Moltbook key from any text bound for Telegram or the log. */
-function scrubber(key: string): (text: string) => string {
+export function scrubber(key: string): (text: string) => string {
   return (text) => (key ? text.split(key).join('[redacted]') : text);
 }
 
@@ -289,6 +289,8 @@ export async function handleComment(deps: ResidentDeps, c: MbComment): Promise<'
   let day = '';
   try {
     const k = kill.get();
+    // The send gap runs from here, after the model calls, not from when this comment's handling started.
+    const sendAt = deps.now();
     const age = k.heartbeatAt === undefined ? Number.POSITIVE_INFINITY : now - k.heartbeatAt;
     store.update((s) => {
       day = s.day;
@@ -307,7 +309,7 @@ export async function handleComment(deps: ResidentDeps, c: MbComment): Promise<'
       s.handled.push(c.id);
       s.repliesToday += 1;
       setCount(s.authorRepliesToday, c.authorId, countOf(s.authorRepliesToday, c.authorId) + 1);
-      s.lastSendAt = now;
+      s.lastSendAt = sendAt;
     });
   } catch (e) {
     await say(`resident: state write failed, nothing sent for comment ${c.id}: ${errText(e)}`);

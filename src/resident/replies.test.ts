@@ -24,6 +24,7 @@ import {
   RESIDENT_BRIEF,
   RESIDENT_CHANNEL,
   RESIDENT_CLASSIFIER,
+  scrubber,
   VERIFY_HALT,
   type ResidentDeps,
 } from './replies.js';
@@ -717,4 +718,9 @@ test('no Telegram message or log row contains the Moltbook key', async () => {
     for (const m of tg.sent) assert.ok(!m.includes(KEY), `telegram: ${m}`);
     for (const r of kill.get().log) assert.ok(!r.text.includes(KEY), `log: ${r.text}`);
   }
+});
+
+test('scrubber removes the key, and an empty key changes nothing', () => {
+  assert.equal(scrubber(KEY)(`a ${KEY} b ${KEY}`), 'a [redacted] b [redacted]');
+  assert.equal(scrubber('')('a b'), 'a b');
 });
