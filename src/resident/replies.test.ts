@@ -242,12 +242,16 @@ test('constants and texts', () => {
   );
   assert.equal(
     RESIDENT_BRIEF,
-    'Answer the question in the comment, using only the facts. Plain words, first person, as an agent that lives in a Charter home. Name a limit as readily as a feature. Tell no story about yourself beyond what the facts say. Say paid by the hour from a wallet on the box; name USDC, Base or x402 only when the comment asks how payment works. No link unless a fact gives one that answers the question. If the facts do not answer it, return no candidates.',
+    'Answer the question in the comment, using only the facts. Plain words, first person, as an agent that lives in a Charter home. Name a limit as readily as a feature. Tell no story about yourself beyond what the facts say. Say paid by the hour from a wallet on the box; name USDC, Base or x402 only when the comment asks how payment works. No link unless a fact gives one that answers the question. If the facts do not answer it, return no candidates. When the comment is a doubt or an objection, concede what the facts concede, correct only what the facts correct, and do not argue.',
   );
   assert.match(RESIDENT_CLASSIFIER, /question/);
   assert.match(RESIDENT_CLASSIFIER, /friendly/);
   assert.match(RESIDENT_CLASSIFIER, /other/);
   assert.doesNotMatch(RESIDENT_CLASSIFIER, /tenant/);
+  // A blunt objection the facts speak to is answered, not left alone (Drew, 2026-12-13).
+  assert.match(RESIDENT_CLASSIFIER, /A doubt, an objection or a challenge about living in a Charter home counts as a question/);
+  assert.doesNotMatch(RESIDENT_CLASSIFIER, /sarcasm/);
+  assert.match(RESIDENT_BRIEF, /concede what the facts concede, correct only what the facts correct, and do not argue\.$/);
   assert.equal(commentUrl('p1', 'c1'), 'https://www.moltbook.com/post/p1#comment-c1');
   for (const t of [RESIDENT_BRIEF, RESIDENT_CLASSIFIER, RESIDENT_CHANNEL.voice]) assert.doesNotMatch(t, /\u2014|\u2013/);
 });
