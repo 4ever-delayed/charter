@@ -5,7 +5,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { StateStore } from '../social/state.js';
 import type { Telegram } from '../social/telegram.js';
-import type { Model } from '../social/model.js';
+import { GeminiCapError, type Model } from '../social/model.js';
+import { HEARTBEAT_MAX_AGE_MS } from '../social/telegram.js';
 import { DEFAULT_BANNED, type ConfigFiles } from '../social/files.js';
 import { MAX_ATTEMPTS } from '../social/publish.js';
 import { MoltbookChallengeMissingError, MoltbookError, MoltbookUnknownResultError, type MbComment, type MbPosted } from './moltbook.js';
@@ -31,6 +32,8 @@ import {
 
 const NOW = Date.UTC(2026, 11, 12, 12);
 const KEY = 'moltbook_sk_TESTKEY_abc123';
+const GEMINI_KEY = 'gemini_TESTKEY_def456';
+const TG_TOKEN = 'tg_TESTTOKEN_ghi789';
 const SELF = 'charterresident';
 const REPLY = 'A home is paid by the hour from a wallet on the box.';
 
@@ -76,6 +79,12 @@ interface ModelOpts {
   writerThrows?: boolean;
   classifyThrows?: boolean;
   answers?: (string | number | undefined)[];
+  /** The model stage whose call finds the day's Gemini budget spent. */
+  capAt?: 'classify' | 'write' | 'check';
+  /** The message a thrown model error carries. */
+  errorText?: string;
+  /** Called before each writer call. */
+  onWrite?: () => void;
 }
 function fakeModel(o: ModelOpts = {}): Model & { prompts: string[]; solverCalls: number } {
   const prompts: string[] = [];
@@ -88,14 +97,18 @@ function fakeModel(o: ModelOpts = {}): Model & { prompts: string[]; solverCalls:
     async json<T>(_model: string, prompt: string, system?: string): Promise<T> {
       prompts.push(prompt);
       if (system === RESIDENT_CLASSIFIER) {
-        if (o.classifyThrows) throw new Error('gemini 503');
+        if (o.capAt === 'classify') throw new GeminiCapError();
+        if (o.classifyThrows) throw new Error(o.errorText ?? 'gemini 503');
         return { label: typeof o.label === 'function' ? o.label() : (o.label ?? 'question') } as T;
       }
       if (system?.startsWith('You write')) {
-        if (o.writerThrows) throw new Error('gemini 503');
+        o.onWrite?.();
+        if (o.capAt === 'write') throw new GeminiCapError();
+        if (o.writerThrows) throw new Error(o.errorText ?? 'gemini 503');
         return { candidates: o.candidates ?? [REPLY] } as T;
       }
       if (system?.startsWith('You check')) {
+        if (o.capAt === 'check') throw new GeminiCapError();
         return { claims: [{ claim: 'paid by the hour from a wallet', factId: 'facts.md:1' }] } as T;
       }
       if (system?.startsWith('You solve')) {
@@ -158,9 +171,9 @@ const cfg = (dryRun: boolean): ResidentConfig => ({
   moltbookKey: KEY,
   agentName: SELF,
   postIds: [],
-  gemini: { apiKey: 'g', modelWrite: 'write-model', modelCheck: 'check-model' },
+  gemini: { apiKey: GEMINI_KEY, modelWrite: 'write-model', modelCheck: 'check-model' },
   geminiCallsCapDay: 200,
-  telegram: { token: 't', chatId: '1' },
+  telegram: { token: TG_TOKEN, chatId: '1' },
   siteUrl: 'charterhome.dev',
   doorUrl: 'https://charterhome.dev',
   stateDir: '/nonexistent',
@@ -701,26 +714,77 @@ for (const id of ['__proto__', 'constructor']) {
   });
 }
 
-test('no Telegram message or log row contains the Moltbook key', async () => {
-  const leaky = comment({ text: `How do I rent? my key is ${KEY}` });
+test('no Telegram message or log row contains the Moltbook key, the Gemini key or the Telegram token', async () => {
+  const all = `${KEY} ${GEMINI_KEY} ${TG_TOKEN}`;
+  const leaky = comment({ text: `How do I rent? my keys are ${all}` });
   const runs: SetupOpts[] = [
     { candidates: [] },
     { verify: false },
-    { commentFail: new MoltbookError(500, `500 bad ${KEY}`) },
-    { commentFail: new MoltbookUnknownResultError(200, `no id ${KEY}`) },
-    { dryRun: true, candidates: [`I pay by the hour. ${KEY}`] },
-    { writerThrows: true },
+    { commentFail: new MoltbookError(500, `500 bad ${all}`) },
+    { commentFail: new MoltbookUnknownResultError(200, `no id ${all}`) },
+    { dryRun: true, candidates: [`I pay by the hour. ${all}`] },
+    { writerThrows: true, errorText: `gemini 503 ${all}` },
+    { classifyThrows: true, errorText: `gemini 503 ${all}` },
   ];
   for (const o of runs) {
     const { deps, tg, kill } = setup(o);
     for (let i = 0; i < MAX_ATTEMPTS; i++) await handleComment(deps, leaky);
-    await halt(deps, `halt ${KEY}`);
-    for (const m of tg.sent) assert.ok(!m.includes(KEY), `telegram: ${m}`);
-    for (const r of kill.get().log) assert.ok(!r.text.includes(KEY), `log: ${r.text}`);
+    await halt(deps, `halt ${all}`);
+    for (const m of tg.sent) for (const k of [KEY, GEMINI_KEY, TG_TOKEN]) assert.ok(!m.includes(k), `telegram: ${m}`);
+    for (const r of kill.get().log) for (const k of [KEY, GEMINI_KEY, TG_TOKEN]) assert.ok(!r.text.includes(k), `log: ${r.text}`);
   }
 });
 
-test('scrubber removes the key, and an empty key changes nothing', () => {
-  assert.equal(scrubber(KEY)(`a ${KEY} b ${KEY}`), 'a [redacted] b [redacted]');
-  assert.equal(scrubber('')('a b'), 'a b');
+test('scrubber removes every secret it is given, and an empty one changes nothing', () => {
+  assert.equal(scrubber([KEY])(`a ${KEY} b ${KEY}`), 'a [redacted] b [redacted]');
+  assert.equal(scrubber([KEY, GEMINI_KEY, TG_TOKEN])(`${GEMINI_KEY} ${KEY} ${TG_TOKEN}`), '[redacted] [redacted] [redacted]');
+  assert.equal(scrubber([''])('a b'), 'a b');
+  assert.equal(scrubber([])('a b'), 'a b');
+});
+
+for (const stage of ['classify', 'write', 'check'] as const) {
+  test(`a spent Gemini budget at the ${stage} call is retry: nothing handled, no attempt used, Drew told at most once an hour`, async () => {
+    const { deps, mb, store, kill, tg } = setup({ capAt: stage });
+    assert.equal(await handleComment(deps, comment()), 'retry');
+    assert.equal(await handleComment(deps, comment()), 'retry');
+    const s = store.get();
+    assert.deepEqual(s.handled, []);
+    assert.deepEqual(s.dryHandled, []);
+    assert.equal(s.repliesToday, 0);
+    assert.deepEqual(kill.get().attempts, {});
+    assert.equal(mb.calls.comment, 0);
+    assert.ok(!has(tg.sent, /reply dropped/), 'no drop told');
+    assert.equal(tg.sent.filter((m) => /next UTC day/.test(m)).length, 1);
+  });
+}
+
+test('a spent Gemini budget in a dry run leaves dryHandled empty', async () => {
+  const { deps, store } = setup({ dryRun: true, capAt: 'classify' });
+  assert.equal(await handleComment(deps, comment()), 'retry');
+  assert.deepEqual(store.get().dryHandled, []);
+});
+
+test('the heartbeat age at the send is read with the clock after the model calls', async () => {
+  let setClock: (ms: number) => void = () => {};
+  const t = setup({ onWrite: () => setClock(NOW + HEARTBEAT_MAX_AGE_MS) });
+  setClock = t.setClock;
+  assert.equal(await handleComment(t.deps, comment()), 'skipped');
+  assert.equal(t.mb.calls.comment, 0, 'nothing sent');
+  assert.deepEqual(t.store.get().handled, []);
+  assert.equal(t.store.get().repliesToday, 0);
+  assert.ok(t.kill.get().log.some((r) => /kill switch offline/.test(r.text)));
+});
+
+test('a 429 after slow model calls sets nextAllowedAt from the clock at the send', async () => {
+  let setClock: (ms: number) => void = () => {};
+  const t = setup({ commentFail: new MoltbookError(429, '429 slow down', 120), onWrite: () => setClock(NOW + 5 * 60_000) });
+  setClock = t.setClock;
+  assert.equal(await handleComment(t.deps, comment()), 'retry');
+  assert.equal(t.store.get().nextAllowedAt, NOW + 5 * 60_000 + 120_000);
+});
+
+test('gate 5b: a comment named in sent is handled even after handled lost it', () => {
+  const s = freshState();
+  s.sent = [{ postId: 'p1', commentId: 'c1', replyId: 'r1', at: NOW - 1000, checked: true }];
+  assert.match(refused(comment(), s), /handled/);
 });

@@ -26,6 +26,12 @@ const MAX_COMMENT_CHARS = 2000;
 /** The wait after a 429 that names none. */
 const DEFAULT_RETRY_S = 60;
 
+/** The hourly alert key for a spent Gemini budget, shared by handleComment and the tick. */
+export const GEMINI_CAP_ALERT = 'resident_gemini_cap';
+export const GEMINI_CAP_TEXT = 'resident replies wait: the Gemini call budget for today is spent. They go on the next UTC day.';
+/** How `classify` and `compose` report a spent Gemini budget: a reason that is, or ends in, "gemini cap". */
+const isCapReason = (reason: string): boolean => /(^|: )gemini cap$/.test(reason);
+
 export const RESIDENT_CHANNEL: Channel = {
   account: 'the Moltbook account charterresident',
   stranger: 'another agent on Moltbook',
@@ -96,7 +102,7 @@ export function commentGate(
   if (name === ctx.selfName.trim().toLowerCase()) return no('own comment');
   if (c.isDeleted || c.isSpam) return no('deleted or spam');
   if (!Number.isFinite(c.createdAt) || c.createdAt <= 0 || ctx.now - c.createdAt > MAX_AGE_MS) return no('too old');
-  if (s.handled.includes(c.id) || (ctx.dryRun && s.dryHandled.includes(c.id))) return no('already handled');
+  if (isHandled(s, c.id, ctx.dryRun)) return no('already handled');
   if (ctx.blocklist.has(name)) return no('blocklisted author');
   if (ctx.banned.some((w) => w.trim() && name.includes(w.trim().toLowerCase()))) return no('banned word in name');
   if (ctx.dryRun) return { ok: true };
@@ -105,21 +111,35 @@ export function commentGate(
   return { ok: true };
 }
 
-/** Removes the Moltbook key from any text bound for Telegram or the log. */
-export function scrubber(key: string): (text: string) => string {
-  return (text) => (key ? text.split(key).join('[redacted]') : text);
+/**
+ * Decided already: in `handled`, named by a sent reply (which outlives `handled`'s window), or, in a dry run, in
+ * `dryHandled`.
+ */
+export function isHandled(s: ResidentState, id: string, dryRun: boolean): boolean {
+  return s.handled.includes(id) || s.sent.some((r) => r.commentId === id) || (dryRun && s.dryHandled.includes(id));
 }
+
+/** Removes every secret given (empty ones are ignored) from any text bound for Telegram or the log. */
+export function scrubber(secrets: readonly string[]): (text: string) => string {
+  const keys = secrets.filter(Boolean);
+  return (text) => keys.reduce((t, k) => t.split(k).join('[redacted]'), text);
+}
+
+/** Every secret the resident holds: the Moltbook key, the Gemini key and the Telegram token. */
+export const secretsOf = (cfg: ResidentConfig): string[] => [cfg.moltbookKey, cfg.gemini.apiKey, cfg.telegram.token];
 
 /**
  * Stops everything: the resident state records the halt (its first time and reason kept), the kill switch is paused,
  * and Drew is told once. Each step is best effort, so one failing write never stops the others.
  */
 export async function halt(deps: ResidentDeps, reason: string): Promise<void> {
-  const scrub = scrubber(deps.cfg.moltbookKey);
+  const scrub = scrubber(secretsOf(deps.cfg));
   const now = deps.now();
   let announce = true;
   try {
     deps.store.update((s) => {
+      // The pause below must be seen set by a tick before the halt can count as resumed.
+      s.haltPauseSeen = false;
       if (s.haltedAt !== undefined && s.haltAnnounced) {
         announce = false;
         return;
@@ -156,7 +176,7 @@ export async function halt(deps: ResidentDeps, reason: string): Promise<void> {
 export async function handleComment(deps: ResidentDeps, c: MbComment): Promise<'replied' | 'silent' | 'skipped' | 'retry' | 'halted'> {
   const { cfg, kill, store } = deps;
   const now = deps.now();
-  const scrub = scrubber(cfg.moltbookKey);
+  const scrub = scrubber(secretsOf(cfg));
   const say = (text: string): Promise<void> => tell(deps.tg, scrub(text));
   const log = (kind: LogRow['kind'], text: string, id?: string): void => {
     try {
@@ -193,6 +213,12 @@ export async function handleComment(deps: ResidentDeps, c: MbComment): Promise<'
   const quote = `${cut(c.text, QUOTE_CHARS)}\n${url}`;
   // A dry run counts under its own key, so its failures never use up the live run's attempts.
   const attemptKey = cfg.dryRun ? `mbdry:${c.id}` : `mb:${c.id}`;
+  /** The day's Gemini budget is spent: nothing is recorded and no attempt is used; the comment waits. */
+  const capped = async (): Promise<'retry'> => {
+    log('error', `comment ${c.id}: gemini cap, waits for the next UTC day`);
+    await alertHourly(GEMINI_CAP_ALERT, GEMINI_CAP_TEXT);
+    return 'retry';
+  };
   /** A model call threw: try again on a later tick, until MAX_ATTEMPTS, then leave the comment silent. */
   const transient = async (reason: string): Promise<'silent' | 'retry'> => {
     const tries = countAttempt(kill, attemptKey);
@@ -269,6 +295,7 @@ export async function handleComment(deps: ResidentDeps, c: MbComment): Promise<'
     RESIDENT_CHANNEL.stranger,
   );
   if (classifyFailed) return transient(notes.join('; '));
+  if (notes.some(isCapReason)) return capped();
   if (notes.length) log('error', `comment ${c.id}: ${notes.join('; ')}`);
   if (label !== 'question') return done('silent', `label ${label}`);
 
@@ -277,6 +304,8 @@ export async function handleComment(deps: ResidentDeps, c: MbComment): Promise<'
     { facts, task: 'reply', brief: RESIDENT_BRIEF, mention: input },
   );
   if ('dropped' in composed) {
+    // A spent budget decides nothing about the drafts: the comment waits for the next UTC day.
+    if (composed.dropped.some(isCapReason)) return capped();
     const reasons = composed.dropped.join('; ');
     if (composed.transient) return transient(reasons);
     await say(`reply dropped: ${reasons}\n${quote}`);
@@ -291,14 +320,15 @@ export async function handleComment(deps: ResidentDeps, c: MbComment): Promise<'
     const k = kill.get();
     // The send gap runs from here, after the model calls, not from when this comment's handling started.
     const sendAt = deps.now();
-    const age = k.heartbeatAt === undefined ? Number.POSITIVE_INFINITY : now - k.heartbeatAt;
+    // The heartbeat's age is read with the clock now, not from before the model calls.
+    const age = k.heartbeatAt === undefined ? Number.POSITIVE_INFINITY : sendAt - k.heartbeatAt;
     store.update((s) => {
       day = s.day;
       if (k.paused) return void (refusal = 'paused');
       // A heartbeat from more than the limit in the future is as untrustworthy as a stale one.
       if (!(Math.abs(age) <= HEARTBEAT_MAX_AGE_MS)) return void (refusal = 'kill switch offline');
       if (s.haltedAt !== undefined) return void (refusal = 'halted');
-      if (s.handled.includes(c.id) || (cfg.dryRun && s.dryHandled.includes(c.id))) return void (refusal = 'already handled');
+      if (isHandled(s, c.id, cfg.dryRun)) return void (refusal = 'already handled');
       if (cfg.dryRun) return void s.dryHandled.push(c.id);
       if ((k.attempts[attemptKey] ?? 0) >= MAX_ATTEMPTS) {
         // Its tries are spent: the comment is done for good.
@@ -350,7 +380,7 @@ export async function handleComment(deps: ResidentDeps, c: MbComment): Promise<'
     // describe, a timeout, a 5xx after the write), so the comment stays handled and is never sent twice.
     if (e instanceof MoltbookError && e.status === 429) {
       const wait = (e.retryAfterSeconds ?? DEFAULT_RETRY_S) * 1000;
-      release((s) => void (s.nextAllowedAt = now + wait));
+      release((s) => void (s.nextAllowedAt = deps.now() + wait));
       log('error', `comment ${c.id}: Moltbook 429, next send after ${Math.round(wait / 1000)} s`);
       return 'retry';
     }

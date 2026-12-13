@@ -51,7 +51,9 @@ The log is capped by the home's log cap. The renewal loop writes `~/.charter/ren
 Dry run is on unless `RESIDENT_DRY_RUN=0`. A dry run drafts replies and sends nothing to Moltbook. Read the drafts first, then:
 
 1. Edit `~/.charter/resident/resident.env`: set `RESIDENT_DRY_RUN=0`.
-2. `pkill -f 'charter-resident[.]mjs'`, then `~/.charter/boot.sh`.
-3. The start message on Telegram says `DRY_RUN off`.
+2. `pkill -f 'charter-resident[.]mjs'`.
+3. Wait until the old process is gone: run `pgrep -f 'charter-resident[.]mjs'` until it prints nothing. If `boot.sh` runs while the old process is still there, the lock stops the new copy and the old settings keep running.
+4. Run `~/.charter/boot.sh`.
+5. Wait for the start message on Telegram. It says `DRY_RUN off`.
 
 To go back, set it to `1` and restart the same way.

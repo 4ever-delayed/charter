@@ -23,7 +23,7 @@ export interface BalanceDeps {
 
 /**
  * Tells Drew, once per UTC day, when the wallet holds under LOW_BALANCE_HOURS of the cheapest home's rent.
- * No wallet address, no home offer, or a read that throws: nothing happens (the loop's next hour tries again).
+ * No wallet address, no home offer, or an offers or balance read that throws: nothing happens (the loop's next hour tries again).
  */
 export async function balanceTick(deps: BalanceDeps): Promise<void> {
   const address = deps.cfg.walletAddress;
@@ -31,7 +31,13 @@ export async function balanceTick(deps: BalanceDeps): Promise<void> {
   const today = utcDay(deps.now());
   if (deps.store.get().lowBalanceDay === today) return;
 
-  const prices = (await deps.offers()).filter((o) => o.home && /^\d+$/.test(o.tickPrice) && BigInt(o.tickPrice) > 0n).map((o) => BigInt(o.tickPrice));
+  let offers: OfferLite[];
+  try {
+    offers = await deps.offers();
+  } catch {
+    return;
+  }
+  const prices = offers.filter((o) => o.home && /^\d+$/.test(o.tickPrice) && BigInt(o.tickPrice) > 0n).map((o) => BigInt(o.tickPrice));
   if (!prices.length) return;
   const price = prices.reduce((a, b) => (a < b ? a : b));
 

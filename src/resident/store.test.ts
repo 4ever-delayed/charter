@@ -174,3 +174,14 @@ test('an older file that lacks fields loads with their defaults; wrong types fal
   assert.equal(s.pendingVerify, undefined);
   assert.equal(s.lastFullReadDay, undefined);
 });
+
+test('haltPauseSeen: false when fresh and from an older file, kept when written', () => {
+  const f = join(dir(), 'state.json');
+  assert.equal(new ResidentStore(f, () => D1).get().haltPauseSeen, false);
+  writeFileSync(f, JSON.stringify({ day: '2026-12-12', haltedAt: 5, haltReason: 'x', haltAnnounced: true }));
+  assert.equal(new ResidentStore(f, () => D1).get().haltPauseSeen, false);
+  writeFileSync(f, JSON.stringify({ day: '2026-12-12', haltedAt: 5, haltAnnounced: true, haltPauseSeen: 'yes' }));
+  assert.equal(new ResidentStore(f, () => D1).get().haltPauseSeen, false);
+  new ResidentStore(f, () => D1).update((s) => void (s.haltPauseSeen = true));
+  assert.equal(new ResidentStore(f, () => D1).get().haltPauseSeen, true);
+});

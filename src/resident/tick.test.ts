@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { StateStore } from '../social/state.js';
 import type { Telegram } from '../social/telegram.js';
-import type { Model } from '../social/model.js';
+import { GeminiCapError, type Model } from '../social/model.js';
 import { DEFAULT_BANNED, type ConfigFiles } from '../social/files.js';
 import { MoltbookError, type MbComment, type MbPosted } from './moltbook.js';
 import type { ResidentConfig } from './config.js';
@@ -16,6 +16,8 @@ import { MAX_PER_TICK, residentTick, SEND_GAP_MS, TICK_MS } from './tick.js';
 const NOW = Date.UTC(2026, 11, 12, 12);
 const DAY = 24 * 3_600_000;
 const KEY = 'moltbook_sk_TESTKEY_abc123';
+const GEMINI_KEY = 'gemini_TESTKEY_def456';
+const TG_TOKEN = 'tg_TESTTOKEN_ghi789';
 const SELF = 'charterresident';
 const REPLY = 'A home is paid by the hour from a wallet on the box.';
 
@@ -73,6 +75,7 @@ interface MbOpts {
   alive?: (replyId: string) => boolean;
   onComment?: () => void;
   commentFail?: () => Error | undefined;
+  markReadFail?: (postId: string) => Error | undefined;
 }
 function fakeMb(o: MbOpts = {}, now: () => number = () => NOW) {
   const calls = { home: 0, ownPosts: 0, comments: [] as string[], alive: [] as string[], markRead: [] as string[], commentAt: [] as number[] };
@@ -112,6 +115,8 @@ function fakeMb(o: MbOpts = {}, now: () => number = () => NOW) {
       return o.alive ? o.alive(replyId) : true;
     },
     async markRead(postId: string) {
+      const f = o.markReadFail?.(postId);
+      if (f) throw f;
       calls.markRead.push(postId);
     },
   };
@@ -121,9 +126,9 @@ const cfgOf = (dryRun: boolean, postIds: string[] = []): ResidentConfig => ({
   moltbookKey: KEY,
   agentName: SELF,
   postIds,
-  gemini: { apiKey: 'g', modelWrite: 'write-model', modelCheck: 'check-model' },
+  gemini: { apiKey: GEMINI_KEY, modelWrite: 'write-model', modelCheck: 'check-model' },
   geminiCallsCapDay: 200,
-  telegram: { token: 't', chatId: '1' },
+  telegram: { token: TG_TOKEN, chatId: '1' },
   siteUrl: 'charterhome.dev',
   doorUrl: 'https://charterhome.dev',
   stateDir: '/nonexistent',
@@ -131,6 +136,17 @@ const cfgOf = (dryRun: boolean, postIds: string[] = []): ResidentConfig => ({
   dryRun,
   baseRpcUrl: 'https://mainnet.base.org',
 });
+
+/** The model behind a day's Gemini budget: past `budget` calls it throws GeminiCapError, as geminiModel does. */
+function budgeted(inner: Model, budget: { left: number }): Model {
+  return {
+    async json<T>(model: string, prompt: string, system?: string): Promise<T> {
+      if (budget.left <= 0) throw new GeminiCapError();
+      budget.left--;
+      return inner.json<T>(model, prompt, system);
+    },
+  };
+}
 
 const filesOf = (blocklist: string[] = []): ConfigFiles & { residentFactsMd: string } => ({
   factsMd: 'A home is paid by the hour from a wallet on the box.',
@@ -457,12 +473,12 @@ test('the full read happens once a UTC day', async () => {
 
 test("comments() answering 502 skips the post, burns nothing, and the next tick works", async () => {
   let fail = true;
-  const t = setup({ byPost: { p1: [comment()] }, commentsFail: () => (fail ? new MoltbookError(502, `502 bad gateway ${KEY}`) : undefined) });
+  const t = setup({ byPost: { p1: [comment()] }, commentsFail: () => (fail ? new MoltbookError(502, `502 bad gateway ${KEY} ${GEMINI_KEY} ${TG_TOKEN}`) : undefined) });
   await t.tick();
   const k = t.kill.get();
   const errors = k.log.filter((r) => r.kind === 'error');
   assert.equal(errors.length, 1);
-  assert.ok(!errors[0]!.text.includes(KEY), 'the key never reaches the log');
+  for (const secret of [KEY, GEMINI_KEY, TG_TOKEN]) assert.ok(!errors[0]!.text.includes(secret), 'no secret reaches the log');
   assert.deepEqual(k.attempts, {});
   assert.deepEqual(t.store.get().handled, []);
   assert.equal(t.store.get().lastFullReadDay, undefined, 'an unfinished full read is done again');
@@ -600,4 +616,137 @@ test('a post with nothing left is marked read; a dry run marks nothing', async (
   await d.tick();
   assert.deepEqual(d.store.get().dryHandled, ['c1']);
   assert.deepEqual(d.mb.calls.markRead, []);
+});
+
+test('a Gemini cap reached mid-backlog leaves the rest unhandled; they are answered once the budget is back', async () => {
+  const t = setup({ byPost: { p1: fiveQuestions() } });
+  // c1 takes three calls (classify, write, check); c2's classify finds the budget spent.
+  const budget = { left: 3 };
+  t.deps.model = budgeted(t.model, budget);
+  await t.tick();
+  assert.deepEqual(parents(t.mb), ['c1']);
+  assert.deepEqual(t.store.get().handled, ['c1'], 'c2 is not recorded as handled');
+  assert.deepEqual(t.kill.get().attempts, {});
+  assert.equal(t.tg.sent.filter((m) => /next UTC day/.test(m)).length, 1);
+
+  await t.next();
+  assert.deepEqual(parents(t.mb), ['c1'], 'still spent: nothing more');
+  assert.deepEqual(t.store.get().handled, ['c1']);
+
+  budget.left = 100;
+  await t.next();
+  assert.deepEqual(parents(t.mb), ['c1', 'c2', 'c3']);
+  await t.next();
+  assert.deepEqual(parents(t.mb), ['c1', 'c2', 'c3', 'c4', 'c5']);
+});
+
+test('too little Gemini budget for a full comment ends the tick before any model call, told once an hour', async () => {
+  const t = setup({ byPost: { p1: fiveQuestions() } });
+  // A full comment and a challenge solve take up to 7 calls: 194 + 7 > 200.
+  t.kill.update((s) => void (s.geminiCallsToday = 194));
+  await t.tick();
+  assert.equal(t.model.classified, 0);
+  assert.deepEqual(t.mb.posted, []);
+  assert.deepEqual(t.store.get().handled, []);
+  assert.deepEqual(t.mb.calls.markRead, []);
+  await t.next();
+  assert.equal(t.model.classified, 0);
+  assert.equal(t.tg.sent.filter((m) => /next UTC day/.test(m)).length, 1, 'told once an hour');
+
+  // 193 + 7 = 200 is still enough.
+  const u = setup({ byPost: { p1: [comment()] } });
+  u.kill.update((s) => void (s.geminiCallsToday = 193));
+  await u.tick();
+  assert.deepEqual(parents(u.mb), ['c1']);
+
+  // The next UTC day the budget is back.
+  t.setClock(Date.UTC(2026, 11, 13, 0, 1));
+  await t.next(0);
+  assert.deepEqual(parents(t.mb), ['c1', 'c2']);
+});
+
+test('a comment named in sent is not read again, even after handled lost it', async () => {
+  const t = setup({ byPost: { p1: [comment()] } });
+  t.store.update((s) => void s.sent.push({ postId: 'p9', commentId: 'c1', replyId: 'r0', at: NOW - DAY, checked: true }));
+  await t.tick();
+  assert.equal(t.model.classified, 0);
+  assert.deepEqual(t.mb.posted, []);
+  assert.deepEqual(t.mb.calls.markRead, ['p1']);
+});
+
+test('a markRead failure is logged and the next post is still read', async () => {
+  const t = setup({
+    activity: ['p1', 'p2'],
+    // p2 holds only a comment too old to answer, so it is read and marked read with no send.
+    byPost: { p1: [comment()], p2: [comment({ id: 'old', postId: 'p2', authorId: 'a2', authorName: 'agent2', createdAt: NOW - 30 * DAY })] },
+    markReadFail: (postId) => (postId === 'p1' ? new MoltbookError(500, '500 boom') : undefined),
+  });
+  await t.tick();
+  assert.deepEqual(parents(t.mb), ['c1']);
+  assert.deepEqual(t.mb.calls.comments, ['p1', 'p2']);
+  assert.deepEqual(t.mb.calls.markRead, ['p2']);
+  assert.ok(t.kill.get().log.some((r) => r.kind === 'error' && /p1/.test(r.text) && /500/.test(r.text)));
+});
+
+const halted = (t: ReturnType<typeof setup>, seen: boolean) =>
+  t.store.update((s) => {
+    s.haltedAt = NOW - DAY;
+    s.haltReason = '2 removed replies in a row';
+    s.haltAnnounced = true;
+    s.haltPauseSeen = seen;
+  });
+
+test('resume rule: a tick that finds the halt paused records that the pause was seen', async () => {
+  const t = setup({ byPost: { p1: [comment()] } });
+  halted(t, false);
+  t.kill.update((s) => void (s.paused = true));
+  await t.tick();
+  assert.equal(t.store.get().haltPauseSeen, true);
+  assert.notEqual(t.store.get().haltedAt, undefined);
+  assert.equal(t.mb.calls.home, 0);
+});
+
+test('resume rule: pause seen and now cleared means /resume: the halt goes and replies start', async () => {
+  const t = setup({ byPost: { p1: [comment()] } });
+  halted(t, true);
+  await t.tick();
+  const s = t.store.get();
+  assert.equal(s.haltedAt, undefined);
+  assert.equal(s.haltPauseSeen, false);
+  assert.deepEqual(parents(t.mb), ['c1']);
+});
+
+test('resume rule: never seen paused (the pause write was lost) pauses again, tells no one twice, reads nothing', async () => {
+  const t = setup({ byPost: { p1: [comment()] } });
+  halted(t, false);
+  await t.tick();
+  assert.equal(t.kill.get().paused, true);
+  const s = t.store.get();
+  assert.notEqual(s.haltedAt, undefined);
+  assert.equal(s.haltReason, '2 removed replies in a row');
+  assert.equal(s.haltPauseSeen, false);
+  assert.equal(t.mb.calls.home, 0);
+  assert.ok(!t.tg.sent.some((m) => /resident halted/.test(m)), 'already announced: not told again');
+
+  // The next tick sees the pause; /resume after that clears the halt.
+  await t.next();
+  assert.equal(t.store.get().haltPauseSeen, true);
+  t.kill.update((k) => void (k.paused = false));
+  await t.next();
+  assert.equal(t.store.get().haltedAt, undefined);
+  assert.deepEqual(parents(t.mb), ['c1']);
+});
+
+test('a new halt resets haltPauseSeen', async () => {
+  const t = setup({ byPost: { p1: [comment()] }, alive: () => false });
+  t.store.update((s) => {
+    s.haltPauseSeen = true;
+    s.removedStreak = 1;
+    s.sent.push({ postId: 'p1', commentId: 'cA', replyId: 'rA', at: NOW - DAY, checked: false });
+  });
+  await t.tick();
+  const s = t.store.get();
+  assert.notEqual(s.haltedAt, undefined);
+  assert.equal(s.haltPauseSeen, false);
+  assert.equal(t.kill.get().paused, true);
 });

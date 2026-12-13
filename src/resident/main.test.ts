@@ -17,6 +17,7 @@ const res = (over: Partial<ResidentState> = {}): ResidentState => ({
   verifyFailStreak: 0,
   removedStreak: 0,
   haltAnnounced: false,
+  haltPauseSeen: false,
   ...over,
 });
 
@@ -27,7 +28,7 @@ test('residentStatus names a halt and its reason', () => {
   assert.match(text, /DRY_RUN off/);
   assert.doesNotMatch(residentStatus(kill(), res(), { dryRun: false, missing: [], now: NOW }), /PAUSED|halted/);
   // /resume was sent: the kill switch is live and the halt clears on the next tick.
-  const resumed = residentStatus(kill(), res({ haltedAt: NOW - 5000, haltReason: 'x' }), { dryRun: false, missing: [], now: NOW });
+  const resumed = residentStatus(kill(), res({ haltedAt: NOW - 5000, haltReason: 'x', haltAnnounced: true, haltPauseSeen: true }), { dryRun: false, missing: [], now: NOW });
   assert.match(resumed, /live \(halt clears on the next tick\)/);
   assert.doesNotMatch(resumed, /PAUSED/);
   assert.match(residentStatus(kill(), res(), { dryRun: false, missing: [], now: NOW }), /live/);
@@ -49,4 +50,15 @@ test('residentStatus shows dry run, replies today of 15 and both streaks', () =>
   assert.match(text, /heartbeat: 60 s ago/);
   assert.match(text, /missing settings: GEMINI_API_KEY/);
   assert.match(residentStatus(kill({ heartbeatAt: undefined }), res(), { dryRun: true, missing: [], now: NOW }), /last reply: none[\s\S]*heartbeat: never[\s\S]*missing settings: none/);
+});
+
+test('residentStatus shows a halt that has not paused yet as pending, not live', () => {
+  const o = { dryRun: false, missing: [], now: NOW };
+  // A halt the store set itself, not yet announced.
+  const unannounced = residentStatus(kill(), res({ haltedAt: NOW - 5000, haltReason: 'set aside' }), o);
+  assert.match(unannounced, /halt pending \(pauses on the next tick\)/);
+  assert.doesNotMatch(unannounced, /: live/);
+  // Announced, but its pause was never seen set (the pause write was lost): the next tick pauses again.
+  const lost = residentStatus(kill(), res({ haltedAt: NOW - 5000, haltReason: 'x', haltAnnounced: true }), o);
+  assert.match(lost, /halt pending \(pauses on the next tick\)/);
 });

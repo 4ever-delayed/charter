@@ -20,6 +20,11 @@ export interface ResidentState {
   haltReason?: string;
   /** The operator has been told about the halt. A halt set by the store itself (a state file set aside) starts false. */
   haltAnnounced: boolean;
+  /**
+   * A tick has seen the kill switch paused since the halt. Only then does an unpaused kill switch mean /resume; an
+   * unpaused one before that means the halt's pause write was lost.
+   */
+  haltPauseSeen: boolean;
   pendingVerify?: { commentId: string; at: number };
   nextAllowedAt?: number;
   lastSendAt?: number;
@@ -34,7 +39,7 @@ export const SET_ASIDE_REASON = 'the state file did not parse and was set aside'
 const utcDay = (ms: number): string => new Date(ms).toISOString().slice(0, 10);
 
 function fresh(day: string): ResidentState {
-  return { day, repliesToday: 0, authorRepliesToday: {}, handled: [], dryHandled: [], sent: [], verifyFailStreak: 0, removedStreak: 0, haltAnnounced: false };
+  return { day, repliesToday: 0, authorRepliesToday: {}, handled: [], dryHandled: [], sent: [], verifyFailStreak: 0, removedStreak: 0, haltAnnounced: false, haltPauseSeen: false };
 }
 
 /** The resident's own state, one JSON file. Every update re-reads it first. */
@@ -131,6 +136,7 @@ function checked(raw: Record<string, unknown>, day: string): ResidentState {
     removedStreak: isNum(raw.removedStreak) ? raw.removedStreak : d.removedStreak,
     // A file from before this field: a halt it already holds counts as announced.
     haltAnnounced: typeof raw.haltAnnounced === 'boolean' ? raw.haltAnnounced : isNum(raw.haltedAt),
+    haltPauseSeen: typeof raw.haltPauseSeen === 'boolean' ? raw.haltPauseSeen : d.haltPauseSeen,
   };
   if (isNum(raw.haltedAt)) s.haltedAt = raw.haltedAt;
   if (typeof raw.haltReason === 'string') s.haltReason = raw.haltReason;

@@ -15,7 +15,7 @@ import { runBot, telegramClient } from '../social/telegram.js';
 import { BALANCE_TICK_MS, balanceTick } from './balance.js';
 import { parseResidentConfig } from './config.js';
 import { MoltbookClient } from './moltbook.js';
-import { MAX_REPLIES_DAY, commentUrl, type ResidentDeps } from './replies.js';
+import { MAX_REPLIES_DAY, commentUrl, scrubber, type ResidentDeps } from './replies.js';
 import { ResidentStore, type ResidentState } from './store.js';
 import { TICK_MS, residentTick } from './tick.js';
 
@@ -35,8 +35,15 @@ export function residentStatus(kill: SocialState, s: ResidentState, o: { dryRun:
   const last = s.sent[s.sent.length - 1];
   const lastReply = last ? `${new Date(last.at).toISOString()} ${commentUrl(last.postId, last.replyId)}` : 'none';
   const halt = s.haltedAt === undefined ? '' : ` (halted: ${s.haltReason ?? 'no reason recorded'}, since ${new Date(s.haltedAt).toISOString()})`;
-  // A halt still on record with a live kill switch means /resume was sent: the next tick clears the halt.
-  const state = kill.paused ? 'PAUSED' : s.haltedAt !== undefined ? 'live (halt clears on the next tick)' : 'live';
+  // A halt on record with a live kill switch: after its pause was seen, /resume was sent and the next tick clears the
+  // halt; before that (never announced, or its pause write lost), the next tick pauses.
+  const state = kill.paused
+    ? 'PAUSED'
+    : s.haltedAt === undefined
+      ? 'live'
+      : s.haltAnnounced && s.haltPauseSeen
+        ? 'live (halt clears on the next tick)'
+        : 'halt pending (pauses on the next tick)';
   return [
     `charter-resident: ${state}${halt}, DRY_RUN ${o.dryRun ? 'on' : 'off'}`,
     `replies today: ${s.repliesToday} of ${MAX_REPLIES_DAY}`,
@@ -59,7 +66,7 @@ const startupSecrets: string[] = [];
 
 /** The message of `e`, cut to 300 characters, with every secret replaced. */
 function scrubText(secrets: string[], e: unknown): string {
-  return secrets.reduce((t, k) => t.split(k).join('[redacted]'), String((e as Error)?.message ?? e)).slice(0, 300);
+  return scrubber(secrets)(String((e as Error)?.message ?? e)).slice(0, 300);
 }
 
 async function main(): Promise<number> {
