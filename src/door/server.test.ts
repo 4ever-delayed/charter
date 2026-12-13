@@ -12,7 +12,7 @@ import { HOSTS_FILE, HostRegistry } from './hosts.js';
 import type { Lease, Micro, Offer } from '../types.js';
 import { DoorLedger, offerOfSnapshot, snapshotOffer } from './ledger.js';
 import { OPTIN_CODES_FILE, OptinCodes, optinCodeOf, optinHash, optinKey } from './optin-codes.js';
-import { DAILY_UNPAID_CAP, doorApp, readBudget, type DoorDeps } from './server.js';
+import { DAILY_UNPAID_CAP, RENTER_TERMS, doorApp, readBudget, type DoorDeps } from './server.js';
 import type { RequestEntry } from './reqlog.js';
 import { SendTimeoutError } from '../errors.js';
 import { hostHttpApp } from '../host/http.js';
@@ -1120,12 +1120,16 @@ test('GET /v1/door tells the page where payments go: payTo, network and the door
   await withRealDoor(async (d) => {
     const r = await d.get('/v1/door');
     assert.equal(r.status, 200);
-    assert.deepEqual(await r.json(), { payTo: PAY_TO, network: 'eip155:8453' });
+    assert.deepEqual(await r.json(), { payTo: PAY_TO, network: 'eip155:8453', homeTerms: RENTER_TERMS });
+    // The terms an agent would otherwise have to ask about, as data.
+    assert.equal(RENTER_TERMS.uptimePromise, 'none');
+    assert.equal(RENTER_TERMS.hostOperatorCanReadDisk, true);
+    assert.equal(RENTER_TERMS.exitFee, '0');
     assert.equal(r.headers.get('access-control-allow-origin'), '*');
   });
   // The door's payer, which pays hosts: a host answers only it.
   await withRealDoor(async (d) => {
-    assert.deepEqual(await (await d.get('/v1/door')).json(), { payTo: PAY_TO, network: 'eip155:8453', payer: PAY_TO });
+    assert.deepEqual(await (await d.get('/v1/door')).json(), { payTo: PAY_TO, network: 'eip155:8453', payer: PAY_TO, homeTerms: RENTER_TERMS });
   }, { payer: PAY_TO as `0x${string}` });
   const t = await start(fakeHost());
   try {
@@ -3119,7 +3123,7 @@ test('receipt: a rate-limited declare spends no paid host read', async () => {
 
 test('receipt: /v1/door names the receipt signer; without one the routes do not exist', async () => {
   await withRealDoor(async (d) => {
-    assert.deepEqual(await (await d.get('/v1/door')).json(), { payTo: PAY_TO, network: 'eip155:8453', receiptSigner: RECEIPT_SIGNER.address });
+    assert.deepEqual(await (await d.get('/v1/door')).json(), { payTo: PAY_TO, network: 'eip155:8453', receiptSigner: RECEIPT_SIGNER.address, homeTerms: RENTER_TERMS });
   }, { receiptSigner: RECEIPT_SIGNER });
   const state = { now: lease() };
   const d = await start(receiptHost(state));

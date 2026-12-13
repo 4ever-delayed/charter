@@ -188,6 +188,22 @@ function publicOffer(o: Offer, r: HostRecord | undefined, fee: Micro, fundingWai
   };
 }
 
+/**
+ * What a home's renter gets and does not get, as data: the terms that hold on every host, so an agent can
+ * check them without asking. What differs by host (size, price, disk, slots) is in each offer.
+ */
+export const RENTER_TERMS = {
+  uptimePromise: 'none',
+  onRestart: { disk: 'kept', processes: 'stopped', runs: '~/.charter/boot.sh' },
+  onUnpaid: { lease: 'ends when paidThrough passes', disk: 'kept for the offer\'s home.retentionDays, then removed', reopen: 'the same SSH keys' },
+  hostOperatorCanReadDisk: true,
+  rentWallet: 'the renter\'s own key; Charter never holds it or its balance',
+  price: 'a lease keeps the tickPrice it opened at',
+  refund: 'none',
+  exitFee: '0',
+  perHost: 'GET /v1/offers: cpu, memoryMiB, tickPrice, home.diskGiB, home.retentionDays, home.slots, home.free, home.root, home.http',
+} as const;
+
 /** How `GET /v1/door` tells an agent to name a referral. */
 const REFERRAL_HOW =
   'Add "referral": "<0x address on Base>" to POST /v1/rent. That address earns a share of every hour the renter pays for, paid in USDC on Base. Read GET /v1/referrals/<address>.';
@@ -541,7 +557,7 @@ export function doorApp(deps: DoorDeps): express.Express {
     const payer = deps.payer;
     const referralBps = deps.referrals?.bps ?? 0;
     const receiptSigner = deps.receiptSigner?.address;
-    app.get('/v1/door', (_req, res) => void res.json({ payTo, network, ...(payer ? { payer } : {}), ...(receiptSigner ? { receiptSigner } : {}), ...(referralBps > 0 ? { referral: { bps: referralBps, how: REFERRAL_HOW } } : {}) }));
+    app.get('/v1/door', (_req, res) => void res.json({ payTo, network, ...(payer ? { payer } : {}), ...(receiptSigner ? { receiptSigner } : {}), ...(referralBps > 0 ? { referral: { bps: referralBps, how: REFERRAL_HOW } } : {}), homeTerms: RENTER_TERMS }));
   }
 
   if (deps.grants) {
@@ -1085,7 +1101,7 @@ export function doorApp(deps: DoorDeps): express.Express {
         ledger.stop(id);
         return void res.status(409).json({ error: 'duplicate', ...extra });
       }
-      ledger.hostTick(id, now());
+      ledger.hostTick(id, now(), t.paidThrough);
       // A home's disk is on the host its first paid tick reached: renewals and re-opens go there.
       const rec = ledger.get(id)!;
       if (rec.homeId && rec.ticksPaidToHost === 1 && registry.homeHost(rec.homeId) !== offer.hostId) registry.setHomeHost(rec.homeId, offer.hostId);
@@ -1565,6 +1581,7 @@ export function doorApp(deps: DoorDeps): express.Express {
             selfPaidHours: l.selfPaidHours,
             host: hostOf(lease.offerId),
             firstParty: residents.firstParty.has(l.wallet) || (lease.payer !== undefined && residents.firstParty.has(lease.payer.toLowerCase())),
+            ...(lease.paidThrough !== undefined ? { paidThrough: lease.paidThrough } : {}),
             ...(l.cardSeenAt !== undefined ? { cardSeenAt: l.cardSeenAt } : {}),
           },
         });

@@ -76,6 +76,8 @@ export interface DoorLease {
   referral?: string;
   /** Epoch ms of the newest tick the host accepted. */
   lastTickAt?: number;
+  /** Epoch ms the paid time runs out, as the host answered the newest accepted tick. Absent until a tick after the ledger kept it. */
+  paidThrough?: number;
   /** How the lease went for its host, once known: told to the host registry once. */
   outcome?: LeaseOutcome;
 }
@@ -222,12 +224,13 @@ export class DoorLedger {
     return false;
   }
 
-  /** The host answered a tick 2xx, at `at` (epoch ms). */
-  hostTick(leaseId: string, at?: number): void {
+  /** The host answered a tick 2xx, at `at` (epoch ms), with the paid time now running to `paidThrough`. */
+  hostTick(leaseId: string, at?: number, paidThrough?: number): void {
     this.update(leaseId, (l) => {
       l.ticksPaidToHost++;
       l.nextIndex++;
       if (at !== undefined) l.lastTickAt = at;
+      if (paidThrough !== undefined && Number.isSafeInteger(paidThrough) && paidThrough > 0) l.paidThrough = paidThrough;
     });
   }
 

@@ -1,5 +1,5 @@
 #!/bin/sh
-# ~/.charter/boot.sh: the home runs this at the start of every paid hour. It is safe to run any number of times:
+# ~/.charter/boot.sh: the home runs this at every start (a restart included). It is safe to run any number of times:
 #   1. the renewal loop (charter-x402 renew) pays each next hour from ~/.charter/x402.key, under its own lock
 #   2. charter-resident runs under flock, so a second copy never starts
 #   3. the card server (port 8080) runs under flock too, when card-server.mjs and card.json are there

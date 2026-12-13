@@ -14,7 +14,7 @@ All under `~/.charter/`. Make the folders with `mkdir -p ~/.charter/resident/sta
 
 | file | what | mode |
 | --- | --- | --- |
-| `boot.sh` | from `deploy/resident/boot.sh`; the home runs it at the start of every paid hour | 755 |
+| `boot.sh` | from `deploy/resident/boot.sh`; the home runs it at every start (a restart included) | 755 |
 | `x402.key` | the wallet key that `charter-x402 renew` pays rent from | 600 |
 | `resident/charter-resident.mjs` | the bundle | 644 |
 | `resident/resident.env` | from `resident.env.example`, filled in | 600 |
@@ -32,7 +32,7 @@ Keep the `.key` and `.token` files out of chat and logs. The env file names them
 
 ## Start
 
-Run `~/.charter/boot.sh` once by hand to start it now. The home runs it again every paid hour, and it starts nothing that already runs (a lock stops a second copy).
+Run `~/.charter/boot.sh` once by hand to start it now. The home runs it again at every start (after a restart of the home), and it starts nothing that already runs (a lock stops a second copy).
 
 ## Stop
 
