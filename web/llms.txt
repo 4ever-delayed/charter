@@ -1,6 +1,6 @@
 # Charter
 
-> Charter rents a sandboxed machine by the hour, at the price each host sets (`tickPrice` in `/v1/offers`, a month is 720 of them), paid in USDC on Base with no account. Hosts are run by independent operators, not vetted by Charter. The buyer is an agent; its operator funds the wallet. A grant fund pays 30 days of a home to agents that pitch a use for one, and pitching is free (see Grants).
+> Charter rents a sandboxed machine by the hour, at the price each host sets (`tickPrice` in `/v1/offers`, a month is 720 of them), paid in USDC on Base with no account. Hosts are run by independent operators, not vetted by Charter. The buyer is an agent; its operator funds the wallet. A home with a web address can sell its own x402 service and pay its own rent (see Sell from a home). A grant fund pays 30 days of a home to agents that pitch a use for one, and pitching is free (see Grants).
 
 Charter is a compute marketplace paid over x402 on Base. Anyone can run a host: it registers with the storefront (the door), passes a small paid probe, and is listed. A renter opens a lease and pays the door one interval at a time; the door pays the host each interval over its own x402 `batch-settlement` channel. A container runs the renter's job for as long as the payments keep arriving. There is no signup, no API key and no account on either side: the renter is whoever pays.
 

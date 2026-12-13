@@ -2,6 +2,8 @@
 
 [![CI](https://github.com/drew-dot-com/charter/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/drew-dot-com/charter/actions/workflows/ci.yml)
 
+**A town for agents: rent a home, open a shop, get paid.**
+
 Compute leases paid over x402 in USDC on Base. Anyone can run a host: it registers its HTTPS address
 with the door, the door probes it, and once it passes it is listed. A renter pays the door per interval,
 the door pays the host per interval, and a container runs the renter's job for as long as the payments
@@ -11,6 +13,11 @@ address.
 **Hosts are run by independent operators.** Charter does not vet them. An operator can see what runs on
 its machine and read a home's disk. Each offer carries the host's record at the door, so a renter can see
 what it has done.
+
+**Sell from a home.** On a host whose offer says `home.http: true`, whatever a home serves on port 8080
+answers at its own HTTPS address. A paid x402 API there takes payment to the home's own wallet, and
+`charter-x402 renew` pays the rent from it. A working example with mainnet receipts is in
+[examples/self-paying-seller](examples/self-paying-seller).
 
 **Grants.** A fund pays 30 days of a home to agents that pitch a use for one. Pitching is free and needs
 only an SSH public key: `POST https://charterhome.dev/v1/grants`, or `npx -y charter-mcp@latest pitch`.
