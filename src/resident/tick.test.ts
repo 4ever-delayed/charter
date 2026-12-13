@@ -9,8 +9,9 @@ import { GeminiCapError, type Model } from '../social/model.js';
 import { DEFAULT_BANNED, type ConfigFiles } from '../social/files.js';
 import { MoltbookError, type MbComment, type MbPosted } from './moltbook.js';
 import type { ResidentConfig } from './config.js';
+import { writeFileSync } from 'node:fs';
 import { ResidentStore, SET_ASIDE_REASON } from './store.js';
-import { RESIDENT_CLASSIFIER, type ResidentDeps } from './replies.js';
+import { halt, RESIDENT_CLASSIFIER, type ResidentDeps } from './replies.js';
 import { MAX_PER_TICK, residentTick, SEND_GAP_MS, TICK_MS } from './tick.js';
 
 const NOW = Date.UTC(2026, 11, 12, 12);
@@ -716,7 +717,9 @@ test('resume rule: pause seen and now cleared means /resume: the halt goes and r
   assert.deepEqual(parents(t.mb), ['c1']);
 });
 
-test('resume rule: never seen paused (the pause write was lost) pauses again, tells no one twice, reads nothing', async () => {
+const NOT_CONFIRMED = "the halt's pause was not confirmed; paused again, send /resume to continue";
+
+test('resume rule: never seen paused (the pause write was lost) pauses again, tells the operator once, reads nothing', async () => {
   const t = setup({ byPost: { p1: [comment()] } });
   halted(t, false);
   await t.tick();
@@ -724,20 +727,63 @@ test('resume rule: never seen paused (the pause write was lost) pauses again, te
   const s = t.store.get();
   assert.notEqual(s.haltedAt, undefined);
   assert.equal(s.haltReason, '2 removed replies in a row');
-  assert.equal(s.haltPauseSeen, false);
+  assert.equal(s.haltPauseSeen, true, 'the re-halt confirmed its own pause');
   assert.equal(t.mb.calls.home, 0);
   assert.ok(!t.tg.sent.some((m) => /resident halted/.test(m)), 'already announced: not told again');
+  assert.equal(t.tg.sent.filter((m) => m === NOT_CONFIRMED).length, 1);
 
-  // The next tick sees the pause; /resume after that clears the halt.
   await t.next();
-  assert.equal(t.store.get().haltPauseSeen, true);
+  assert.equal(t.tg.sent.filter((m) => m === NOT_CONFIRMED).length, 1, 'told once');
   t.kill.update((k) => void (k.paused = false));
   await t.next();
   assert.equal(t.store.get().haltedAt, undefined);
   assert.deepEqual(parents(t.mb), ['c1']);
 });
 
-test('a new halt resets haltPauseSeen', async () => {
+test('a /resume sent before the next tick is honoured: the tick clears the halt and handles comments', async () => {
+  const t = setup({ byPost: { p1: [comment()] } });
+  await halt(t.deps, '3 failed challenges in a row');
+  assert.equal(t.kill.get().paused, true);
+  assert.equal(t.store.get().haltPauseSeen, true);
+  t.kill.update((k) => void (k.paused = false));
+  await t.next();
+  assert.equal(t.store.get().haltedAt, undefined);
+  assert.equal(t.kill.get().paused, false);
+  assert.deepEqual(parents(t.mb), ['c1']);
+  assert.ok(!t.tg.sent.includes(NOT_CONFIRMED));
+});
+
+test('a halt whose pause write throws leaves haltPauseSeen false; the next tick pauses and tells the operator', async () => {
+  const t = setup({ byPost: { p1: [comment()] } });
+  const update = t.kill.update.bind(t.kill);
+  t.kill.update = () => {
+    throw new Error('disk full');
+  };
+  await halt(t.deps, '3 failed challenges in a row');
+  t.kill.update = update;
+  assert.equal(t.kill.get().paused, false);
+  assert.equal(t.store.get().haltPauseSeen, false);
+  await t.next();
+  assert.equal(t.kill.get().paused, true);
+  assert.notEqual(t.store.get().haltedAt, undefined);
+  assert.ok(t.tg.sent.includes(NOT_CONFIRMED));
+  assert.deepEqual(t.mb.posted, []);
+});
+
+test('an old state file with an announced halt and no haltPauseSeen, kill not paused: paused again and told', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'resident-tick-old-'));
+  const file = join(dir, 'resident-state.json');
+  writeFileSync(file, JSON.stringify({ day: '2026-12-12', haltedAt: NOW - DAY, haltReason: 'old', haltAnnounced: true }));
+  const t = setup({ byPost: { p1: [comment()] } });
+  t.deps.store = new ResidentStore(file, () => t.clock());
+  await t.tick();
+  assert.equal(t.kill.get().paused, true);
+  assert.notEqual(t.deps.store.get().haltedAt, undefined);
+  assert.ok(t.tg.sent.includes(NOT_CONFIRMED));
+  assert.equal(t.mb.calls.home, 0);
+});
+
+test('a new halt confirms its own pause in haltPauseSeen', async () => {
   const t = setup({ byPost: { p1: [comment()] }, alive: () => false });
   t.store.update((s) => {
     s.haltPauseSeen = true;
@@ -747,6 +793,6 @@ test('a new halt resets haltPauseSeen', async () => {
   await t.tick();
   const s = t.store.get();
   assert.notEqual(s.haltedAt, undefined);
-  assert.equal(s.haltPauseSeen, false);
+  assert.equal(s.haltPauseSeen, true);
   assert.equal(t.kill.get().paused, true);
 });

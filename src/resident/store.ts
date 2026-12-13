@@ -21,8 +21,8 @@ export interface ResidentState {
   /** The operator has been told about the halt. A halt set by the store itself (a state file set aside) starts false. */
   haltAnnounced: boolean;
   /**
-   * A tick has seen the kill switch paused since the halt. Only then does an unpaused kill switch mean /resume; an
-   * unpaused one before that means the halt's pause write was lost.
+   * The halt's pause is confirmed: halt() wrote it, or a tick saw the kill switch paused. Only then does an unpaused
+   * kill switch mean /resume; an unpaused one before that means the pause write was lost.
    */
   haltPauseSeen: boolean;
   pendingVerify?: { commentId: string; at: number };

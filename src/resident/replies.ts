@@ -138,7 +138,7 @@ export async function halt(deps: ResidentDeps, reason: string): Promise<void> {
   let announce = true;
   try {
     deps.store.update((s) => {
-      // The pause below must be seen set by a tick before the halt can count as resumed.
+      // Set true only once the pause below is written; until then an unpaused kill switch is not /resume.
       s.haltPauseSeen = false;
       if (s.haltedAt !== undefined && s.haltAnnounced) {
         announce = false;
@@ -159,8 +159,14 @@ export async function halt(deps: ResidentDeps, reason: string): Promise<void> {
       s.paused = true;
       s.log.push({ at: now, kind: 'error', text: scrub(`halted: ${reason}`) });
     });
+    // The pause is on disk: an unpaused kill switch from here on is /resume.
+    try {
+      deps.store.update((s) => void (s.haltPauseSeen = true));
+    } catch {
+      // best effort: left false, the next tick pauses again and says so
+    }
   } catch {
-    // best effort
+    // best effort: haltPauseSeen stays false, so the next tick pauses again
   }
   if (announce) await tell(deps.tg, scrub(`resident halted: ${reason}. Nothing is sent until /resume.`));
 }

@@ -26,6 +26,8 @@ export const TICK_MS = 5 * 60_000, MAX_PER_TICK = 2, SEND_GAP_MS = 60_000;
 const REMOVED_CHECK_AGE_MS = 4 * 60_000;
 /** Unchecked replies looked at per tick; each check reads a whole comment list. */
 const REMOVED_CHECKS_PER_TICK = 5;
+/** Told when a tick finds a halt whose pause was never confirmed, and pauses it again. */
+export const HALT_NOT_CONFIRMED = "the halt's pause was not confirmed; paused again, send /resume to continue";
 /** The most Gemini calls one comment can take: classify, write, three checks, and two to solve the challenge. */
 export const GEMINI_CALLS_PER_COMMENT = 7;
 
@@ -73,7 +75,7 @@ export async function residentTick(deps: ResidentDeps, sleep: (ms: number) => Pr
     return;
   }
 
-  // 2. A halt counts as resumed only once a tick has seen its pause set and then cleared.
+  // 2. A halt counts as resumed only once its pause was confirmed (by halt() or a tick) and then cleared.
   if (before.haltedAt !== undefined) {
     if (kill.get().paused) {
       if (!before.haltPauseSeen) store.update((s) => void (s.haltPauseSeen = true));
@@ -88,8 +90,9 @@ export async function residentTick(deps: ResidentDeps, sleep: (ms: number) => Pr
         s.removedStreak = 0;
       });
     } else {
-      // Never seen paused: the halt's pause write was lost. Pause again (Drew was already told).
+      // The halt's pause was never confirmed (its write failed, or a file from before haltPauseSeen): pause again.
       await halt(deps, before.haltReason ?? 'halted');
+      await tell(deps.tg, HALT_NOT_CONFIRMED);
       return;
     }
   }
