@@ -195,9 +195,12 @@ export class MoltbookClient {
     const inner = obj(body.comment);
     const id = str(inner.id) || str(body.id);
     if (!id) throw new MoltbookUnknownResultError(status, 'comment response had no id; the comment may be live');
-    const required = body.verification_required === true || inner.verification_required === true;
     const v = obj(body.verification ?? inner.verification);
     const code = str(v.verification_code);
+    // The live API (2026-12-13) sends no verification_required flag: the comment comes back with a pending
+    // status and the challenge under comment.verification. Any of the three means the reply is not public yet.
+    const pending = [inner.verification_status, inner.verificationStatus, body.verification_status, body.verificationStatus].includes('pending');
+    const required = body.verification_required === true || inner.verification_required === true || pending || code !== '';
     if (required && !code) throw new MoltbookChallengeMissingError();
     if (required) {
       return { id, challenge: { code, text: str(v.challenge_text), expiresAt: ms(v.expires_at) } };

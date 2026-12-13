@@ -257,3 +257,32 @@ test('every fetch passes redirect error', async () => {
   await new MoltbookClient('k', fn).home();
   assert.equal(calls[0].init.redirect, 'error');
 });
+
+test('comment: the live shape (2026-12-13) has no verification_required flag; a pending status with a challenge is a challenge', async () => {
+  // What POST /posts/:id/comments answered on 2026-12-13: no flag anywhere, the challenge under comment.verification.
+  const live = {
+    success: true,
+    message: 'Comment added!',
+    comment: {
+      id: 'n9',
+      verification_status: 'pending',
+      verificationStatus: 'pending',
+      verification: { verification_code: 'moltbook_verify_x', challenge_text: 'Lo]bSt-Er SwImS^ aT/ FoUr', expires_at: '2026-12-13 10:10:08.172172+00' },
+    },
+  };
+  const r = await new MoltbookClient('k', fake([{ status: 201, body: live }]).fn).comment('p1', 'c1', 'hello');
+  assert.equal(r.id, 'n9');
+  assert.equal(r.challenge?.code, 'moltbook_verify_x');
+  assert.equal(r.challenge?.text, 'Lo]bSt-Er SwImS^ aT/ FoUr');
+});
+
+test('comment: a pending status with no challenge is a missing challenge, never a published reply', async () => {
+  for (const body of [{ comment: { id: 'n1', verification_status: 'pending' } }, { comment: { id: 'n1', verificationStatus: 'pending' } }, { comment: { id: 'n1' }, verification_status: 'pending' }]) {
+    await assert.rejects(new MoltbookClient('k', fake([{ status: 201, body }]).fn).comment('p', 'c', 'hi'), MoltbookChallengeMissingError);
+  }
+});
+
+test('comment: a verified status with no challenge is published', async () => {
+  const body = { comment: { id: 'n1', verification_status: 'verified' } };
+  assert.deepEqual(await new MoltbookClient('k', fake([{ status: 201, body }]).fn).comment('p', 'c', 'hi'), { id: 'n1' });
+});
