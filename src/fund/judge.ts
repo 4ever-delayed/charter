@@ -111,9 +111,14 @@ function stripCopied(s: string, pitch: string): string {
   const n = 12;
   const cut = new Array<boolean>(chars.length).fill(false);
   for (let i = 0; i + n <= low.length; i++) {
-    if (isLowSurrogate(low.charCodeAt(i)) || isHighSurrogate(low.charCodeAt(i + n - 1))) continue;
-    if (hay.includes(low.slice(i, i + n))) {
-      for (let j = i; j < i + n; j++) cut[owner[j]!] = true;
+    if (isLowSurrogate(low.charCodeAt(i))) continue;
+    let end = i + n;
+    if (isHighSurrogate(low.charCodeAt(end - 1))) {
+      if (end < low.length && isLowSurrogate(low.charCodeAt(end))) end++;
+      else continue;
+    }
+    if (hay.includes(low.slice(i, end))) {
+      for (let j = i; j < end; j++) cut[owner[j]!] = true;
     }
   }
   for (let i = 0; i < chars.length; i++) {

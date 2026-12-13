@@ -254,4 +254,20 @@ test('stripCopied never splits a surrogate pair and still matches context-sensit
   // A copied emoji itself is still stripped whole when the full surrogate pair matches the pitch.
   const vCopied = await judge(fake(textResp({ decision: 'grant', summary: 'Tool (daily weather 😀) for local readers.', reason: 'A concrete legal test with a named operator.' })), p2, ctx);
   assert.equal(vCopied.summary, 'Tool ( ) for local readers.');
+
+  // A 13-unit copied run framed by surrogate pairs (😀 + 9 BMP chars + 😁) extends the window end past the low surrogate so it is still stripped, while a different trailing emoji sharing the high surrogate stays intact.
+  const framed = '😀123456789😁';
+  const vFramed = await judge(
+    fake(textResp({ decision: 'grant', summary: `A ${framed} B`, reason: 'A concrete legal test with a named operator.' })),
+    { ...pitch, pitch: framed },
+    ctx,
+  );
+  assert.equal(vFramed.summary, 'A B');
+
+  const vDiffEmoji = await judge(
+    fake(textResp({ decision: 'grant', summary: 'A 12345678901😁 B', reason: 'A concrete legal test with a named operator.' })),
+    { ...pitch, pitch: '12345678901😀' },
+    ctx,
+  );
+  assert.equal(vDiffEmoji.summary, 'A 12345678901😁 B');
 });
