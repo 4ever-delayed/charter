@@ -571,7 +571,9 @@ export async function extend(d: Deps, leaseId: string, hours: number): Promise<E
   return { leaseId, hoursPaid: paid, paidUsdc: microToUsdc(cost * BigInt(paid)), paidThrough: through, txs, ...(stopped ? { stopped } : {}) };
 }
 
-const SSH_KEY = /^(ssh-ed25519|ecdsa-sha2-nistp(?:256|384|521)|ssh-rsa) ([A-Za-z0-9+/]+={0,2})( .*)?$/;
+// The comment, when present, is printable ASCII only: the same rule as the door's normalizeSshKeys
+// (src/jobs.ts) and the browser copy (web/keys.ts), so a key this client passes is not refused there.
+const SSH_KEY = /^(ssh-ed25519|ecdsa-sha2-nistp(?:256|384|521)|ssh-rsa) ([A-Za-z0-9+/]+={0,2})(?: [\x20-\x7e]*)?$/;
 
 /**
  * Whether `b64` is a real SSH public key blob of `type` — the same rules as the door's src/jobs.ts
