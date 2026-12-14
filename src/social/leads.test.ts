@@ -351,6 +351,32 @@ test('a post whose judge keeps failing transiently is given up after 3 attempts,
   assert.ok(t.state.get().log.some((r) => r.text.startsWith('lead 100: gave up after 3 attempts:')));
 });
 
+test('two queries matching the same post do not give it a fourth attempt after the give-up', async () => {
+  const exhausted = post({ id: '100', text: 'where do I host my agent? exhausted' });
+  const later = post({ id: '101', authorId: 'a101', authorHandle: 'u101', text: 'where do I host my agent? later' });
+  const t = setup({
+    files: filesWith({ ...LEADS, queries: ['q1', 'q2'] }),
+    results: { q1: { posts: [exhausted], newestId: '100' }, q2: { posts: [exhausted, later], newestId: '101' } },
+    model: fakeModel({
+      lead: (prompt) => {
+        if (prompt.includes('exhausted')) throw new Error('gemini 503');
+        return { lead: true };
+      },
+    }),
+  });
+  for (let run = 0; run < 3; run += 1) {
+    await leadsTick(t.deps);
+    t.clock.now += 7 * HOUR;
+    t.beat();
+  }
+  assert.equal(t.model.prompts.filter((p) => p.startsWith('Judge the post') && p.includes('exhausted')).length, 3);
+  assert.equal(t.state.get().attempts['lead:100'], 3);
+  assert.equal(t.state.get().log.filter((r) => r.text.startsWith('lead 100: gave up after 3 attempts:')).length, 1);
+  assert.equal(t.sent.length, 1);
+  assert.equal(t.state.get().leads.cursors['q1'], '100');
+  assert.equal(t.state.get().leads.cursors['q2'], '101');
+});
+
 test('leads.json: defaults, bounds, and a bad file throws', () => {
   const d = mkdtempSync(join(tmpdir(), 'social-leads-cfg-'));
   assert.equal(loadConfigFiles(d).leads, undefined);

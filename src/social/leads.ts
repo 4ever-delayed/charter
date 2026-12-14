@@ -158,6 +158,12 @@ export async function leadsTick(deps: LeadsDeps): Promise<void> {
         continue;
       }
       if (await blocked(deps, deps.now())) return;
+      // The attempt count belongs to the post, but advance() only moves this query's cursor: a second query
+      // matching a post already given up under another query must not judge it a fourth time.
+      if ((s.attempts[`lead:${p.id}`] ?? 0) >= MAX_ATTEMPTS) {
+        advance(p);
+        continue;
+      }
 
       const input = { text: p.text, authorHandle: p.authorHandle };
       let failed: string | undefined;
