@@ -1,5 +1,4 @@
 import type { OfferLite } from '../social/facts.js';
-import { tell } from '../social/publish.js';
 import type { Telegram } from '../social/telegram.js';
 import type { ResidentConfig } from './config.js';
 import type { ResidentStore } from './store.js';
@@ -22,8 +21,7 @@ export interface BalanceDeps {
 }
 
 /**
- * Tells Drew, once per UTC day, when the wallet holds under LOW_BALANCE_HOURS of the cheapest home's rent.
- * No wallet address, no home offer, or an offers or balance read that throws: nothing happens (the loop's next hour tries again).
+ * No wallet address, no home offer, an offers or balance read that throws, or a Telegram send that fails: nothing is marked (the loop's next hour tries again).
  */
 export async function balanceTick(deps: BalanceDeps): Promise<void> {
   const address = deps.cfg.walletAddress;
@@ -49,6 +47,10 @@ export async function balanceTick(deps: BalanceDeps): Promise<void> {
   }
   if (balance >= price * LOW_BALANCE_HOURS) return;
 
+  try {
+    await deps.tg.send(`charterresident wallet is low: about ${balance / price} hours of rent left at the cheapest home price. Fund ${address} with USDC on Base.`);
+  } catch {
+    return; // Not marked told: the next hourly tick retries, so a Telegram outage cannot burn the day.
+  }
   deps.store.update((s) => void (s.lowBalanceDay = today));
-  await tell(deps.tg, `charterresident wallet is low: about ${balance / price} hours of rent left at the cheapest home price. Fund ${address} with USDC on Base.`);
 }

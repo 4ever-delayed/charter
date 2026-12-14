@@ -13,11 +13,18 @@ const DAY1 = Date.UTC(2026, 11, 12, 10);
 const WALLET = '0xf13a3ad8876c742eeb6b02529355fd46e6adec8b';
 const home = (tickPrice: string): OfferLite => ({ offerId: 'o', tickPrice, intervalSeconds: 3600, images: [], home: { diskGiB: 10, slots: 6, free: 3, root: true } });
 
-function setup(opts: { wallet?: string; offers?: OfferLite[] | Error; balance?: bigint | Error } = {}) {
+function setup(opts: { wallet?: string; offers?: OfferLite[] | Error; balance?: bigint | Error; tgDown?: boolean } = {}) {
   let now = DAY1;
   const sent: string[] = [];
   const reads: string[] = [];
-  const tg: Telegram = { send: async (t) => void sent.push(t), updates: async () => [] };
+  let tgDown = opts.tgDown ?? false;
+  const tg: Telegram = {
+    send: async (t) => {
+      if (tgDown) throw new Error('telegram down');
+      sent.push(t);
+    },
+    updates: async () => [],
+  };
   const store = new ResidentStore(join(mkdtempSync(join(tmpdir(), 'resident-balance-')), 'resident.json'), () => now);
   const cfg = { walletAddress: 'wallet' in opts ? opts.wallet : WALLET } as ResidentConfig;
   const balance = opts.balance ?? 500_000n;
@@ -36,7 +43,7 @@ function setup(opts: { wallet?: string; offers?: OfferLite[] | Error; balance?: 
     },
     now: () => now,
   };
-  return { deps, sent, reads, store, advance: (ms: number) => void (now += ms) };
+  return { deps, sent, reads, store, advance: (ms: number) => void (now += ms), setTgDown: (v: boolean) => void (tgDown = v) };
 }
 
 test('balanceTick tells Drew once a day when under 72 hours of rent', async () => {
@@ -97,4 +104,16 @@ test('balanceTick is silent when offers() throws', async () => {
   assert.equal(t.reads.length, 0);
   assert.equal(t.sent.length, 0);
   assert.equal(t.store.get().lowBalanceDay, undefined);
+});
+
+test('balanceTick does not mark the day told when the Telegram send fails; the next hour retries', async () => {
+  const t = setup({ tgDown: true });
+  await balanceTick(t.deps);
+  assert.equal(t.sent.length, 0);
+  assert.equal(t.store.get().lowBalanceDay, undefined, 'a failed send must not burn the day');
+  t.setTgDown(false);
+  t.advance(3_600_000);
+  await balanceTick(t.deps);
+  assert.equal(t.sent.length, 1, 'retried on the next hourly tick');
+  assert.equal(t.store.get().lowBalanceDay, '2026-12-12');
 });
