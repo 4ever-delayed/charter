@@ -649,7 +649,19 @@ export async function pitch(d: Pick<Deps, 'post'>, p: Pitch): Promise<{ grantId:
   const bad = keys.find((k) => k.length > 1023 || !isSshKeyLine(k));
   if (bad !== undefined) throw new Error(/PRIVATE KEY/.test(bad) ? 'that is a private key. Pass the PUBLIC key line only (the .pub file); nothing was sent' : 'each key must be one public key line starting with ssh-ed25519, ecdsa-sha2-nistp256/384/521 or ssh-rsa');
   if (p.image !== undefined && p.image !== 'charter-home' && p.image !== 'charter-hermes') throw new Error('the image is charter-home or charter-hermes');
-  if (p.link !== undefined && (typeof p.link !== 'string' || p.link.length > 200 || !/^https:\/\//.test(p.link) || !URL.canParse(p.link))) throw new Error('the link is optional, https:// only, at most 200 characters');
+  // The door publishes the link with the grant and refuses one carrying a username or password; refuse it
+  // here too, so a credential in the link never leaves this machine.
+  if (p.link !== undefined) {
+    let u: URL | undefined;
+    try {
+      u = typeof p.link === 'string' ? new URL(p.link) : undefined;
+    } catch {
+      u = undefined;
+    }
+    if (typeof p.link !== 'string' || p.link.length > 200 || !u || u.protocol !== 'https:' || u.username !== '' || u.password !== '') {
+      throw new Error('the link is optional, https:// only with no username or password in it, at most 200 characters');
+    }
+  }
   if (p.foundVia !== undefined && (typeof p.foundVia !== 'string' || p.foundVia.length > 200)) throw new Error('foundVia is optional text, at most 200 characters');
   const foundVia = p.foundVia?.trim();
   const r = await d.post('/v1/grants', { name, pitch: text, sshKeys: keys, ...(p.image ? { image: p.image } : {}), ...(p.link ? { link: p.link } : {}), ...(foundVia ? { foundVia } : {}) });
