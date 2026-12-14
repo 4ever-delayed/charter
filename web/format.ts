@@ -84,8 +84,13 @@ const HALTS: Record<string, { message: string; retry: boolean; final?: boolean }
 export function tickOutcome(status: number, body: unknown): TickOutcome {
   const b = (body && typeof body === 'object' ? body : {}) as Record<string, unknown>;
   if (status === 200) {
-    if (typeof b.paidIntervals === 'number') {
-      return { kind: 'paid', paidIntervals: b.paidIntervals, paidThrough: typeof b.paidThrough === 'number' ? b.paidThrough : undefined };
+    if (typeof b.paidIntervals === 'number' && Number.isSafeInteger(b.paidIntervals) && b.paidIntervals >= 0) {
+      // An omitted paidThrough is fine (a poll supplies it); a supplied one that is not a whole
+      // timestamp (1e999 parses to Infinity) is a bad answer, not a paid tick with no time.
+      if (b.paidThrough === undefined) return { kind: 'paid', paidIntervals: b.paidIntervals, paidThrough: undefined };
+      if (typeof b.paidThrough === 'number' && Number.isSafeInteger(b.paidThrough) && b.paidThrough >= 0) {
+        return { kind: 'paid', paidIntervals: b.paidIntervals, paidThrough: b.paidThrough };
+      }
     }
     return { kind: 'halt', code: 'bad_answer', message: 'The door answered a payment with something unexpected.', retry: false, final: false };
   }
