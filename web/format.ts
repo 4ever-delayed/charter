@@ -84,8 +84,9 @@ const HALTS: Record<string, { message: string; retry: boolean; final?: boolean }
 export function tickOutcome(status: number, body: unknown): TickOutcome {
   const b = (body && typeof body === 'object' ? body : {}) as Record<string, unknown>;
   if (status === 200) {
-    if (typeof b.paidIntervals === 'number') {
-      return { kind: 'paid', paidIntervals: b.paidIntervals, paidThrough: typeof b.paidThrough === 'number' ? b.paidThrough : undefined };
+    if (typeof b.paidIntervals === 'number' && Number.isSafeInteger(b.paidIntervals) && b.paidIntervals >= 0) {
+      const paidThrough = typeof b.paidThrough === 'number' && Number.isSafeInteger(b.paidThrough) && b.paidThrough >= 0 ? b.paidThrough : undefined;
+      return { kind: 'paid', paidIntervals: b.paidIntervals, paidThrough };
     }
     return { kind: 'halt', code: 'bad_answer', message: 'The door answered a payment with something unexpected.', retry: false, final: false };
   }

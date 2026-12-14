@@ -45,6 +45,22 @@ test('tickOutcome: 200 is paid and carries the host numbers', () => {
   assert.equal(tickOutcome(200, {}).kind, 'halt', 'a 200 without the host numbers is not trusted');
 });
 
+test('tickOutcome: a 200 whose paid numbers are not whole counts halts as a bad answer', () => {
+  for (const paidIntervals of [1.5, -1, Number.POSITIVE_INFINITY, Number.NaN, 2 ** 53]) {
+    const o = tickOutcome(200, { paidIntervals, paidThrough: 99 });
+    assert.equal(o.kind, 'halt', `paidIntervals ${paidIntervals} is not a count the page can hold`);
+    assert.equal(o.kind === 'halt' ? o.code : '', 'bad_answer');
+  }
+  assert.deepEqual(tickOutcome(200, { paidIntervals: 0, paidThrough: 99 }), { kind: 'paid', paidIntervals: 0, paidThrough: 99 });
+  for (const paidThrough of [1.5, -1, Number.POSITIVE_INFINITY, Number.NaN]) {
+    assert.deepEqual(
+      tickOutcome(200, { paidIntervals: 2, paidThrough }),
+      { kind: 'paid', paidIntervals: 2, paidThrough: undefined },
+      `paidThrough ${paidThrough} is dropped, not stored`,
+    );
+  }
+});
+
 test('tickOutcome: 503 retry_later retries, out_of_order resyncs', () => {
   assert.deepEqual(tickOutcome(503, { error: 'retry_later' }), { kind: 'retry_later' });
   assert.deepEqual(tickOutcome(409, { error: 'out_of_order', expected: 4 }), { kind: 'resync', expected: 4 });
