@@ -19,6 +19,7 @@ import { DEPOSIT_TICK_TIMEOUT_MS, doorPayer, httpHostApi, type DoorPayer, type R
 import { HostQueue } from './host-queue.js';
 import { capitalAllocator, hostFundingWaiting, HOSTS_FILE, HostRegistry, leasesTicking, startChannelReaper } from './hosts.js';
 import { DoorLedger, LEDGER_FILE, offerOfSnapshot } from './ledger.js';
+import { guardedPass } from './pass-guard.js';
 import { startProbes } from './probe.js';
 import { fileRequestSink } from './reqlog.js';
 import { blockAddresses, safeFetch } from './safe-fetch.js';
@@ -332,29 +333,31 @@ async function main(): Promise<void> {
   const opsTimer = setInterval(() => void payouts.tick(), 60_000);
   opsTimer.unref();
   // A web block or its lifting (`charter-door web block <homeId>`) reaches a running lease's host within a minute.
+  // Leases are told one after another and a host call can hang to its timeout, so a pass can outlast the minute:
+  // guardedPass keeps the next tick from doubling it and repeating the same host calls alongside the first pass.
   const webApplied = new Map<string, boolean>();
-  const webTimer = setInterval(
-    () =>
-      void enforceWeb({
-        blocks: webBlocks,
-        leases: () => ledger.all().map((l) => ({ leaseId: l.leaseId, stopped: l.stopped, http: l.offer.home?.http === true, ...(l.homeId ? { homeId: l.homeId } : {}) })),
-        web: async (leaseId, on) => {
-          const api = apiOf(offerOfSnapshot(ledger.get(leaseId)!.offer));
-          if (!api.web) throw new Error('this host client cannot turn a web address off');
-          await api.web(leaseId, on);
-        },
-        applied: webApplied,
-        grantWeb: (homeId) => grants.grantWeb(homeId),
-        log: (m) => console.log(`charter-door: ${m}`),
-      }).catch((e: unknown) => console.error(`charter-door web blocks: ${e instanceof Error ? e.message : String(e)}`)),
-    60_000,
+  const webPass = guardedPass(() =>
+    enforceWeb({
+      blocks: webBlocks,
+      leases: () => ledger.all().map((l) => ({ leaseId: l.leaseId, stopped: l.stopped, http: l.offer.home?.http === true, ...(l.homeId ? { homeId: l.homeId } : {}) })),
+      web: async (leaseId, on) => {
+        const api = apiOf(offerOfSnapshot(ledger.get(leaseId)!.offer));
+        if (!api.web) throw new Error('this host client cannot turn a web address off');
+        await api.web(leaseId, on);
+      },
+      applied: webApplied,
+      grantWeb: (homeId) => grants.grantWeb(homeId),
+      log: (m) => console.log(`charter-door: ${m}`),
+    }).catch((e: unknown) => console.error(`charter-door web blocks: ${e instanceof Error ? e.message : String(e)}`)),
   );
+  const webTimer = setInterval(() => void webPass(), 60_000);
   webTimer.unref();
   // Hourly, and once a minute after start so a restarted door does not wait: each listing's card is read, and a
   // listing whose lease ended or whose card failed for 24 hours comes down. The pass after start skips liveness:
-  // a door that was down saw no ticks.
-  const residentsPass = (skipLiveness = false): void =>
-    void checkResidents({
+  // a door that was down saw no ticks. Cards are read one after another, so a pass over many listings can outlast
+  // the hour; guardedPass keeps the next tick from doubling it.
+  const residentsPass = guardedPass((skipLiveness: boolean = false) =>
+    checkResidents({
       skipLiveness,
       store: residentStore,
       lease: (id) => ledger.get(id),
@@ -362,9 +365,10 @@ async function main(): Promise<void> {
       fetchCard,
       now: Date.now,
       log: (m) => console.log(`charter-door: ${m}`),
-    }).catch((e: unknown) => console.error(`charter-door residents check: ${e instanceof Error ? e.message : String(e)}`));
-  setInterval(() => residentsPass(), 3_600_000).unref();
-  setTimeout(() => residentsPass(true), 60_000).unref();
+    }).catch((e: unknown) => console.error(`charter-door residents check: ${e instanceof Error ? e.message : String(e)}`)),
+  );
+  setInterval(() => void residentsPass(), 3_600_000).unref();
+  setTimeout(() => void residentsPass(true), 60_000).unref();
   await new Promise<void>((resolve) => {
     const stop = async () => {
       stopSweep();
