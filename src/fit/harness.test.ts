@@ -23,6 +23,14 @@ test('exit codes 124, 137 and others are timed_out, killed and script_failed', (
   assert.equal(parseReport(line(2)).verdict, 'script_failed');
 });
 
+test('a script that ignores the timeout TERM and is KILLed after the grace is timed_out, not killed', () => {
+  // `timeout -k 5 600`: a script trapping/ignoring TERM is SIGKILLed at 605 s and timeout reports 137,
+  // the same code as an OOM kill. The seconds separate them: only the timeout path reaches 605.
+  const line = (secs: number): string => `FITREPORT base=1 peak=2 after=1 disk0=1 disk1=1 code=137 secs=${secs}\nFITOUTPUT\n`;
+  assert.equal(parseReport(line(605)).verdict, 'timed_out');
+  assert.equal(parseReport(line(604)).verdict, 'killed');
+});
+
 test('no report line, or one with a missing or non-numeric field, is box_lost', () => {
   assert.equal(parseReport('').verdict, 'box_lost');
   assert.equal(parseReport('Connection closed').verdict, 'box_lost');
