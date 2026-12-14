@@ -638,7 +638,8 @@ export function doorApp(deps: DoorDeps): express.Express {
       next();
     };
     const fundView = (g: Grant): Record<string, unknown> => {
-      const { tokenHash: _t, ...rest } = g;
+      // foundVia stays with the door: it is never sent to the fund, which runs the judge.
+      const { tokenHash: _t, foundVia: _f, ...rest } = g;
       return rest;
     };
     app.get('/v1/fund/queue', fundAuth, (_req, res) => {
