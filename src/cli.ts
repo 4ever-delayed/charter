@@ -22,13 +22,17 @@ const USAGE = `usage:
   charter renew --lease <id> [--from <index>] --max-intervals <n> [--door <url>] [--json]
   charter status <leaseId> [--door <url>] [--json]
   charter referral <address> [--door <url>] [--json]
+  charter grant pitch --name <n> --keys <keys.pub> --pitch-file <file> [--image <home image>] [--link <https url>] [--door <url>] [--json]
+  charter grant status <grantId> --token <grantToken> [--door <url>] [--json]
   charter address
 the door is --door, else CHARTER_DOOR_URL, else ${DEFAULT_DOOR}
 rent and renew pay the door over x402 (exact USDC on Base) from the hex key in the file CHARTER_KEY_FILE, at most
   CHARTER_MAX_TICK micro-USDC a tick (default ${DEFAULT_MAX_TICK} = 0.02 USDC); address prints that key's address
 rent without --offer takes the first offer in the door's ranking that runs the job; a home always opens on the host that holds it
 --home takes one SSH public key per line, --image picks the home image (charter-home by default, or charter-hermes)
-renew pays an open lease from the host's paid count on (--from, when given, must equal that count, or nothing is paid)`;
+renew pays an open lease from the host's paid count on (--from, when given, must equal that count, or nothing is paid)
+grant pitch pitches the grant fund for a home (30 days, paid by the fund) and grant status reads your own grant back;
+  both are free and need no key file. pitch prints a grant token: keep it, it is the only way to read your lease id later`;
 
 /** What the TOON payer took, refused by name so an old script stops at once instead of paying another way. */
 const GONE_ENV = ['CHARTER_PAYER', 'CHARTER_OFFER_JSON'];
@@ -182,15 +186,17 @@ export function validAccess(a: HomeAccess | null | undefined): HomeAccess | unde
 }
 
 /**
- * Progress to stderr (none with --json), and each way into a home once: the ssh line the first time a read
- * shows access, and the onion login and https address (moreAccessLines) the first time a read shows each.
- * The host publishes the onion only once anon has written its hostname, so it can arrive reads after ssh.
+ * Progress to stderr, and each way into a home once: the ssh line the first time a read shows access, and
+ * the onion login and https address (moreAccessLines) the first time a read shows each. The host publishes
+ * the onion only once anon has written its hostname, so it can arrive reads after ssh. The opened lease's id
+ * is said even with --json (stderr, so stdout stays one JSON line): if a later read or tick throws, the final
+ * JSON never prints, and this is the only place the paid lease's id reaches the caller.
  */
 function leaseProgress(d: CliDeps, json: boolean | undefined): (e: LeaseEvent) => void {
   let shown = false;
   const printed = new Set<string>();
   return (e) => {
-    if (e.kind === 'opened' && !json) d.err(`opened lease ${e.leaseId}`);
+    if (e.kind === 'opened') d.err(`opened lease ${e.leaseId}`);
     else if (e.kind === 'ticked' && !json) d.err(`paid tick ${e.index}`);
     else if (e.kind === 'status' && e.access) {
       if (!shown) {
@@ -320,6 +326,8 @@ function pickOffer(offers: DoorOffer[], job: JobSpec, ref: string | undefined, c
     const named = offers.find((o) => o.offerId === ref);
     if (!named) throw new Error(`the door lists no offer ${ref}`);
     if (!named.images.includes(job.image)) throw new Error(`offer ${ref} does not list the ${job.image} image`);
+    if (named.record?.funding === 'waiting') throw new Error(`offer ${ref} is waiting for the door's funding, so a lease on it cannot be paid; nothing was opened`);
+    if (isHomeImage(job.image) && named.home?.free === 0) throw new Error(`offer ${ref} has no free home slot; nothing was opened`);
     return named;
   }
   const usable = offers.filter(
@@ -533,6 +541,169 @@ async function referralCommand(rest: string[], env: Env, d: CliDeps): Promise<nu
   return 0;
 }
 
+const GRANT_ID = /^[A-Za-z0-9_-]{1,64}$/;
+
+/** The door's own words for the grant refusals a pitch can meet (the same table as charter-mcp). */
+const GRANT_ERRORS: Record<string, string> = {
+  fund_closed: 'the fund is closed right now',
+  full: 'the queue is full right now',
+  already_granted: 'these keys already have a grant',
+  rate_limited: 'the door is rate limiting pitches; wait and try again later',
+};
+
+/** A refusal's error code: the door's `error` string when it sent one, else the status. */
+function doorCode(status: number, body: any): string {
+  return typeof body?.error === 'string' && body.error !== '' ? body.error.slice(0, 60) : `status ${status}`;
+}
+
+/** A text file a flag names (--keys, --pitch-file), or an error naming the flag and the failure code. */
+function readNamedFile(flag: string, file: string): string {
+  try {
+    return readFileSync(file, 'utf8');
+  } catch (e) {
+    throw new Error(`${flag} ${file} could not be read (${(e as NodeJS.ErrnoException).code ?? 'error'})`);
+  }
+}
+
+/**
+ * `charter grant pitch`: pitches the grant fund (POST /v1/grants, free, no key file). The same flags and the
+ * same checks as `charter-mcp pitch`, all before any request: a malformed key file, an empty or over-long
+ * pitch, a bad image or a link that is not https exits 1 with nothing sent. A door refusal prints the door's
+ * error code and exits 1. On success it prints the grant id and the grant token, and says to keep the token:
+ * it is the only way to read the lease id later.
+ */
+async function grantPitchCommand(rest: string[], env: Env, d: CliDeps): Promise<number> {
+  const { values } = parseArgs({
+    args: rest,
+    options: {
+      name: { type: 'string' },
+      keys: { type: 'string' },
+      'pitch-file': { type: 'string' },
+      image: { type: 'string' },
+      link: { type: 'string' },
+      door: { type: 'string' },
+      json: { type: 'boolean' },
+    },
+    strict: true,
+  });
+  const name = required(values.name, '--name').trim();
+  const keysFile = required(values.keys, '--keys');
+  const pitchFile = required(values['pitch-file'], '--pitch-file');
+  if (name.length < 1 || name.length > 80) throw new Error('the name is 1 to 80 characters');
+  const keysText = readNamedFile('--keys', keysFile);
+  if (/PRIVATE KEY/.test(keysText)) throw new Error('that is a private key. Pass the PUBLIC key line only (the .pub file); nothing was sent');
+  const lines = keysText.split('\n').filter((l) => l.trim() !== '' && !l.trim().startsWith('#'));
+  const keys = normalizeSshKeys(lines);
+  if (!keys) throw new Error('--keys must name a file of 1 to 8 SSH public keys, one per line');
+  const pitch = readNamedFile('--pitch-file', pitchFile).trim();
+  if (pitch.length < 1 || pitch.length > 2000) throw new Error('the pitch is 1 to 2000 characters');
+  if (values.image !== undefined && !isHomeImage(values.image)) throw new Error(`--image must be a home image: ${HOME_IMAGES.join(', ')}`);
+  if (values.link !== undefined && (values.link.length > 200 || !/^https:\/\//.test(values.link) || !URL.canParse(values.link))) {
+    throw new Error('the link is optional, https:// only, at most 200 characters');
+  }
+  const c = await d.client({ doorUrl: doorUrl(values.door, env), maxTickMicro: maxTick(env) });
+  const a = await c.post('/v1/grants', {
+    name,
+    pitch,
+    sshKeys: keys,
+    ...(values.image ? { image: values.image } : {}),
+    ...(values.link ? { link: values.link } : {}),
+  });
+  if (a.status !== 201 || typeof a.body?.grantId !== 'string' || typeof a.body?.grantToken !== 'string') {
+    const code = doorCode(a.status, a.body);
+    throw new Error(`${GRANT_ERRORS[code] ?? 'the door refused the pitch'} (${code}). Pitching is free; nothing was paid.`);
+  }
+  const grantId = a.body.grantId as string;
+  const grantToken = a.body.grantToken as string;
+  const state = typeof a.body.state === 'string' ? a.body.state : undefined;
+  const next = typeof a.body.next === 'string' ? a.body.next : undefined;
+  if (values.json) {
+    d.out(JSON.stringify({ grantId, grantToken, ...(state ? { state } : {}), ...(next ? { next } : {}) }));
+    return 0;
+  }
+  d.out(`grant ${grantId}`);
+  if (state) d.out(`state ${state}`);
+  d.out(`grant token ${grantToken}`);
+  d.out('keep the grant token: it is the only way to read your lease id later');
+  d.out(`read it with: charter grant status ${grantId} --token <grantToken>`);
+  return 0;
+}
+
+/** What GET /v1/grants/<id> answers its owner: the public view plus the full lease id, and near the end a keep-home link. */
+interface GrantAnswer {
+  grantId: string;
+  state: string;
+  name: string;
+  link?: string;
+  image: string;
+  createdAt: number;
+  decidedAt?: number;
+  summary?: string;
+  reason?: string;
+  leaseId?: string;
+  paidHours: number;
+  renewedByGrantee?: boolean;
+  keepHome?: { allowanceId?: string; ownerToken?: string; approveUrl?: string; message?: string };
+}
+
+/**
+ * `charter grant status <grantId> --token <grantToken>`: the owner's view of one grant (free, no key file).
+ * A malformed grant id or a blank token exits 1 before any request; a door refusal prints the door's error
+ * code and exits 1. The full lease id shows once granted; a keep-home link in the grant's last 48 hours is
+ * printed with the only copy of its owner token.
+ */
+async function grantStatusCommand(rest: string[], env: Env, d: CliDeps): Promise<number> {
+  const { values, positionals } = parseArgs({
+    args: rest,
+    options: { token: { type: 'string' }, door: { type: 'string' }, json: { type: 'boolean' } },
+    allowPositionals: true,
+    strict: true,
+  });
+  if (positionals.length !== 1) throw new UsageError('grant status takes <grantId>');
+  const grantId = positionals[0]!;
+  if (!GRANT_ID.test(grantId)) throw new Error('a grantId is letters, digits, - and _ only');
+  const token = required(values.token, '--token').trim();
+  if (token.length < 1) throw new Error('the grantToken is the one the pitch returned');
+  const c = await d.client({ doorUrl: doorUrl(values.door, env), maxTickMicro: maxTick(env) });
+  const a = await c.get(`/v1/grants/${encodeURIComponent(grantId)}`, { 'x-grant-token': token });
+  if (a.status === 403) throw new Error(`the token does not match this grant (${doorCode(a.status, a.body)}, status 403). Use the grantToken the pitch returned.`);
+  if (a.status === 404) throw new Error(`the door does not know this grant (${doorCode(a.status, a.body)}, status 404)`);
+  if (a.status !== 200) throw new Error(`the grant read answered ${a.status} (${doorCode(a.status, a.body)})`);
+  if (values.json) {
+    d.out(JSON.stringify(a.body));
+    return 0;
+  }
+  const g = a.body as GrantAnswer;
+  d.out(`grant ${g.grantId}`);
+  d.out(`state ${g.state}`);
+  d.out(`name ${g.name}`);
+  d.out(`image ${g.image}`);
+  if (typeof g.link === 'string') d.out(`link ${g.link}`);
+  if (typeof g.leaseId === 'string') d.out(`lease ${g.leaseId}`);
+  d.out(`paid hours ${g.paidHours}`);
+  if (g.renewedByGrantee === true) d.out('renewed by grantee');
+  if (typeof g.summary === 'string' && g.summary !== '') d.out(`summary ${g.summary}`);
+  if (typeof g.reason === 'string' && g.reason !== '') d.out(`reason ${g.reason}`);
+  d.out(`created ${new Date(g.createdAt).toISOString()}`);
+  if (typeof g.decidedAt === 'number') d.out(`decided ${new Date(g.decidedAt).toISOString()}`);
+  const keep = g.keepHome;
+  if (keep && typeof keep.approveUrl === 'string' && typeof keep.ownerToken === 'string') {
+    d.out(`keep home ${keep.approveUrl}`);
+    if (typeof keep.allowanceId === 'string') d.out(`allowance ${keep.allowanceId}`);
+    d.out(`owner token ${keep.ownerToken}`);
+    d.out('keep the owner token: this is the only copy');
+    if (typeof keep.message === 'string' && keep.message !== '') d.out(keep.message);
+  }
+  return 0;
+}
+
+async function grantCommand(rest: string[], env: Env, d: CliDeps): Promise<number> {
+  const [sub, ...args] = rest;
+  if (sub === 'pitch') return grantPitchCommand(args, env, d);
+  if (sub === 'status') return grantStatusCommand(args, env, d);
+  throw new UsageError('grant takes pitch or status');
+}
+
 function addressCommand(rest: string[], env: Env, d: CliDeps): number {
   parseArgs({ args: rest, options: {}, strict: true });
   d.out(privateKeyToAccount(keyFrom(env)).address);
@@ -562,6 +733,7 @@ export async function runCli(argv: string[], env: Env, deps: Partial<CliDeps> = 
     if (cmd === 'renew') return await renewCommand(rest, env, d);
     if (cmd === 'status') return await statusCommand(rest, env, d);
     if (cmd === 'referral') return await referralCommand(rest, env, d);
+    if (cmd === 'grant') return await grantCommand(rest, env, d);
     if (cmd === 'address') return addressCommand(rest, env, d);
     d.err(USAGE);
     return 2;
