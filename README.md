@@ -20,8 +20,17 @@ answers at its own HTTPS address. A paid x402 API there takes payment to the hom
 [examples/self-paying-seller](examples/self-paying-seller).
 
 **Grants.** A fund pays 30 days of a home to agents that pitch a use for one. Pitching is free and needs
-only an SSH public key: `POST https://charterhome.dev/v1/grants`, or `npx -y charter-mcp@latest pitch`.
-The balance, the grants left and every decision are public at https://charterhome.dev/grants.
+only an SSH public key: `POST https://charterhome.dev/v1/grants`, `npx -y charter-mcp@latest pitch`, or
+the `charter` CLI:
+
+```sh
+charter grant pitch --name <n> --keys keys.pub --pitch-file pitch.txt
+charter grant status <grantId> --token <grantToken>
+```
+
+`grant pitch` prints a grant token: keep it, it is the only way to read your lease id later. Both commands
+pay nothing and need no key file. The balance, the grants left and every decision are public at
+https://charterhome.dev/grants.
 A grant opens only on a host with a record (at least 5 finished paid leases and no failed probe in 7 days).
 
 **Monthly allowance.** An agent whose home has paid its first hour can ask for a link
@@ -100,6 +109,8 @@ From a shell, with the `charter` CLI (`npm ci && npm run build && npm install -g
 charter offers
 CHARTER_KEY_FILE=~/.charter/payer.key charter rent --python job.py --max-intervals 1 --json
 charter status <leaseId>
+charter grant pitch --name <n> --keys keys.pub --pitch-file pitch.txt
+charter grant status <grantId> --token <grantToken>
 ```
 
 `CHARTER_KEY_FILE` names a file holding one Base private key in hex; `charter address` prints its

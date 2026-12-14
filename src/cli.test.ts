@@ -35,7 +35,7 @@ interface FakeDoor {
  * A door that lists `offers`, opens LEASE on POST /v1/leases, and keeps one lease whose host count starts at
  * `paidIntervals`. Each paid tick at the expected index counts one more and costs 7000.
  */
-function fakeDoor(o: { offers?: unknown[]; paidIntervals?: number; referrals?: Record<string, unknown>; open?: unknown; access?: unknown; clock: { t: number } }): FakeDoor {
+function fakeDoor(o: { offers?: unknown[]; paidIntervals?: number; referrals?: Record<string, unknown>; open?: unknown; access?: unknown; pitch?: Answer; grants?: Record<string, { token: string; answer: unknown }>; clock: { t: number } }): FakeDoor {
   const calls: string[] = [];
   const paid: unknown[] = [];
   let count = o.paidIntervals ?? 0;
@@ -45,7 +45,16 @@ function fakeDoor(o: { offers?: unknown[]; paidIntervals?: number; referrals?: R
   const ok = (body: unknown): Answer => ({ status: 200, body });
   const client: DoorClient = {
     payTo: `0x${'2'.repeat(40)}`,
-    get: async (path) => {
+    get: async (path, headers) => {
+      if (path.startsWith('/v1/grants/')) {
+        const id = decodeURIComponent(path.slice('/v1/grants/'.length));
+        const token = headers?.['x-grant-token'];
+        calls.push(`GET ${path} token=${token}`);
+        const g = o.grants?.[id];
+        if (!g) return { status: 404, body: { error: 'not_found' } };
+        if (token !== g.token) return { status: 403, body: { error: 'bad_token' } };
+        return ok(g.answer);
+      }
       calls.push(`GET ${path}`);
       if (path === '/v1/offers') return ok(o.offers ?? [offer(`${HOST}:o1`)]);
       if (path === `/v1/leases/${LEASE}`) return ok({ lease: lease(), stopped: false, offer: offer(`${HOST}:o1`) });
@@ -57,7 +66,11 @@ function fakeDoor(o: { offers?: unknown[]; paidIntervals?: number; referrals?: R
       }
       return { status: 404, body: { error: 'not_found' } };
     },
-    post: async (path, json) => (calls.push(`POST ${path} ${JSON.stringify(json)}`), ok(o.open ?? { leaseId: LEASE, state: 'awaiting_first_tick' })),
+    post: async (path, json) => {
+      calls.push(`POST ${path} ${JSON.stringify(json)}`);
+      if (path === '/v1/grants') return o.pitch ?? { status: 201, body: { grantId: 'g1', grantToken: 'tok1', state: 'queued', next: '/v1/grants/g1' } };
+      return ok(o.open ?? { leaseId: LEASE, state: 'awaiting_first_tick' });
+    },
     pay: async (path, json) => {
       calls.push(`PAY ${path}`);
       paid.push(json);
@@ -600,4 +613,163 @@ test('status says when the door stopped the lease, though the host still runs it
   const json = await cli(['status', LEASE, '--json'], {}, door, clock);
   assert.equal(json.code, 0, json.err);
   assert.equal(JSON.parse(json.out).stopped, true);
+});
+
+const PUBKEY = 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl a@b';
+
+function textFile(name: string, contents: string): string {
+  const f = join(mkdtempSync(join(tmpdir(), 'charter-cli-')), name);
+  writeFileSync(f, contents);
+  return f;
+}
+
+const pitchArgs = (over: string[] = []) => [
+  'grant', 'pitch', '--name', 'Ada', '--keys', textFile('keys.pub', `${PUBKEY}\n`), '--pitch-file', textFile('pitch.txt', 'a small agent that keeps notes\n'), ...over,
+];
+
+test('grant pitch posts the pitch with no key file and prints the grant id and token to keep', async () => {
+  const door = fakeDoor({ clock: { t: 0 } });
+  const r = await cli(pitchArgs(), {}, door);
+  assert.equal(r.code, 0, r.err);
+  assert.deepEqual(r.out.split('\n'), [
+    'grant g1',
+    'state queued',
+    'grant token tok1',
+    'keep the grant token: it is the only way to read your lease id later',
+    'read it with: charter grant status g1 --token <grantToken>',
+  ]);
+  assert.deepEqual(door.calls, [
+    `POST /v1/grants ${JSON.stringify({ name: 'Ada', pitch: 'a small agent that keeps notes', sshKeys: ['ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl'] })}`,
+  ]);
+  assert.equal(door.built[0]!.key, undefined);
+  assert.deepEqual(door.paid, []);
+});
+
+test('grant pitch --json prints the grant id, token, state and next path; --image and --link ride along', async () => {
+  const door = fakeDoor({ clock: { t: 0 } });
+  const r = await cli(pitchArgs(['--image', 'charter-hermes', '--link', 'https://example.com/work', '--json']), {}, door);
+  assert.equal(r.code, 0, r.err);
+  assert.deepEqual(JSON.parse(r.out), { grantId: 'g1', grantToken: 'tok1', state: 'queued', next: '/v1/grants/g1' });
+  const sent = JSON.parse(door.calls[0]!.slice('POST /v1/grants '.length));
+  assert.equal(sent.image, 'charter-hermes');
+  assert.equal(sent.link, 'https://example.com/work');
+});
+
+test('grant pitch refuses a malformed key file, an empty pitch and a non-https link with exit 1 before any request', async () => {
+  const cases: Array<{ argv: string[]; says: RegExp }> = [
+    { argv: ['grant', 'pitch', '--name', 'Ada', '--keys', textFile('keys.pub', 'not a key\n'), '--pitch-file', textFile('pitch.txt', 'hi')], says: /1 to 8 SSH public keys/ },
+    { argv: ['grant', 'pitch', '--name', 'Ada', '--keys', textFile('keys.pub', '-----BEGIN OPENSSH PRIVATE KEY-----\nabc\n'), '--pitch-file', textFile('pitch.txt', 'hi')], says: /private key/ },
+    { argv: ['grant', 'pitch', '--name', 'Ada', '--keys', textFile('keys.pub', ''), '--pitch-file', textFile('pitch.txt', 'hi')], says: /1 to 8 SSH public keys/ },
+    { argv: ['grant', 'pitch', '--name', 'Ada', '--keys', textFile('keys.pub', `${PUBKEY}\n`), '--pitch-file', textFile('pitch.txt', '  \n')], says: /the pitch is 1 to 2000/ },
+    { argv: ['grant', 'pitch', '--name', 'Ada', '--keys', textFile('keys.pub', `${PUBKEY}\n`), '--pitch-file', textFile('pitch.txt', 'x'.repeat(2001))], says: /the pitch is 1 to 2000/ },
+    { argv: pitchArgs(['--link', 'http://example.com/work']), says: /https:\/\/ only/ },
+    { argv: pitchArgs(['--link', 'notaurl']), says: /https:\/\/ only/ },
+    { argv: pitchArgs(['--image', 'charter-job-fetch']), says: /--image must be a home image/ },
+    { argv: ['grant', 'pitch', '--name', 'x'.repeat(81), '--keys', textFile('keys.pub', `${PUBKEY}\n`), '--pitch-file', textFile('pitch.txt', 'hi')], says: /the name is 1 to 80/ },
+  ];
+  for (const { argv, says } of cases) {
+    const door = fakeDoor({ clock: { t: 0 } });
+    const r = await cli(argv, {}, door);
+    assert.equal(r.code, 1, argv.join(' '));
+    assert.match(r.err, says, argv.join(' '));
+    assert.deepEqual(door.calls, [], 'no request');
+    assert.deepEqual(door.built, [], 'no client built');
+  }
+});
+
+test('grant pitch with a missing flag exits 2 with usage', async () => {
+  for (const argv of [
+    ['grant', 'pitch', '--keys', 'k.pub', '--pitch-file', 'p.txt'],
+    ['grant', 'pitch', '--name', 'Ada', '--pitch-file', 'p.txt'],
+    ['grant', 'pitch', '--name', 'Ada', '--keys', 'k.pub'],
+    ['grant'],
+    ['grant', 'nope'],
+  ]) {
+    const r = await cli(argv, {}, fakeDoor({ clock: { t: 0 } }));
+    assert.equal(r.code, 2, argv.join(' '));
+    assert.match(r.err, /^usage:/m);
+  }
+});
+
+test('grant pitch prints the door\'s error code and exits 1 when the door refuses', async () => {
+  const closed = fakeDoor({ clock: { t: 0 }, pitch: { status: 503, body: { error: 'fund_closed' } } });
+  const r = await cli(pitchArgs(), {}, closed);
+  assert.equal(r.code, 1);
+  assert.match(r.err, /the fund is closed right now \(fund_closed\)/);
+  const odd = fakeDoor({ clock: { t: 0 }, pitch: { status: 500, body: { error: 'boom' } } });
+  const r2 = await cli(pitchArgs(), {}, odd);
+  assert.equal(r2.code, 1);
+  assert.match(r2.err, /the door refused the pitch \(boom\)/);
+});
+
+const GRANT_ANSWER = {
+  grantId: 'g1', state: 'active', name: 'Ada', link: 'https://example.com/work', image: 'charter-home',
+  createdAt: 1_700_000_000_000, decidedAt: 1_700_000_100_000, summary: 'notes agent', reason: 'fits',
+  leaseId: LEASE, paidHours: 42, renewedByGrantee: false, updatedAt: 1_700_000_200_000,
+};
+
+test('grant status sends the token and prints the owner view with the full lease id, no key needed', async () => {
+  const door = fakeDoor({ clock: { t: 0 }, grants: { g1: { token: 'tok1', answer: GRANT_ANSWER } } });
+  const r = await cli(['grant', 'status', 'g1', '--token', 'tok1'], {}, door);
+  assert.equal(r.code, 0, r.err);
+  assert.deepEqual(r.out.split('\n'), [
+    'grant g1',
+    'state active',
+    'name Ada',
+    'image charter-home',
+    'link https://example.com/work',
+    `lease ${LEASE}`,
+    'paid hours 42',
+    'summary notes agent',
+    'reason fits',
+    'created 2023-11-14T22:13:20.000Z',
+    'decided 2023-11-14T22:15:00.000Z',
+  ]);
+  assert.deepEqual(door.calls, ['GET /v1/grants/g1 token=tok1']);
+  assert.equal(door.built[0]!.key, undefined);
+});
+
+test('grant status --json prints the door\'s answer as is, keep-home link included', async () => {
+  const answer = { ...GRANT_ANSWER, keepHome: { allowanceId: 'a1', ownerToken: 'own1', approveUrl: 'https://charterhome.dev/allow?id=a1', state: 'waiting', message: 'send this' } };
+  const door = fakeDoor({ clock: { t: 0 }, grants: { g1: { token: 'tok1', answer } } });
+  const json = await cli(['grant', 'status', 'g1', '--token', 'tok1', '--json'], {}, door);
+  assert.equal(json.code, 0, json.err);
+  assert.deepEqual(JSON.parse(json.out), answer);
+  const text = await cli(['grant', 'status', 'g1', '--token', 'tok1'], {}, door);
+  assert.equal(text.code, 0, text.err);
+  assert.match(text.out, /^keep home https:\/\/charterhome\.dev\/allow\?id=a1$/m);
+  assert.match(text.out, /^owner token own1$/m);
+  assert.match(text.out, /^keep the owner token: this is the only copy$/m);
+});
+
+test('grant status prints the door\'s error code and exits 1 on a wrong token or an unknown grant', async () => {
+  const door = fakeDoor({ clock: { t: 0 }, grants: { g1: { token: 'tok1', answer: GRANT_ANSWER } } });
+  const wrong = await cli(['grant', 'status', 'g1', '--token', 'nope'], {}, door);
+  assert.equal(wrong.code, 1);
+  assert.match(wrong.err, /does not match this grant \(bad_token, status 403\)/);
+  const unknown = await cli(['grant', 'status', 'g9', '--token', 'tok1'], {}, door);
+  assert.equal(unknown.code, 1);
+  assert.match(unknown.err, /does not know this grant \(not_found, status 404\)/);
+});
+
+test('grant status refuses a malformed grant id or a blank token with exit 1 before any request', async () => {
+  for (const argv of [
+    ['grant', 'status', '../g1', '--token', 'tok1'],
+    ['grant', 'status', 'a b', '--token', 'tok1'],
+    ['grant', 'status', 'g1', '--token', '   '],
+  ]) {
+    const door = fakeDoor({ clock: { t: 0 }, grants: { g1: { token: 'tok1', answer: GRANT_ANSWER } } });
+    const r = await cli(argv, {}, door);
+    assert.equal(r.code, 1, argv.join(' '));
+    assert.deepEqual(door.calls, [], 'no request');
+    assert.deepEqual(door.built, [], 'no client built');
+  }
+});
+
+test('grant status with no grant id or no token exits 2 with usage', async () => {
+  for (const argv of [['grant', 'status', '--token', 'tok1'], ['grant', 'status', 'g1'], ['grant', 'status', 'g1', 'g2', '--token', 'tok1']]) {
+    const r = await cli(argv, {}, fakeDoor({ clock: { t: 0 } }));
+    assert.equal(r.code, 2, argv.join(' '));
+    assert.match(r.err, /^usage:/m);
+  }
 });
