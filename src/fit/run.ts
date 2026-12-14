@@ -64,12 +64,20 @@ function isPublicIPv4(host: string): boolean {
 }
 
 /**
- * Whether a shape-checked hostname can be a public DNS name: dotted, not localhost/.localhost/.local, and
- * not all-numeric-or-hex (abbreviated, octal or hex IP forms such as 127.1, 0177.0.0.1 or 0x7f.0.0.1).
+ * Whether a shape-checked hostname can be a public DNS name: dotted, not localhost/.localhost/.local/
+ * .internal/home.arpa/.home.arpa, and not all-numeric-or-hex (abbreviated, octal or hex IP forms such as
+ * 127.1, 0177.0.0.1 or 0x7f.0.0.1).
  */
 function isPublicHostname(host: string): boolean {
   const lower = host.toLowerCase();
-  if (lower === 'localhost' || lower.endsWith('.localhost') || lower.endsWith('.local')) return false;
+  if (
+    lower === 'localhost' ||
+    lower === 'home.arpa' ||
+    lower.endsWith('.localhost') ||
+    lower.endsWith('.local') ||
+    lower.endsWith('.internal') ||
+    lower.endsWith('.home.arpa')
+  ) return false;
   const labels = lower.split('.');
   if (labels.length < 2) return false;
   if (labels.every((l) => /^\d+$/.test(l) || /^0x[0-9a-f]+$/.test(l))) return false;
