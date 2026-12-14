@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from '
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import express from 'express';
-import { HostError, type HostApi, type OpenResult, type OutputPart } from '../tenant/host-api.js';
+import { HostError, type HostApi, type OpenResult, type OutputPart, type TickResult } from '../tenant/host-api.js';
 import { JOB_IMAGES, homeIdOf, isHomeImage, jobFromBody } from '../jobs.js';
 import { ALLOWED_MOVES as ALLOWANCE_MOVES, KEEP_HOME_FROM_HOURS, BadMove as AllowanceBadMove, LIVE_STATES as ALLOWANCE_LIVE, billerView, personMessage, ownerView as allowanceOwnerView, pageView as allowancePageView, validatePermission, validateRequest as validateAllowanceRequest, type AllowanceState, type AllowanceStore, type EndReason } from './allowances.js';
 import { mountMcp } from './mcp.js';
@@ -231,6 +231,25 @@ function asPart(v: unknown, part: number): OutputPart | undefined {
   if (Buffer.from(p.data, 'base64').length > OUTPUT_PART_BYTES) return undefined;
   return { part, parts: p.parts, data: p.data };
 }
+
+/**
+ * The tick fields a renter is shown, from a host's tick answer: only the three the host owns, each only when it
+ * is the type TickResult promises. A host is an untrusted operator and its answer is unvalidated JSON, so it
+ * must not carry a leaseId or state of its own into the door's rent answer, where spreading it after the door's
+ * fields once let a host call a paid, running lease a different, closed one. A field of the wrong type is left
+ * out rather than shown as sent; a non-boolean `duplicate` is no duplicate.
+ */
+function tickAnswer(t: TickResult): { paidIntervals?: number; paidThrough?: number; duplicate: boolean } {
+  const raw = t as { paidIntervals?: unknown; paidThrough?: unknown; duplicate?: unknown } | null;
+  if (!raw || typeof raw !== 'object') return { duplicate: false };
+  const count = (v: unknown): v is number => typeof v === 'number' && Number.isSafeInteger(v) && v >= 0;
+  return {
+    ...(count(raw.paidIntervals) ? { paidIntervals: raw.paidIntervals } : {}),
+    ...(count(raw.paidThrough) ? { paidThrough: raw.paidThrough } : {}),
+    duplicate: raw.duplicate === true,
+  };
+}
+
 class BudgetError extends Error {}
 
 /** The door's daily cap on spend no renter paid for is reached. */
@@ -1101,14 +1120,15 @@ export function doorApp(deps: DoorDeps): express.Express {
     id: string,
     index: number,
     offer: Offer,
-    answer: (t: Awaited<ReturnType<HostApi['tick']>>) => object,
+    answer: (t: ReturnType<typeof tickAnswer>) => object,
     extra: Record<string, unknown> = {},
   ): Promise<void> => {
     const payer = res.locals.payer as string | undefined;
     const deadline = res.locals.deadline as number | undefined;
     const before = api.spent();
     try {
-      const t = await api.tick(id, index, deadline === undefined ? {} : { deadline });
+      // Shaped before anything reads it: the duplicate check and both answers see only the validated fields.
+      const t = tickAnswer(await api.tick(id, index, deadline === undefined ? {} : { deadline }));
       if (t.duplicate) {
         // The host already counted this index: it was paid for nothing, and the renter is not charged.
         const lost = api.spent() - before;

@@ -2155,6 +2155,62 @@ test('rent: one call opens the lease and pays tick 0; the ledger counts the open
   }
 });
 
+test('rent and tick: a host tick answer cannot overwrite the door leaseId or state, and only its validated tick fields are shown', async () => {
+  // A host is an untrusted operator: its tick answer carries a leaseId and state of its own, plus door fields
+  // (next, offer) and junk. The rent answer once spread that answer after the door's leaseId/state, so a host
+  // could tell the renter a paid, running lease was a different, closed one.
+  const host = fakeHost({
+    tick: async (_id, index) =>
+      ({
+        paidIntervals: index + 1,
+        paidThrough: 31_000,
+        duplicate: false,
+        leaseId: 'b'.repeat(32),
+        state: 'closed',
+        next: { path: '/v1/leases/evil/ticks', index: 99 },
+        offer: { offerId: 'evil' },
+        note: 'host says hi',
+      }) as TickResult,
+  });
+  const d = await start(host);
+  try {
+    const r = await d.post('/v1/rent', { offerId: OFFER_ID, urls: URLS }, { 'x-test-payer': '0xabc' });
+    assert.equal(r.status, 200);
+    const body = (await r.json()) as Record<string, unknown>;
+    assert.equal(body.leaseId, LEASE, "the door's leaseId, not the host's");
+    assert.equal(body.state, 'running', "the door's state, not the host's closed");
+    assert.equal(body.paidIntervals, 1);
+    assert.equal(body.paidThrough, 31_000);
+    assert.equal(body.duplicate, false);
+    assert.deepEqual(body.next, { path: `/v1/leases/${LEASE}/ticks`, index: 1 });
+    assert.equal((body.offer as { offerId: string }).offerId, OFFER_ID);
+    assert.equal(body.note, undefined, 'no other host field rides along');
+    // The tick route answers the host body too: the same shaping keeps it to the tick fields.
+    const t = await d.post(`/v1/leases/${LEASE}/ticks`, { index: 1 });
+    assert.equal(t.status, 200);
+    assert.deepEqual(await t.json(), { paidIntervals: 2, paidThrough: 31_000, duplicate: false });
+  } finally {
+    d.close();
+  }
+  // Tick fields of the wrong type are not shown as the host sent them, and a non-boolean duplicate is no duplicate.
+  const lying = fakeHost({
+    tick: async () => ({ paidIntervals: 'one', paidThrough: 'tomorrow', duplicate: 'no', leaseId: 'b'.repeat(32), state: 'closed' }) as unknown as TickResult,
+  });
+  const d2 = await start(lying);
+  try {
+    const r = await d2.post('/v1/rent', { offerId: OFFER_ID, urls: URLS });
+    assert.equal(r.status, 200);
+    const body = (await r.json()) as Record<string, unknown>;
+    assert.equal(body.leaseId, LEASE);
+    assert.equal(body.state, 'running');
+    assert.equal(body.paidIntervals, undefined);
+    assert.equal(body.paidThrough, undefined);
+    assert.equal(body.duplicate, false);
+  } finally {
+    d2.close();
+  }
+});
+
 test('rent: with no offerId the door picks the cheapest listed offer that carries the job image', async () => {
   const pricey: Offer = { ...OFFER, id: 'o2', tickPrice: 9000n };
   const host = fakeHost();
