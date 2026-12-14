@@ -592,6 +592,8 @@ test('pitch checks its input before any request and names the door error when re
     { ...base, sshKeys: [JUNK_KEY] },
     { ...base, image: 'other' as any },
     { ...base, link: 'http://example.com' },
+    { ...base, link: 'https://user:secretpass@example.com/a' },
+    { ...base, link: 'https://user@example.com/a' },
     { ...base, link: 'https://e.com/' + 'a'.repeat(200) },
     { ...base, foundVia: 'f'.repeat(201) },
   ]) await assert.rejects(pitch(d, bad), Error);
