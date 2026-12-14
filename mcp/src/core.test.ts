@@ -590,6 +590,8 @@ test('pitch checks its input before any request and names the door error when re
     { ...base, sshKeys: [KEY, KEY, KEY, KEY, KEY, KEY, KEY, KEY, KEY] },
     { ...base, sshKeys: ['-----BEGIN OPENSSH PRIVATE KEY-----'] },
     { ...base, sshKeys: [JUNK_KEY] },
+    { ...base, sshKeys: [KEY.replace('test@charter', 'täst@laptop')] },
+    { ...base, sshKeys: [KEY.replace(' test@charter', ' \ttest@charter')] },
     { ...base, image: 'other' as any },
     { ...base, link: 'http://example.com' },
     { ...base, link: 'https://e.com/' + 'a'.repeat(200) },
