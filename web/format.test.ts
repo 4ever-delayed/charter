@@ -52,13 +52,14 @@ test('tickOutcome: a 200 whose paid numbers are not whole counts halts as a bad 
     assert.equal(o.kind === 'halt' ? o.code : '', 'bad_answer');
   }
   assert.deepEqual(tickOutcome(200, { paidIntervals: 0, paidThrough: 99 }), { kind: 'paid', paidIntervals: 0, paidThrough: 99 });
-  for (const paidThrough of [1.5, -1, Number.POSITIVE_INFINITY, Number.NaN]) {
-    assert.deepEqual(
-      tickOutcome(200, { paidIntervals: 2, paidThrough }),
-      { kind: 'paid', paidIntervals: 2, paidThrough: undefined },
-      `paidThrough ${paidThrough} is dropped, not stored`,
-    );
+  assert.deepEqual(tickOutcome(200, { paidIntervals: 2 }), { kind: 'paid', paidIntervals: 2, paidThrough: undefined }, 'an omitted paidThrough is paid; a poll supplies the time');
+  for (const paidThrough of [1.5, -1, Number.POSITIVE_INFINITY, Number.NaN, '99', null]) {
+    const o = tickOutcome(200, { paidIntervals: 2, paidThrough });
+    assert.equal(o.kind, 'halt', `a supplied paidThrough ${paidThrough} is not a whole timestamp`);
+    assert.equal(o.kind === 'halt' ? o.code : '', 'bad_answer');
   }
+  const overflow = tickOutcome(200, JSON.parse('{"paidIntervals":1,"paidThrough":1e999}'));
+  assert.equal(overflow.kind === 'halt' ? overflow.code : '', 'bad_answer', '1e999 parses to Infinity and halts');
 });
 
 test('tickOutcome: 503 retry_later retries, out_of_order resyncs', () => {
