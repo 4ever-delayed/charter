@@ -195,13 +195,13 @@ function publicOffer(o: Offer, r: HostRecord | undefined, fee: Micro, fundingWai
 export const RENTER_TERMS = {
   uptimePromise: 'none',
   onRestart: { disk: 'kept', processes: 'stopped', runs: '~/.charter/boot.sh' },
-  onUnpaid: { lease: 'ends when paidThrough passes', disk: 'kept for the offer\'s home.retentionDays, then removed', reopen: 'the same SSH keys' },
+  onUnpaid: { lease: 'ends when paidThrough passes', disk: 'kept for the offer\'s home.retentionDays (home.shortRetentionDays, when the offer has it, for a home that has paid under 24 hours in all), then removed', reopen: 'the same SSH keys' },
   hostOperatorCanReadDisk: true,
   rentWallet: 'the renter\'s own key; Charter never holds it or its balance',
   price: 'a lease keeps the tickPrice it opened at',
   refund: 'none',
   exitFee: '0',
-  perHost: 'GET /v1/offers: cpu, memoryMiB, tickPrice, home.diskGiB, home.retentionDays, home.slots, home.free, home.root, home.http',
+  perHost: 'GET /v1/offers: cpu, memoryMiB, tickPrice, home.diskGiB, home.retentionDays, home.shortRetentionDays, home.slots, home.free, home.root, home.http',
 } as const;
 
 /** How `GET /v1/door` tells an agent to name a referral. */

@@ -5,7 +5,7 @@ import { RunnerError, type Runner } from './runner.js';
 import { BOOT_TIMEOUT_MS, DOCKER_WAIT_MS, homeSweep, homesFree, reconcile, windowTick, type LoopDeps } from './loop.js';
 import { GRACE_MS, onTick } from '../lease.js';
 import { LeaseStore } from './store.js';
-import { HOME_RETENTION_MS, HomeStore, type HomeRecord } from './homes.js';
+import { HOME_RETENTION_MS, HOME_SHORT_RETENTION_MS, HomeStore, type HomeRecord } from './homes.js';
 import { homeIdOf, homeJob, normalizeSshKeys } from '../jobs.js';
 
 const T0 = 1_000_000;
@@ -364,7 +364,7 @@ test('a home that misses its tick keeps its disk when it paid, loses it when it 
   assert.equal(store.get('unpaid')!.closedReason, 'missed_tick');
   assert.ok(retired.includes(HOME_ID));
   assert.deepEqual(removed, [idB]);
-  assert.deepEqual(homes.get(HOME_ID), { homeId: HOME_ID, port: 22000, createdAt: T0, paidOnce: true, lastClosedAt: now });
+  assert.deepEqual(homes.get(HOME_ID), { homeId: HOME_ID, port: 22000, createdAt: T0, paidOnce: true, lastClosedAt: now, paidMs: 3_600_000 });
   assert.equal(homes.get(idB), undefined);
 });
 
@@ -784,7 +784,7 @@ test('homeSweep running during stop or retireHome cannot delete a newly paid hom
     await windowTick(deps);
     assert.deepEqual(sweptDuringAwait, [], `sweep during ${phase} must not remove a paid home`);
     assert.deepEqual(removed, [], `removeHome must not be called during ${phase}`);
-    assert.deepEqual(homes.get(HOME_ID), { homeId: HOME_ID, port: 22000, createdAt: T0, paidOnce: true, lastClosedAt: now });
+    assert.deepEqual(homes.get(HOME_ID), { homeId: HOME_ID, port: 22000, createdAt: T0, paidOnce: true, lastClosedAt: now, paidMs: 3_600_000 });
   }
 });
 
@@ -808,7 +808,7 @@ test('a paid home is marked paidOnce before its lease is written closed, survivi
   void windowTick(deps);
   await tick();
   assert.equal(leaseStateAtStop, 'closed');
-  assert.deepEqual(recordAtStop, { homeId: HOME_ID, port: 22000, createdAt: T0, paidOnce: true, lastClosedAt: now });
+  assert.deepEqual(recordAtStop, { homeId: HOME_ID, port: 22000, createdAt: T0, paidOnce: true, lastClosedAt: now, paidMs: 3_600_000 });
 
   // A sweep after restart keeps the disk for HOME_RETENTION_MS, then removes it once due.
   const removed: string[] = [];
@@ -817,4 +817,20 @@ test('a paid home is marked paidOnce before its lease is written closed, survivi
   assert.deepEqual(removed, []);
   assert.deepEqual(await homeSweep({ store, runner: afterRestart, homes, now: () => now + HOME_RETENTION_MS }), [HOME_ID]);
   assert.deepEqual(removed, [HOME_ID]);
+});
+
+test('a closing home is marked with the paid time of all its leases, and a short stay is swept after a day', async () => {
+  const now = T0 + 30_000 + GRACE_MS + 1;
+  for (const [earlier, kept] of [[22, HOME_SHORT_RETENTION_MS], [23, HOME_RETENTION_MS]] as const) {
+    const store = new LeaseStore();
+    store.put(homeLease({ id: 'before', state: 'closed', closedReason: 'unpaid', paidIntervals: earlier }));
+    store.put(homeLease({ id: 'other', homeId: 'other', state: 'closed', closedReason: 'unpaid', paidIntervals: 500 }));
+    store.put(homeLease({ id: 'last', state: 'running', paidIntervals: 1 }));
+    const homes = homeStore({ homeId: HOME_ID, shortHold: true, paidOnce: true, lastClosedAt: T0 - 1000, paidMs: earlier * 3_600_000 });
+    const { r } = fakeRunner({ removeHome: async () => undefined });
+    await windowTick({ store, runner: r, homes, intervalMs: 3_600_000, now: () => now });
+    assert.equal(homes.get(HOME_ID)!.paidMs, (earlier + 1) * 3_600_000);
+    assert.deepEqual(await homeSweep({ store, runner: r, homes, now: () => now + kept - 1 }), []);
+    assert.deepEqual(await homeSweep({ store, runner: r, homes, now: () => now + kept }), [HOME_ID]);
+  }
 });

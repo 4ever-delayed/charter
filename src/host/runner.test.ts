@@ -666,7 +666,7 @@ test('ensureHome makes the disk and volume once and refuses a new disk under the
   const t = await homeSetup();
   const disk = join(t.homesDir, HOME_ID, 'disk.img');
   const rec = await t.r.ensureHome(HOME_ID);
-  assert.deepEqual(rec, { homeId: HOME_ID, port: 22000, createdAt: 1_700_000_000_000, paidOnce: false });
+  assert.deepEqual(rec, { homeId: HOME_ID, port: 22000, createdAt: 1_700_000_000_000, paidOnce: false, shortHold: true });
   assert.deepEqual(t.homes.get(HOME_ID), rec);
   assert.deepEqual(t.tools, [`truncate -s 2G ${disk}`, `mkfs -F -q -m 0 -E root_owner=10001:10001 ${disk}`]);
   const vol = `charter-home-${HOME_ID}`;
