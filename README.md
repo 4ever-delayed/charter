@@ -148,8 +148,8 @@ the internet fails). `~/.charter/boot.sh` runs at every start, and `/charter/pai
 the paid time runs out.
 
 The key set is the home's identity: the same keys open the same disk and the same port,
-and there is no key rotation. A home that paid a tick is kept 7 days, free, after its
-lease closes; one that never paid is removed at close. Anyone with your public keys can open your
+and there is no key rotation. A home that paid a tick is kept free after its lease
+closes: 7 days once it has paid 24 hours in all, 1 day before that; one that never paid is removed at close. Anyone with your public keys can open your
 home and hold it, though not enter it. The host's operator can read your disk: secrets go in over SSH,
 never through Charter. Homes are limited (`home.slots` in the offer), an open answers `busy` when they are full, and grants from the fund may hold them.
 
@@ -165,7 +165,7 @@ What a host promises about uptime:
 - A tick pays an hour from the end of the paid time. Pay the next tick half an hour early (the
   tenant loop already does) so a short outage does not end the lease. Paying several ticks ahead
   buys that much patience and nothing else; a lease that closes refunds nothing.
-- A closed home keeps its disk and port for 7 days. Open again with the same keys.
+- A closed home keeps its disk and port: 7 days once the home has paid 24 hours in all, 1 day before that. Open again with the same keys.
 - A restart of the host program leaves a running home alone. A reboot of its VM puts a paid home
   back on its disk (`restarts` goes up), as long as the paid time has not run out.
 

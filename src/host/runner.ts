@@ -297,6 +297,7 @@ export function dockerRunner(opts: {
       port: allocatePort(h.homes.all().map((r) => r.port)),
       createdAt: (h.now ?? Date.now)(),
       paidOnce: false,
+      shortHold: true,
       ...(h.root ? { layout: 2 as const } : {}),
     };
     const dir = join(h.homesDir, homeId);
