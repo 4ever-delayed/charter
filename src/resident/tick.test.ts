@@ -100,11 +100,11 @@ function fakeMb(o: MbOpts = {}, now: () => number = () => NOW) {
       if (f) throw f;
       return o.byPost?.[postId] ?? [];
     },
-    async comment(postId: string, parentId: string, text: string): Promise<MbPosted> {
+    async comment(postId: string, parentId: string | undefined, text: string): Promise<MbPosted> {
       calls.commentAt.push(now());
       const f = o.commentFail?.();
       if (f) throw f;
-      posted.push({ postId, parentId, text });
+      posted.push({ postId, parentId: parentId ?? '', text });
       n++;
       o.onComment?.();
       return { id: `r${n}` };
@@ -115,6 +115,18 @@ function fakeMb(o: MbOpts = {}, now: () => number = () => NOW) {
     async commentAlive(_postId: string, replyId: string) {
       calls.alive.push(replyId);
       return o.alive ? o.alive(replyId) : true;
+    },
+    async newPosts() {
+      return [];
+    },
+    async post(): Promise<never> {
+      throw new Error('not used');
+    },
+    async createPost(): Promise<never> {
+      throw new Error('not used');
+    },
+    async postAlive() {
+      return true;
     },
     async markRead(postId: string) {
       const f = o.markReadFail?.(postId);
@@ -136,6 +148,7 @@ const cfgOf = (dryRun: boolean, postIds: string[] = []): ResidentConfig => ({
   stateDir: '/nonexistent',
   configDir: '/nonexistent',
   dryRun,
+  operatorWallets: [],
   baseRpcUrl: 'https://mainnet.base.org',
 });
 
