@@ -46,9 +46,9 @@ export interface LoopDeps {
   sleep?: (ms: number) => Promise<void>;
 }
 
-/** Home slots not held by a live home lease, never below 0. */
-export function homesFree(store: LeaseStore, maxHomes: number): number {
-  return Math.max(0, maxHomes - store.all().filter((l) => isLive(l) && isHome(l)).length);
+/** Home slots not held by a live home lease, and no more than the new disks that fit (`disksFit`); never below 0. */
+export function homesFree(store: LeaseStore, maxHomes: number, disksFit = Infinity): number {
+  return Math.max(0, Math.min(disksFit, maxHomes - store.all().filter((l) => isLive(l) && isHome(l)).length));
 }
 
 function liveHomeIds(deps: LoopDeps): Set<string> {

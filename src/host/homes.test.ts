@@ -15,6 +15,7 @@ import {
   diskPath,
   ensureVolume,
   freeBytes,
+  homeDisksFit,
   homeIdOfWebName,
   pendingGrowthBytes,
   removeVolume,
@@ -266,4 +267,13 @@ test('homeIdOfWebName: any other name is no home', () => {
   ]) {
     assert.equal(homeIdOfWebName(host, 'homes.example.net'), undefined, String(host));
   }
+});
+
+test('homeDisksFit counts the new disks that fit above the floor once the existing ones are full', () => {
+  const GIB = 1024 ** 3;
+  // hel1 on 2026-12-15: 77 GiB free, 65 GiB of it promised to seven part-empty disks.
+  assert.equal(homeDisksFit(77 * GIB, 65 * GIB, 10), 0);
+  assert.equal(homeDisksFit(78 * GIB, 65 * GIB, 10), 1, 'exactly the floor is left');
+  assert.equal(homeDisksFit(98 * GIB, 65 * GIB, 10), 3);
+  assert.equal(homeDisksFit(1 * GIB, 65 * GIB, 10), 0, 'never below 0');
 });

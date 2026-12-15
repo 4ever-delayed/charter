@@ -743,6 +743,9 @@ test('homesFree counts only live home leases', () => {
   assert.equal(homesFree(store, 2), 1);
   assert.equal(homesFree(store, 1), 0);
   assert.equal(homesFree(store, 0), 0);
+  assert.equal(homesFree(store, 4, 1), 1, 'no more than the disks that fit');
+  assert.equal(homesFree(store, 4, 0), 0);
+  assert.equal(homesFree(store, 2, 9), 1, 'and no more than the slots');
 });
 
 test('windowTick stores no https address for a home lease opened with WEB=0', async () => {

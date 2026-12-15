@@ -694,7 +694,7 @@ test('ensureHome makes the disk and volume once and refuses a new disk under the
   const low = await homeSetup(2 * GIB);
   await assert.rejects(
     low.r.ensureHome(HOME_ID),
-    (e: unknown) => e instanceof RunnerError && e.code === 'boot_failed' && e.message.includes('no disk'),
+    (e: unknown) => e instanceof RunnerError && e.code === 'no_disk',
   );
   assert.deepEqual(low.tools, []);
   assert.equal(low.homes.get(HOME_ID), undefined);
@@ -715,7 +715,7 @@ test('a host with a bigger home disk makes disks that size and keeps the free-sp
   low.home.diskGib = 10;
   await assert.rejects(
     low.r.ensureHome(HOME_ID),
-    (e: unknown) => e instanceof RunnerError && e.code === 'boot_failed' && e.message.includes('no disk'),
+    (e: unknown) => e instanceof RunnerError && e.code === 'no_disk',
   );
   assert.deepEqual(low.tools, []);
 });
@@ -727,7 +727,7 @@ test('space the existing sparse disks may still grow into counts against a new d
   t.home.pendingGrowthBytes = async (dir) => ((asked = dir), 16 * GIB);
   await assert.rejects(
     t.r.ensureHome(HOME_ID),
-    (e: unknown) => e instanceof RunnerError && e.code === 'boot_failed' && e.message.includes('no disk'),
+    (e: unknown) => e instanceof RunnerError && e.code === 'no_disk',
   );
   assert.equal(asked, t.homesDir);
   assert.deepEqual(t.tools, []);

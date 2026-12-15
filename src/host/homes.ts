@@ -217,6 +217,14 @@ export async function pendingGrowthBytes(homesDir: string): Promise<number> {
   return total;
 }
 
+/**
+ * How many new disks of `gib` GiB fit: each leaves HOME_FREE_FLOOR_BYTES even once every existing disk has grown
+ * by its `pending` bytes. A home that has its disk already needs none of this.
+ */
+export function homeDisksFit(free: number, pending: number, gib: number): number {
+  return Math.max(0, Math.floor((free - pending - HOME_FREE_FLOOR_BYTES) / (gib * 1024 ** 3)));
+}
+
 /** Whether one home record is due for removal under the retention rules. */
 export function isSweepDue(rec: HomeRecord, liveHomeIds: Set<string>, now: number): boolean {
   if (liveHomeIds.has(rec.homeId)) return false;
