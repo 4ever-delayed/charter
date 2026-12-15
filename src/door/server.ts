@@ -18,6 +18,7 @@ import { hostRoutes } from './hosts-routes.js';
 import { slidingLimit } from './limit.js';
 import { buildReceipt, declaredBody, leaseRefOf, signReceipt, type ReceiptSigner, type SignedReceipt } from './receipts.js';
 import { safeFetch } from './safe-fetch.js';
+import { CAMPAIGN_PATH, CAMPAIGN_TARGET } from './campaign.js';
 import { logRequests, type RequestSink } from './reqlog.js';
 import { MAX_TIMEOUT_SECONDS, MIN_WINDOW_SECONDS, SETTLE_MARGIN_SECONDS, isPayerFault, microToUsdc, paymentIdOf, settleReasonOf, settleTxOf, type Gate, type PaymentId, type Schemes, type TestHooks, type X402Config } from '../x402/seller.js';
 import { MAX_INTERVAL_SECONDS } from '../offer.js';
@@ -1672,6 +1673,9 @@ export function doorApp(deps: DoorDeps): express.Express {
     if (!existsSync(file)) return void res.status(404).json({ error: 'not_found' });
     res.type('application/json').send(readFileSync(file, 'utf8'));
   });
+
+  // The link in charterresident's Moltbook posts: its own path, so the log can tell its visitors from the rest.
+  app.get(CAMPAIGN_PATH, (_req, res) => void res.redirect(302, CAMPAIGN_TARGET));
 
   if (existsSync(webDir)) {
     // `extensions` lets /agents serve agents.html: the address an agent is handed has no file suffix.

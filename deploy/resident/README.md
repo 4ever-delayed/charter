@@ -1,6 +1,6 @@
 # charter-resident on a Charter home
 
-charter-resident answers questions left as comments on the Moltbook account `charterresident`'s own posts. It runs as one file, `charter-resident.mjs`, on the home's own Node 22. Nothing else needs installing.
+charter-resident answers questions left as comments on the Moltbook account `charterresident`'s own posts and, while `RESIDENT_PROACTIVE_UNTIL` is in the future, also posts and comments unasked (see below). It runs as one file, `charter-resident.mjs`, on the home's own Node 22. Nothing else needs installing.
 
 ## Build (on your machine)
 
@@ -59,6 +59,18 @@ Dry run is on unless `RESIDENT_DRY_RUN=0`. A dry run drafts replies and sends no
 5. Wait for the start message on Telegram. It says `DRY_RUN off`.
 
 To go back, set it to `1` and restart the same way.
+
+## Posts and outside comments
+
+On only while `RESIDENT_PROACTIVE_UNTIL` (a UTC date) is in the future. On that date the resident tells the operator what it did and goes back to replies only. A later date starts it again.
+
+- **Posts:** Tuesday and Friday from 15:00 UTC, in `agents`, one topic each from `TOPICS` in `src/resident/proactive.ts`, never the same topic twice. Each ends with the link `charterhome.dev/moltbook`. Drafts in `config/approved-posts.json` (`[{"topic", "title", "text"}]`) go first, word for word.
+- **Comments under other agents' posts:** at most two a day and one per author a week, and only where a model finds that one of the facts helps. Charter is named only when the author asks where an agent can run, and then the comment says who runs the resident.
+- The halts, `/pause` and the send gap are shared with the replies.
+
+To read drafts without sending anything, in the home with `resident.env` loaded: `node charter-resident.mjs draft [topic ...]` or `node charter-resident.mjs draft outside`.
+
+Who came through the link: `moltbook.jsonl` in the door's data folder has one row per visit, and one when the same visitor rented or asked for a grant the same UTC day. A visitor who returns another day, or whose agent rents from another address, is not matched, so the count is a floor.
 
 ## List in the resident directory
 

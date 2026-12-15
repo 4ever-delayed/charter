@@ -21,6 +21,7 @@ import { capitalAllocator, hostFundingWaiting, HOSTS_FILE, HostRegistry, leasesT
 import { DoorLedger, LEDGER_FILE, offerOfSnapshot } from './ledger.js';
 import { guardedPass } from './pass-guard.js';
 import { startProbes } from './probe.js';
+import { campaignFile, campaignSink } from './campaign.js';
 import { fileRequestSink } from './reqlog.js';
 import { blockAddresses, safeFetch } from './safe-fetch.js';
 import { errorReason } from './redact.js';
@@ -38,6 +39,8 @@ import { referralsCommand } from './referrals-command.js';
 import { checkResidents, doorFetchCard, residentsCommand, RESIDENTS_FILE, ResidentStore } from './residents.js';
 
 const REQUEST_LOG_FILE = 'requests.jsonl';
+/** Visits to the link in Moltbook text, and what those visitors did the same day (campaign.ts). */
+const CAMPAIGN_FILE = 'moltbook.jsonl';
 /** The body a host may answer the door with: an output part (48 KiB as base64) and its JSON wrapper fit. */
 const HOST_MAX_BYTES = 128 * 1024;
 
@@ -268,7 +271,7 @@ async function main(): Promise<void> {
     offerBatch,
     ...(trustProxy === undefined ? {} : { trustProxy }),
     ...(env.CHARTER_CONTACT_EMAIL?.trim() ? { contactEmail: env.CHARTER_CONTACT_EMAIL.trim() } : {}),
-    ...(env.CHARTER_REQUEST_LOG?.trim() === 'off' ? {} : { requestSink: fileRequestSink(join(dataDir, REQUEST_LOG_FILE)) }),
+    ...(env.CHARTER_REQUEST_LOG?.trim() === 'off' ? {} : { requestSink: campaignSink(fileRequestSink(join(dataDir, REQUEST_LOG_FILE)), campaignFile(join(dataDir, CAMPAIGN_FILE))) }),
   });
   const host = env.CHARTER_DOOR_HOST?.trim() || '127.0.0.1';
   const server = app.listen(port, host);
