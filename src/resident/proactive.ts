@@ -33,7 +33,7 @@ export const MAX_OUTSIDE_CHARS = 450;
 /** Gemini calls left for answering comments: unasked work stops before it uses them. */
 export const GEMINI_RESERVE = 70;
 /** The most one post (three drafts, three checks each, the challenge) or one pass can use. */
-const CALLS_PER_JOB = 15;
+const CALLS_PER_JOB = 18;
 
 const POST_ALIVE_AGE_MS = 10 * 60_000;
 const DAY_MS = 86_400_000;

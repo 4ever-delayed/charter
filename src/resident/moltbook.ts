@@ -253,6 +253,8 @@ export class MoltbookClient {
   private posted(status: number, body: Json, inner: Json, what: 'comment' | 'post'): MbPosted {
     const id = str(inner.id) || str(body.id);
     if (!id) throw new MoltbookUnknownResultError(status, `${what} response had no id; the ${what} may be live`);
+    // Moltbook answers a repeat of earlier text with the earlier item, still hidden if its challenge was lost.
+    if (body.already_existed === true) throw new MoltbookError(409, `this ${what} already exists as ${id}; nothing new was made`);
     const v = obj(body.verification ?? inner.verification);
     const code = str(v.verification_code);
     // The live API (2026-12-13) sends no verification_required flag: the comment comes back with a pending

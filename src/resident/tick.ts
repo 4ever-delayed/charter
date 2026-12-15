@@ -31,8 +31,8 @@ const REMOVED_CHECK_AGE_MS = 4 * 60_000;
 const REMOVED_CHECKS_PER_TICK = 5;
 /** Told when a tick finds a halt whose pause was never confirmed, and pauses it again. */
 export const HALT_NOT_CONFIRMED = "the halt's pause was not confirmed; paused again, send /resume to continue";
-/** The most Gemini calls one comment can take: classify, write, three checks, and two to solve the challenge. */
-export const GEMINI_CALLS_PER_COMMENT = 7;
+/** The most Gemini calls one comment can take: classify, write, three checks, and up to six to solve the challenge. */
+export const GEMINI_CALLS_PER_COMMENT = 11;
 
 const utcDay = (ms: number): string => new Date(ms).toISOString().slice(0, 10);
 const realSleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));

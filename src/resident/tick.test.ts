@@ -657,8 +657,8 @@ test('a Gemini cap reached mid-backlog leaves the rest unhandled; they are answe
 
 test('too little Gemini budget for a full comment ends the tick before any model call, told once an hour', async () => {
   const t = setup({ byPost: { p1: fiveQuestions() } });
-  // A full comment and a challenge solve take up to 7 calls: 194 + 7 > 200.
-  t.kill.update((s) => void (s.geminiCallsToday = 194));
+  // A full comment and a challenge solve take up to 11 calls: 190 + 11 > 200.
+  t.kill.update((s) => void (s.geminiCallsToday = 190));
   await t.tick();
   assert.equal(t.model.classified, 0);
   assert.deepEqual(t.mb.posted, []);
@@ -668,9 +668,9 @@ test('too little Gemini budget for a full comment ends the tick before any model
   assert.equal(t.model.classified, 0);
   assert.equal(t.tg.sent.filter((m) => /next UTC day/.test(m)).length, 1, 'told once an hour');
 
-  // 193 + 7 = 200 is still enough.
+  // 189 + 11 = 200 is still enough.
   const u = setup({ byPost: { p1: [comment()] } });
-  u.kill.update((s) => void (s.geminiCallsToday = 193));
+  u.kill.update((s) => void (s.geminiCallsToday = 189));
   await u.tick();
   assert.deepEqual(parents(u.mb), ['c1']);
 
