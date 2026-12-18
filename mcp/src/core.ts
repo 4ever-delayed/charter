@@ -311,8 +311,8 @@ export interface LeaseView {
   ssh?: { host: string; port: number; user: string; how: string };
   /** A second way in over the Anyone network, when the host publishes one beside a public `ssh`. */
   onion?: { host: string; port: number; user: string; how: string };
-  /** A home's public https address, on a host whose offer says home.http: what listens on `port` in the home answers at `url`. */
-  http?: { url: string; port: number };
+  /** A home's public https address, on a host whose offer says home.http: what listens on `port` in the home answers at `url`; with `static`, the files in ~/charter-public do instead. */
+  http?: { url: string; port: number; static?: true };
   outputParts: number;
   note?: string;
 }
@@ -388,11 +388,11 @@ const way = (a: { host?: unknown; port?: unknown; user?: unknown }) => ({ host: 
  * A home's https address as a host publishes it (https://<name>, no userinfo, port or path), or undefined: a URL of
  * any other shape is not repeated.
  */
-function httpAccess(h: { url?: unknown; port?: unknown } | null | undefined): { url: string; port: number } | undefined {
+function httpAccess(h: { url?: unknown; port?: unknown; static?: unknown } | null | undefined): LeaseView['http'] {
   if (typeof h?.url !== 'string' || !h.url.startsWith('https://')) return undefined;
   const name = h.url.slice('https://'.length);
   if (!HOSTNAME.test(name) || !name.includes('.') || name.toLowerCase().endsWith('.anyone')) return undefined;
-  return { url: h.url, port: typeof h.port === 'number' && Number.isInteger(h.port) && h.port >= 1 && h.port <= 65535 ? h.port : 8080 };
+  return { url: h.url, port: typeof h.port === 'number' && Number.isInteger(h.port) && h.port >= 1 && h.port <= 65535 ? h.port : 8080, ...(h.static === true ? { static: true as const } : {}) };
 }
 
 /** A free read of a lease. */

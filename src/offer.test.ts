@@ -117,3 +117,11 @@ test('an offer carries home.http, only as true: homes on that host have a public
     assert.equal(offerFromJson(json({ home: { diskGiB: 10, retentionDays: 7, slots: 6, http: bad } })), null, String(bad));
   }
 });
+
+test('an offer carries home.staticWeb, only as true', () => {
+  const home = { diskGiB: 10, retentionDays: 7, slots: 6, http: true as const };
+  const o = offer({ home: { ...home, staticWeb: true } });
+  assert.deepEqual(offerFromJson(offerToJson(o)), o);
+  assert.equal('staticWeb' in offerFromJson(offerToJson(offer({ home })))!.home!, false);
+  assert.equal(offerFromJson(json({ home: { ...home, staticWeb: 'yes' } })), null);
+});
