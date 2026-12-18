@@ -272,6 +272,7 @@ async function main(): Promise<void> {
     ...(allowAddressRaw ? { allowAddress: allowAddressRaw.toLowerCase() } : {}),
     ...(env.CHARTER_ALLOW_PAGE_URL?.trim() ? { allowPageUrl: env.CHARTER_ALLOW_PAGE_URL.trim() } : {}),
     ...(socialHandle ? { social: { handle: socialHandle, codes: new OptinCodes(join(dataDir, OPTIN_CODES_FILE), optinKey(key)) } } : {}),
+    ...(env.CHARTER_DOOR_SLEEP?.trim() === '1' ? { sleep: true } : {}),
     x402,
     schemes,
     offerBatch,

@@ -19,6 +19,7 @@ import { hostRoutes } from './hosts-routes.js';
 import { slidingLimit } from './limit.js';
 import { buildReceipt, declaredBody, leaseRefOf, signReceipt, type ReceiptSigner, type SignedReceipt } from './receipts.js';
 import { safeFetch } from './safe-fetch.js';
+import { mountSleep } from './sleep-routes.js';
 import { CAMPAIGN_PATH, CAMPAIGN_TARGET } from './campaign.js';
 import { logRequests, type RequestSink } from './reqlog.js';
 import { MAX_TIMEOUT_SECONDS, MIN_WINDOW_SECONDS, SETTLE_MARGIN_SECONDS, isPayerFault, microToUsdc, paymentIdOf, settleReasonOf, settleTxOf, type Gate, type PaymentId, type Schemes, type TestHooks, type X402Config } from '../x402/seller.js';
@@ -106,6 +107,8 @@ export interface DoorDeps {
   allowPageUrl?: string;
   /** Referral accrual. Left out: the field is still checked, recorded and echoed, and nothing accrues. */
   referrals?: { store: ReferralStore; bps: number; hosts: Set<string>; log?: PayoutLog };
+  /** Homes may sleep (CHARTER_DOOR_SLEEP): mounts the sleep and wake routes and shows `home.sleep` in offers. Default: off. */
+  sleep?: boolean;
   /** Signs receipts (receipts.ts): the door's payer key. Left out: the receipt routes are not mounted and /v1/door names no signer. */
   receiptSigner?: ReceiptSigner;
   /** The door's public URL, as a receipt names it. Default: https://charterhome.dev. */
@@ -178,7 +181,9 @@ function findOfferExact(offers: Offer[], ref: string): Offer | undefined {
  * An offer as the door shows it: what `GET /v1/offers` lists, and what a lease's status carries. `tickPrice` is
  * what the renter pays: the host's tick plus the door's `fee`. Every host is run by an independent operator.
  */
-function publicOffer(o: Offer, r: HostRecord | undefined, fee: Micro, fundingWaiting = false, referralShare: bigint = 0n) {
+function publicOffer(o: Offer, r: HostRecord | undefined, fee: Micro, fundingWaiting = false, referralShare: bigint = 0n, sleep = false) {
+  // A host may offer sleep on a door that does not have it on.
+  const { sleep: _sleep, ...awake } = o.home ?? {};
   return {
     offerId: offerIdOf(o),
     cpu: o.cpu,
@@ -189,7 +194,7 @@ function publicOffer(o: Offer, r: HostRecord | undefined, fee: Micro, fundingWai
     hiddenHost: o.hiddenHost,
     hiddenEgress: o.hiddenEgress,
     expiresAt: o.expiresAt,
-    ...(o.home ? { home: { ...o.home, tested: r?.homeTested ?? false } } : {}),
+    ...(o.home ? { home: { ...(sleep ? o.home : awake), tested: r?.homeTested ?? false } } : {}),
     operator: 'independent' as const,
     ...(referralShare > 0n ? { referralShare: referralShare.toString() } : {}),
     ...(r ? { record: publicRecord(r, fundingWaiting) } : {}),
@@ -441,13 +446,14 @@ export function doorApp(deps: DoorDeps): express.Express {
   /**
    * True when the home already has a lease paid into the future that the door has not seen end: its host
    * would refuse another open as home_in_use, so the renter is told before paying. More time is bought on
-   * the running lease's tick route instead.
+   * the running lease's tick route instead. Not told for a lease that has slept: only its host knows when it ends,
+   * and a stale guess here would keep a renter from a home that has closed.
    */
   const homeRunning = (homeId: string | undefined): boolean => {
     if (!homeId) return false;
     const t = now();
     return ledger.all().some((l) => {
-      if (l.homeId !== homeId || l.stopped || (l.paidThrough ?? 0) <= t) return false;
+      if (l.homeId !== homeId || l.stopped || l.slept || (l.paidThrough ?? 0) <= t) return false;
       const state = statuses.get(l.leaseId)?.lease.state;
       return state !== 'closed' && state !== 'done';
     });
@@ -896,7 +902,7 @@ export function doorApp(deps: DoorDeps): express.Express {
     }
     res.json(
       doorOrder(list.filter((o) => trusted(o) && o.images.some((i) => JOB_IMAGES.includes(i)) && o.expiresAt > now() && listed(o.hostId)))
-        .map((o) => ({ ...publicOffer(o, registry.get(o.hostId), fee, waiting(o.hostId), shareFor(o, fee)), ...hostStats(o.hostId) })),
+        .map((o) => ({ ...publicOffer(o, registry.get(o.hostId), fee, waiting(o.hostId), shareFor(o, fee), deps.sleep), ...hostStats(o.hostId) })),
     );
   });
 
@@ -1321,7 +1327,7 @@ export function doorApp(deps: DoorDeps): express.Express {
       leaseId,
       0,
       offer,
-      (t) => ({ leaseId, state: 'running', ...t, next: { path: `/v1/leases/${leaseId}/ticks`, index: 1 }, offer: publicOffer(offer, registry.get(offer.hostId), fee, false, shareFor(offer, fee)), ...(earner ? { referral: earner } : {}) }),
+      (t) => ({ leaseId, state: 'running', ...t, next: { path: `/v1/leases/${leaseId}/ticks`, index: 1 }, offer: publicOffer(offer, registry.get(offer.hostId), fee, false, shareFor(offer, fee), deps.sleep), ...(earner ? { referral: earner } : {}) }),
       { leaseId },
     );
   };
@@ -1337,7 +1343,7 @@ export function doorApp(deps: DoorDeps): express.Express {
       // No offers to read: the document still describes the routes, priced as a range up to the door's maximum.
     }
     res.set('Access-Control-Allow-Origin', '*');
-    res.json(openApiDoc(prices, MAX_TICK_PRICE + fee, microToUsdc, deps.contactEmail));
+    res.json(openApiDoc(prices, MAX_TICK_PRICE + fee, microToUsdc, deps.contactEmail, deps.sleep));
   });
 
   /** The ledger's lease id, or a 404 written to `res`. */
@@ -1393,7 +1399,7 @@ export function doorApp(deps: DoorDeps): express.Express {
         stopped: rec?.stopped ?? false,
         // Who pays this lease's ticks besides its renter: the home's own renew loop stands aside for it.
         ...(by ? { paidBy: by } : {}),
-        ...(offer ? { offer: publicOffer(offer, registry.get(offer.hostId), leaseFee(id), false, shareFor(offer, leaseFee(id))) } : {}),
+        ...(offer ? { offer: publicOffer(offer, registry.get(offer.hostId), leaseFee(id), false, shareFor(offer, leaseFee(id)), deps.sleep) } : {}),
         // The full lease id is what reads a lease, so whoever reads this may opt in for it.
         ...(deps.social ? { social: socialView(deps.social, 'lease', id) } : {}),
       });
@@ -1401,6 +1407,8 @@ export function doorApp(deps: DoorDeps): express.Express {
       failRead(res, e);
     }
   });
+
+  if (deps.sleep) mountSleep(app, { now, known, paidBy, seen, api: (id) => deps.api(leaseOffer(id)), slept: (id) => ledger.markSlept(id) });
 
   /** A valid part kept on disk, or undefined when it is not there (or is damaged). */
   const storedPart = (id: string, part: number): OutputPart | undefined => {

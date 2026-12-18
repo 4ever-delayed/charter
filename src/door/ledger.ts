@@ -78,6 +78,8 @@ export interface DoorLease {
   lastTickAt?: number;
   /** Epoch ms the paid time runs out, as the host answered the newest accepted tick. Absent until a tick after the ledger kept it. */
   paidThrough?: number;
+  /** The lease was asked to sleep: its host may have rescaled the paid time since, so `paidThrough` here is no guide to when it ends. */
+  slept?: boolean;
   /** How the lease went for its host, once known: told to the host registry once. */
   outcome?: LeaseOutcome;
 }
@@ -456,6 +458,12 @@ export class DoorLedger {
 
   stop(leaseId: string): void {
     this.update(leaseId, (l) => void (l.stopped = true));
+  }
+
+  /** The lease was asked to sleep (src/sleep.ts). */
+  markSlept(leaseId: string): void {
+    if (this.leases.get(leaseId)?.slept) return;
+    this.update(leaseId, (l) => void (l.slept = true));
   }
 
   private update(leaseId: string, fn: (l: DoorLease) => void): void {

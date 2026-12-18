@@ -244,3 +244,14 @@ test('CHARTER_HOME_WEB_DOMAIN must be a plain DNS name, and needs a public host'
   }
   assert.throws(() => loadConfig({ ...HOME_ENV, CHARTER_HOME_WEB_DOMAIN: 'homes.example.net' }), /CHARTER_HOME_PUBLIC_HOST/);
 });
+
+test('CHARTER_HOME_SLEEP_MAX: sleep is off unless set, and the offer says it only then', () => {
+  const env = { ...ENV, CHARTER_ALLOW_IMAGES: 'charter-home', CHARTER_MAX_HOMES: '1', CHARTER_HOME_PUBLIC_HOST: '37.27.86.235' };
+  assert.equal(loadConfig(env).maxSleepers, 0);
+  assert.equal('sleep' in loadConfig(env).offer.home!, false);
+  const on = loadConfig({ ...env, CHARTER_HOME_SLEEP_MAX: '4' });
+  assert.equal(on.maxSleepers, 4);
+  assert.deepEqual(on.offer.home!.sleep, { hoursPerPaidHour: 12, places: 4 });
+  assert.throws(() => loadConfig({ ...env, CHARTER_HOME_SLEEP_MAX: 'yes' }), /CHARTER_HOME_SLEEP_MAX/);
+  assert.equal(loadConfig({ ...ENV, CHARTER_HOME_SLEEP_MAX: '4' }).maxSleepers, 0, 'no homes, no sleep');
+});

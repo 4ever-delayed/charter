@@ -99,6 +99,29 @@ test('a home that is not running answers 503 with a plain note', async () => {
   }
 });
 
+test('a sleeping home answers 503 with when it wakes, whatever the request, and is never asked to wake', async () => {
+  const wakeAt = Date.now() + 3_600_000;
+  let looks = 0;
+  let home: { asleep: true; wakeAt?: number } = { asleep: true, wakeAt };
+  const r = await router(() => (looks++, home));
+  try {
+    const res = await call(r.port, NAME, { method: 'POST', path: '/wake?wake=1', body: 'wake up' });
+    assert.equal(res.status, 503);
+    assert.equal(res.body, `This home is asleep until ${new Date(wakeAt).toISOString()}.\n`);
+    const after = Number(res.headers['retry-after']);
+    assert.ok(after > 3_590 && after <= 3_600, String(after));
+    home = { asleep: true, wakeAt: 1 };
+    assert.equal((await call(r.port, NAME)).headers['retry-after'], '1', 'due but still waiting for a slot');
+    home = { asleep: true };
+    const bare = await call(r.port, NAME);
+    assert.equal(bare.body, 'This home is asleep.\n');
+    assert.equal(bare.headers['retry-after'], undefined);
+    assert.equal(looks, 3, 'one lookup each: the router has no other way to the host');
+  } finally {
+    await r.close();
+  }
+});
+
 test('a running home with nothing listening on its web port answers 502', async () => {
   const port = await deadPort();
   const r = await router(() => ({ port }));

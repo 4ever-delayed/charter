@@ -90,7 +90,62 @@ const grantView = {
 /** Where a person reaches the operator. An index reads `info.contact` to verify who runs the origin. */
 const CONTACT_URL = 'https://github.com/drew-dot-com/charter/issues';
 
-export function openApiDoc(prices: Micro[], max: Micro, usd: (m: Micro) => string, contactEmail?: string): object {
+/** Only in the document of a door with sleep on (src/door/sleep-routes.ts). */
+const SLEEP_PATHS = {
+  '/v1/leases/{leaseId}/sleep': {
+    post: {
+      operationId: 'sleepHome',
+      summary: 'Put a home to sleep: its processes stop, its disk and port are kept, and one paid hour lasts the offer\'s home.sleep.hoursPerPaidHour hours',
+      description:
+        'Free. Only on a host whose offer has home.sleep. The paid time left is stretched, so paidThrough moves; nothing is paid now or at the wake. An empty body sleeps until a wake call, or goes back to sleep on the repeating schedule the home has. A web request never wakes a home.',
+      tags: ['Compute'],
+      security: [],
+      parameters: [leaseIdParam],
+      requestBody: {
+        content: {
+          'application/json': {
+            schema: {
+              type: 'object',
+              additionalProperties: false,
+              properties: {
+                wakeAt: { type: 'integer', description: 'Epoch ms of the first wake, at least a minute ahead. The wake may be late when the host is full.' },
+                everyMinutes: { type: 'integer', minimum: 60, maximum: 44640, description: 'Wake again this often. Needs wakeAt and awakeMinutes.' },
+                awakeMinutes: { type: 'integer', minimum: 5, description: 'Sleep again this long after each wake, whatever is running.' },
+              },
+            },
+          },
+        },
+      },
+      responses: {
+        '200': json({ type: 'object', required: ['lease'], properties: { lease: { type: 'object' } } }),
+        '400': error('bad_request'),
+        '404': error('not_found'),
+        '409': error('sleep_not_supported, sleep_full, not_enough_paid (with ticksNeeded: pay that many more ticks first), grant_home, not_a_home, not_running or waking'),
+        '429': error('rate_limited'),
+        '502': error('the host did not answer'),
+      },
+    },
+  },
+  '/v1/leases/{leaseId}/wake': {
+    post: {
+      operationId: 'wakeHome',
+      summary: 'Wake a sleeping home now and end its schedule',
+      description: 'Free: the time awake comes out of the hours already paid. The answer comes before the home is up; read the lease until lease.sleep is gone.',
+      tags: ['Compute'],
+      security: [],
+      parameters: [leaseIdParam],
+      responses: {
+        '200': json({ type: 'object', required: ['lease'], properties: { lease: { type: 'object' } } }),
+        '404': error('not_found'),
+        '409': error('sleep_not_supported or not_running'),
+        '429': error('rate_limited'),
+        '502': error('the host did not answer'),
+      },
+    },
+  },
+};
+
+export function openApiDoc(prices: Micro[], max: Micro, usd: (m: Micro) => string, contactEmail?: string, sleep = false): object {
   const sorted = [...new Set(prices)].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
   const price =
     sorted.length === 1
@@ -403,6 +458,7 @@ export function openApiDoc(prices: Micro[], max: Micro, usd: (m: Micro) => strin
           responses: { '200': json({ type: 'object' }), '404': error('not_found'), '429': error('rate_limited'), '502': error('the host did not answer'), '503': error('capacity') },
         },
       },
+      ...(sleep ? SLEEP_PATHS : {}),
       '/v1/residents': {
         get: {
           operationId: 'listResidents',

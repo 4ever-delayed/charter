@@ -1,0 +1,206 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtempSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import type { AddressInfo } from 'node:net';
+import { homeIdOf, normalizeSshKeys } from '../jobs.js';
+import { HostError, type HostApi } from '../tenant/host-api.js';
+import { listedRegistry, OFFER, testHost } from '../tenant/test-host.js';
+import type { Lease, Offer } from '../types.js';
+import { AllowanceStore } from './allowances.js';
+import { GrantStore } from './grants.js';
+import { DoorLedger } from './ledger.js';
+import { doorApp, type DoorDeps } from './server.js';
+import { SLEEP_CALLS_PER_HOUR } from './sleep-routes.js';
+
+const HOUR = 3_600_000;
+const KEY = 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl me@host';
+const HOME = homeIdOf(normalizeSshKeys([KEY])!);
+const HOMES: Offer = {
+  ...OFFER, intervalSeconds: 3600, images: ['charter-home', 'charter-job-python'],
+  home: { diskGiB: 10, retentionDays: 7, slots: 2, sleep: { hoursPerPaidHour: 12, places: 2 } },
+};
+const SPENDER = '0x' + 'a1'.repeat(20);
+
+/** A door in front of a real host app over HTTP, both signed as in life, with the payment gates stubbed. */
+async function rig(o: { on?: boolean; places?: number; api?: (real: HostApi) => HostApi; deps?: Partial<DoorDeps> } = {}) {
+  const dir = mkdtempSync(join(tmpdir(), 'sleep-door-'));
+  const host = await testHost({
+    offer: HOMES, maxHomes: 2, maxSleepers: o.places ?? 2,
+    runner: { ensureHome: async (homeId) => ({ homeId, port: 22000, createdAt: 0, paidOnce: false }), writePaidThrough: async () => undefined, publishHome: async () => undefined },
+  });
+  const ledger = new DoorLedger(join(dir, 'ledger.json'));
+  const settled: string[] = [];
+  const grants = new GrantStore(join(dir, 'grants.jsonl'), () => host.clock.t);
+  const allowances = new AllowanceStore(join(dir, 'allowances.jsonl'), () => host.clock.t);
+  const api = o.api ? o.api(host.api) : host.api;
+  const server = doorApp({
+    offers: async () => [HOMES], api: () => api, registry: listedRegistry(dir), ledger, x402: 'free-for-tests', now: () => host.clock.t,
+    webDir: join(dir, 'no-web'), dataDir: dir, grants, allowances, allowAddress: SPENDER, allowToken: 't',
+    testHooks: { settle: (i) => void settled.push(i.leaseId) },
+    ...(o.on === false ? {} : { sleep: true }), ...o.deps,
+  }).listen(0, '127.0.0.1');
+  await new Promise((r) => server.once('listening', r));
+  const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+  const req = async (method: string, path: string, body?: unknown) => {
+    const r = await fetch(base + path, { method, headers: { 'content-type': 'application/json' }, ...(body === undefined ? {} : { body: JSON.stringify(body) }) });
+    return { status: r.status, body: (await r.json()) as any };
+  };
+  const tick = async (id: string, index: number) => assert.equal((await req('POST', `/v1/leases/${id}/ticks`, { index })).status, 200);
+  return {
+    host, ledger, settled, grants, allowances, req, tick,
+    /** A home rented through the door, with `hours` paid. */
+    rent: async (hours: number): Promise<string> => {
+      const r = await req('POST', '/v1/rent', { home: { sshKeys: [KEY] } });
+      assert.equal(r.status, 200, JSON.stringify(r.body));
+      for (let i = 1; i < hours; i++) await tick(r.body.leaseId, i);
+      return r.body.leaseId as string;
+    },
+    close: () => { server.close(); host.close(); },
+  };
+}
+
+test('sleep and wake through the door: the host\'s lease comes back, and neither call pays anything', async () => {
+  const d = await rig();
+  try {
+    const id = await d.rent(3);
+    const paid = [d.settled.length, d.host.sent.tick, d.ledger.get(id)!.ticksPaidToHost];
+    const t = d.host.clock.t;
+    const r = await d.req('POST', `/v1/leases/${id}/sleep`, { wakeAt: t + 12 * HOUR });
+    assert.equal(r.status, 200);
+    assert.equal(r.body.lease.paidThrough, t + 36 * HOUR);
+    assert.equal(r.body.lease.sleep.wakeAt, t + 12 * HOUR);
+    assert.deepEqual((await d.req('GET', `/v1/leases/${id}`)).body.lease, r.body.lease, 'the status read shows it at once');
+    const w = await d.req('POST', `/v1/leases/${id}/wake`, {});
+    assert.equal(w.status, 200);
+    assert.equal(w.body.lease.sleep.wakeAt, t);
+    assert.deepEqual([d.settled.length, d.host.sent.tick, d.ledger.get(id)!.ticksPaidToHost], paid);
+    assert.equal(d.ledger.unpaidToday(t), 0n);
+  } finally {
+    d.close();
+  }
+});
+
+test('one tick paid asleep is one host tick and one settled payment, and buys twelve hours', async () => {
+  const d = await rig();
+  try {
+    const id = await d.rent(1);
+    await d.req('POST', `/v1/leases/${id}/sleep`, {});
+    const before = [d.settled.length, d.host.sent.tick];
+    const r = await d.req('POST', `/v1/leases/${id}/ticks`, { index: 1 });
+    assert.deepEqual(r.body, { paidIntervals: 2, paidThrough: d.host.clock.t + 24 * HOUR, duplicate: false });
+    assert.deepEqual([d.settled.length, d.host.sent.tick], [before[0]! + 1, before[1]! + 1]);
+  } finally {
+    d.close();
+  }
+});
+
+test('off by default: no routes, and no offer or document says sleep, even when the host has it', async () => {
+  const d = await rig({ on: false });
+  try {
+    const id = await d.rent(1);
+    assert.equal((await d.req('POST', `/v1/leases/${id}/sleep`, {})).status, 404);
+    assert.equal((await d.req('POST', `/v1/leases/${id}/wake`, {})).status, 404);
+    assert.equal('sleep' in (await d.req('GET', '/v1/offers')).body[0].home, false);
+    assert.equal('sleep' in (await d.req('GET', `/v1/leases/${id}`)).body.offer.home, false);
+    assert.equal('/v1/leases/{leaseId}/sleep' in (await d.req('GET', '/openapi.json')).body.paths, false);
+  } finally {
+    d.close();
+  }
+  const on = await rig();
+  try {
+    assert.deepEqual((await on.req('GET', '/v1/offers')).body[0].home.sleep, { hoursPerPaidHour: 12, places: 2 });
+    const { paths } = (await on.req('GET', '/openapi.json')).body;
+    assert.ok(paths['/v1/leases/{leaseId}/sleep'].post && paths['/v1/leases/{leaseId}/wake'].post);
+  } finally {
+    on.close();
+  }
+});
+
+test('a host without sleep, old or switched off, is told apart from a lost lease', async () => {
+  const off = await rig({ places: 0 });
+  try {
+    const id = await off.rent(1);
+    assert.deepEqual(await off.req('POST', `/v1/leases/${id}/sleep`, {}), { status: 409, body: { error: 'sleep_not_supported' } });
+  } finally {
+    off.close();
+  }
+  const old = await rig({ api: (real) => ({ ...real, sleep: async () => { throw new HostError(404, 'not_found'); }, wake: async () => { throw new HostError(404, 'not_found'); } }) });
+  try {
+    const id = await old.rent(1);
+    assert.equal((await old.req('POST', `/v1/leases/${id}/sleep`, {})).body.error, 'sleep_not_supported');
+    assert.equal((await old.req('POST', `/v1/leases/${id}/wake`, {})).body.error, 'sleep_not_supported');
+  } finally {
+    old.close();
+  }
+});
+
+test('what the door refuses: a bad body, an unknown lease, too few hours, a grant, and too many calls', async () => {
+  const d = await rig();
+  try {
+    const id = await d.rent(1);
+    const t = d.host.clock.t;
+    const sleep = (body: unknown) => d.req('POST', `/v1/leases/${id}/sleep`, body);
+    assert.equal((await sleep({ wakeAt: t })).status, 400, 'a wake time in the past');
+    assert.equal((await sleep({ wakeAt: t + 2 * HOUR, allowShort: true })).status, 400, 'the caller cannot wave the check away');
+    assert.equal((await d.req('POST', `/v1/leases/${'f'.repeat(32)}/sleep`, {})).status, 404);
+    assert.deepEqual(await sleep({ wakeAt: t + 24 * HOUR }), { status: 409, body: { error: 'not_enough_paid', ticksNeeded: 2 } });
+
+    const a = d.allowances.add({ sshKeys: normalizeSshKeys([KEY])!, image: 'charter-home', tickMicro: 5000n }, 'tok');
+    d.allowances.update(a.allowanceId, { state: 'approved' });
+    assert.equal((await sleep({ wakeAt: t + 24 * HOUR })).status, 200, 'an allowance tops it up');
+
+    const g = d.grants.add({ name: 'x', image: 'charter-home', sshKeys: normalizeSshKeys([KEY])!, pitch: 'p' } as never, 'tok');
+    assert.equal(g.homeId, HOME);
+    d.grants.update(g.grantId, { state: 'approved_waiting' });
+    assert.deepEqual(await sleep({}), { status: 409, body: { error: 'grant_home' } });
+    for (let i = 0; i < SLEEP_CALLS_PER_HOUR; i++) await d.req('POST', `/v1/leases/${id}/wake`, {});
+    assert.equal((await d.req('POST', `/v1/leases/${id}/wake`, {})).status, 429);
+    d.host.clock.t += HOUR + 1;
+    assert.equal((await d.req('POST', `/v1/leases/${id}/wake`, {})).status, 200);
+  } finally {
+    d.close();
+  }
+});
+
+test('a host answer that is not this lease is refused, and an unreachable host is a 502', async () => {
+  let answer: () => Promise<Lease> = async () => ({ id: 'b'.repeat(32), state: 'closed' }) as Lease;
+  const d = await rig({ api: (real) => ({ ...real, sleep: () => answer() }) });
+  try {
+    const id = await d.rent(1);
+    assert.deepEqual(await d.req('POST', `/v1/leases/${id}/sleep`, {}), { status: 502, body: { error: 'bad_host_answer' } });
+    answer = async () => { throw new Error('connect 10.0.0.1'); };
+    assert.deepEqual(await d.req('POST', `/v1/leases/${id}/sleep`, {}), { status: 502, body: { error: 'host_unreachable' } });
+    answer = async () => { throw new HostError(409, '<b>odd</b>'); };
+    assert.deepEqual(await d.req('POST', `/v1/leases/${id}/sleep`, {}), { status: 502, body: { error: 'bad_host_answer' } });
+    assert.equal((await d.req('GET', `/v1/leases/${id}`)).body.lease.state, 'running');
+  } finally {
+    d.close();
+  }
+});
+
+test('a home whose lease slept and then ran out can be rented again, whatever paidThrough the door last saw', async () => {
+  const d = await rig();
+  try {
+    const id = await d.rent(1);
+    await d.req('POST', `/v1/leases/${id}/sleep`, {});
+    await d.tick(id, 1);
+    assert.equal(d.ledger.get(id)!.paidThrough, d.host.clock.t + 24 * HOUR);
+    // It woke, used its two hours awake and closed, and nobody read it since.
+    d.host.store.put({ ...d.host.store.get(id)!, state: 'closed', closedReason: 'missed_tick' });
+    d.host.clock.t += 3 * HOUR;
+    assert.equal((await d.req('POST', '/v1/rent', { home: { sshKeys: [KEY] } })).status, 200);
+    // While it is alive the host is the one to say no, and nothing settles.
+    const id2 = d.host.store.all().find((l) => l.state === 'running')!.id;
+    await d.req('POST', `/v1/leases/${id2}/sleep`, {});
+    const n = d.settled.length;
+    const again = await d.req('POST', '/v1/rent', { home: { sshKeys: [KEY] } });
+    assert.equal(again.status, 409);
+    assert.equal(again.body.error, 'home_in_use');
+    assert.equal(d.settled.length, n);
+    assert.equal(new DoorLedger(join((d.ledger as unknown as { file: string }).file)).get(id2)!.slept, true, 'kept across a restart');
+  } finally {
+    d.close();
+  }
+});
