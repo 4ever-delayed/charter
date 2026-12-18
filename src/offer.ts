@@ -95,6 +95,11 @@ export function offerFromJson(text: string): Offer | null {
       if (h.http !== true) return null;
       home.http = true;
     }
+    if (h.sleep !== undefined) {
+      const s = h.sleep as Record<string, unknown> | null;
+      if (typeof s !== 'object' || s === null || !isPositiveInt(s.hoursPerPaidHour) || !isPositiveInt(s.places)) return null;
+      home.sleep = { hoursPerPaidHour: s.hoursPerPaidHour, places: s.places };
+    }
     if (h.free !== undefined) {
       if (typeof h.free !== 'number' || !Number.isInteger(h.free) || h.free < 0 || h.free > h.slots) return null;
       home.free = h.free;

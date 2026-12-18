@@ -1,5 +1,6 @@
 import { request, type IncomingMessage, type RequestListener, type ServerResponse } from 'node:http';
 import { isLive, webOff } from '../lease.js';
+import { asleep } from '../sleep.js';
 import { HOME_WEB_PORT, homeIdOfWebName, webPortOf, type HomeStore } from './homes.js';
 import type { LeaseStore } from './store.js';
 
@@ -8,10 +9,10 @@ export interface HomeWebDeps {
   domain: string;
   /**
    * The loopback port of a home's web server when a lease is running in it, 'stopped' when this host
-   * holds the home but nothing runs in it, 'off' when the running lease has no web address (webOff),
+   * holds the home but nothing runs in it, `asleep` while the running lease's home sleeps, 'off' when the running lease has no web address (webOff),
    * undefined when it is no home of this host.
    */
-  lookup: (homeId: string) => { port: number } | 'stopped' | 'off' | undefined;
+  lookup: (homeId: string) => { port: number } | { asleep: true; wakeAt?: number } | 'stopped' | 'off' | undefined;
   /** How long a home may take to start answering, in ms. Default 60 s. */
   timeoutMs?: number;
   /**
@@ -59,7 +60,9 @@ export function homeWebLookup(store: LeaseStore, homes: HomeStore): HomeWebDeps[
     if (!rec) return undefined;
     const running = store.all().find((l) => l.homeId === homeId && isLive(l) && l.state === 'running');
     if (!running) return 'stopped';
-    return webOff(running) ? 'off' : { port: webPortOf(rec) };
+    if (webOff(running)) return 'off';
+    if (asleep(running)) return { asleep: true, ...(running.sleep!.wakeAt !== undefined ? { wakeAt: running.sleep!.wakeAt } : {}) };
+    return { port: webPortOf(rec) };
   };
 }
 
@@ -88,6 +91,12 @@ export function homeWebHandler(deps: HomeWebDeps): RequestListener {
     if (id === undefined || home === undefined) return note(res, 404, 'There is no home at this name.');
     if (home === 'off') return note(res, 404, 'This home has no web address.');
     if (home === 'stopped') return note(res, 503, 'This home is not running.');
+    if ('asleep' in home) {
+      // A request never wakes a home: anyone can send one, and the renter pays for the time awake.
+      if (home.wakeAt === undefined) return note(res, 503, 'This home is asleep.');
+      res.setHeader('retry-after', String(Math.max(1, Math.ceil((home.wakeAt - Date.now()) / 1000))));
+      return note(res, 503, `This home is asleep until ${new Date(home.wakeAt).toISOString()}.`);
+    }
     const up = request(
       { host: '127.0.0.1', port: home.port, method: req.method, path: req.url, headers: passed(req.headers), timeout: deps.timeoutMs ?? 60_000 },
       (answer) => {
@@ -117,7 +126,7 @@ export function homeWebHandler(deps: HomeWebDeps): RequestListener {
       } catch {
         now = undefined;
       }
-      if (!now || typeof now !== 'object' || now.port !== home.port) {
+      if (!now || typeof now !== 'object' || !('port' in now) || now.port !== home.port) {
         clearInterval(recheck);
         up.destroy();
         res.destroy();

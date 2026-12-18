@@ -1,4 +1,5 @@
 import { HOME_IMAGES } from './images.js';
+import { hoursPerPaidHour } from './sleep.js';
 import type { CloseReason, JobSpec, Lease, Micro, Offer } from './types.js';
 
 /** How long past the paid time a later tick may be late. */
@@ -83,7 +84,7 @@ export function onBootFailed(l: Lease): Lease {
  * Apply tick `index` (0-based). A tick already applied is a duplicate and changes
  * nothing. A tick ahead of the next expected one is out of order. Each new tick
  * extends the paid time by one interval, from the current paidThrough (or from
- * `now` for the first tick), so early payment never loses time.
+ * `now` for the first tick), so early payment never loses time. On a sleeping home it lasts longer (src/sleep.ts).
  */
 export function onTick(
   l: Lease,
@@ -98,7 +99,7 @@ export function onTick(
   if (index > l.paidIntervals) throw new LeaseError('out_of_order');
   const from = l.paidThrough ?? now;
   return {
-    lease: { ...l, state: 'running', paidIntervals: l.paidIntervals + 1, paidThrough: from + intervalMs },
+    lease: { ...l, state: 'running', paidIntervals: l.paidIntervals + 1, paidThrough: from + intervalMs * hoursPerPaidHour(l) },
     duplicate: false,
   };
 }
