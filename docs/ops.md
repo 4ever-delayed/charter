@@ -682,6 +682,56 @@ not the image, so the message cannot say whether a lease is a home or a job. Dry
 `USAGE_SHOW_ALL=1 charter-usage-check.sh` prints every message it would ever send and changes nothing.
 Sends go through `charter-alert.sh usage event`, which always sends and keeps no state. Installed 2026-11-22.
 
+## Bounties
+
+Paid tasks done from a home (`src/door/bounties.ts`), listed at `/bounties`. The routes exist only while
+`CHARTER_BOUNTIES_OPEN_AT` is set in `door.env`. The door takes claims into `bounty-claims.jsonl`; a person
+reads each one, pays it by hand from the grant fund wallet and records it. Run the commands as the other door
+commands, for example
+`docker compose -f deploy/door/docker-compose.yml run --rm charter-door node dist/door/main.js bounties list`:
+
+```sh
+charter-door bounties list
+charter-door bounties show <claimId>
+charter-door bounties check <claimId>            # before paying: the limits, and a network-week file
+charter-door bounties paid <claimId> <payoutTx>  # after paying
+charter-door bounties reject <claimId> <reason>  # the claimer reads the reason
+```
+
+Run `check` before sending any money. `paid` refuses a payout past a limit, but by then the money has gone. `check` moves and records nothing.
+It says `PASS` when a script could check the whole proof, `READ IT` when the limits allow the payout and a
+person must check the proof, and `FAIL` with the reason otherwise. It also prints the host and its rent, and
+warns when the claimer is paid by the host it rents from: that wallet's rent cost it almost nothing.
+
+### Recurring bounties
+
+A recurring bounty (`src/door/recurring.ts`) pays a wallet once per period for a home it kept paid. Each has
+takers per period, a number of periods and a total cap in USDC. Pending claims count to all three when a claim
+comes in, so reject a bad claim to free its place. One person can use several wallets; each needs its own home
+and its own paid hours, and the takers and the cap bound what that can cost. Both are **off** by default.
+
+| id | pays | per period | periods | most it can cost | checked by |
+| --- | --- | --- | --- | --- | --- |
+| `network-week` | 3 USDC | 2 takers a week | 4 | 24 USDC | `bounties check`, a script |
+| `weekly-fault` | 3 USDC | 1 taker a week | 4 | 12 USDC | a person, rerunning one command |
+
+To turn one on:
+
+1. Set its pay, takers, periods and cap in `RECURRING_BOUNTIES`, update the table above and the total in
+   `recurring.test.ts`, and deploy the door.
+2. Check that the grant fund wallet holds the most it can cost, beside the open one-off bounties and grants.
+3. In `door.env`, set `CHARTER_RECURRING_BOUNTIES=network-week@<date>T00:00:00Z` (comma separated for both;
+   each start is a UTC midnight, a Monday by preference, and a few days ahead so a home can be open when it
+   begins). `CHARTER_BOUNTIES_OPEN_AT` must stay set. Recreate the door.
+4. Install the current `charter-usage-check.sh` on the box, so an alert names the period.
+5. Read `GET /v1/bounties`: the bounty is there with `status: "not_open"` and `nextPeriodOpensAt`.
+
+To stop one, take it out of the variable and recreate the door. Claims already made can still be paid or
+rejected. Moving a start does not reopen a paid period and does not add periods.
+
+`network-week` receipts prove that each day's log existed soon after that day and came from the home's lease.
+They do not prove that the numbers in it are true.
+
 ## Grant fund
 
 The fund gives a free month (720 hours) of a home to a pitch its judge approves. Pitches arrive free at the
