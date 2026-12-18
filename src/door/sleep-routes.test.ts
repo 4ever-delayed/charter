@@ -13,6 +13,10 @@ import { GrantStore } from './grants.js';
 import { DoorLedger } from './ledger.js';
 import { doorApp, type DoorDeps } from './server.js';
 import { SLEEP_CALLS_PER_HOUR } from './sleep-routes.js';
+import { fallAsleep, wokeUp } from '../sleep.js';
+import { continueLease } from '../tenant/run-lease.js';
+// @ts-expect-error the box's script has no types
+import { renewLoop } from '../../jobs/home/x402-rent.mjs';
 
 const HOUR = 3_600_000;
 const KEY = 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl me@host';
@@ -203,4 +207,93 @@ test('a home whose lease slept and then ran out can be rented again, whatever pa
   } finally {
     d.close();
   }
+});
+
+test('however often a sleeping lease is read, the read after its wake shows the awake time', async () => {
+  const d = await rig();
+  try {
+    const id = await d.rent(3);
+    const c = d.host.clock;
+    await d.req('POST', `/v1/leases/${id}/sleep`, { wakeAt: c.t + 12 * HOUR });
+    for (let m = 0; m < 200; m++) {
+      c.t += 60_000;
+      assert.equal((await d.req('GET', `/v1/leases/${id}`)).status, 200);
+    }
+    const reads = d.ledger.get(id)!.hostReads;
+    assert.ok(reads < 5, `sleep must not use up the reads of the hours awake: ${reads}`);
+    // It wakes a moment after a read: no cached sleep is served, not even for the usual 5 s.
+    d.host.store.put(wokeUp(d.host.store.get(id)!, c.t));
+    assert.equal((await d.req('GET', `/v1/leases/${id}`)).body.lease.paidThrough, d.host.store.get(id)!.paidThrough);
+  } finally {
+    d.close();
+  }
+});
+
+/** Runs `pay loop` against a door whose home sleeps and wakes as scheduled, until `end`; says when it paid and whether the home lapsed. */
+async function renewing(o: { hours: number; sleepAt: number; wakeAt: number; end: number }, run: (d: Awaited<ReturnType<typeof rig>>, id: string, sleep: (ms: number) => Promise<void>, paid: () => void) => Promise<unknown>) {
+  const d = await rig();
+  try {
+    const id = await d.rent(o.hours);
+    const c = d.host.clock;
+    const st = d.host.store;
+    const t0 = c.t;
+    const stop = new Error('stop');
+    const paidAt: number[] = [];
+    let phase = 0;
+    let lapsed = false;
+    const step = () => {
+      const l = st.get(id)!;
+      if (phase === 0 && c.t >= t0 + o.sleepAt) { st.put(fallAsleep(l, c.t)); phase = 1; }
+      if (phase === 1 && c.t >= t0 + o.wakeAt) { st.put(wokeUp(st.get(id)!, c.t)); phase = 2; }
+      lapsed = c.t > st.get(id)!.paidThrough! + 10_000;
+      if (lapsed || c.t > t0 + o.end) throw stop;
+    };
+    step();
+    const sleep = async (ms: number) => {
+      for (const until = c.t + ms; c.t < until; ) { c.t = Math.min(until, c.t + 60_000); step(); }
+    };
+    await run(d, id, sleep, () => void paidAt.push((c.t - t0) / HOUR)).catch((e: unknown) => { if (e !== stop) throw e; });
+    return { paidAt, lapsed };
+  } finally {
+    d.close();
+  }
+}
+const cliRenew = (d: Awaited<ReturnType<typeof rig>>, id: string, sleep: (ms: number) => Promise<void>, paid: () => void) =>
+  continueLease(d.host.api, { id: 'o1', intervalSeconds: 3600 }, id, { maxIntervals: 100, now: () => d.host.clock.t, sleep, onEvent: (e) => { if (e.kind === 'ticked') paid(); } });
+
+test('charter renew pays a sleeping home by its slow clock, and catches a wake', async () => {
+  const slept = await renewing({ hours: 3, sleepAt: HOUR, wakeAt: 25 * HOUR, end: 26 * HOUR }, cliRenew);
+  assert.equal(slept.lapsed, false);
+  assert.ok(slept.paidAt.length <= 3, `a day asleep is about two ticks, not 24: ${slept.paidAt.join(' ')}`);
+  const woke = await renewing({ hours: 2, sleepAt: 0, wakeAt: 6 * HOUR, end: 26 * HOUR }, cliRenew);
+  assert.equal(woke.lapsed, false, `paid at ${woke.paidAt.join(' ')}`);
+  assert.ok(woke.paidAt.length <= 21, 'and one tick an hour awake');
+});
+
+test('charter renew is never drawn past one tick an hour by a host that claims a sleeping lease is out of time', async () => {
+  const r = await renewing({ hours: 2, sleepAt: 100 * HOUR, wakeAt: 101 * HOUR, end: 10 * HOUR }, (d, id, sleep, paid) => {
+    const lying = { ...d.host.api, status: async (x: string) => { const l = await d.host.api.status(x); return { ...l, paidThrough: d.host.clock.t, sleep: { phase: 'asleep' as const, hoursPerPaidHour: 12 } }; } };
+    return cliRenew({ ...d, host: { ...d.host, api: lying } }, id, sleep, paid);
+  });
+  assert.ok(r.paidAt.length <= 12, r.paidAt.join(' '));
+});
+
+test('charter-x402 renew, in the box and elsewhere, keeps a woken home paid', async () => {
+  const boxRenew = (file: boolean) => (d: Awaited<ReturnType<typeof rig>>, id: string, sleep: (ms: number) => Promise<void>, paid: () => void) =>
+    renewLoop({ leaseId: id }, {
+      get: (p: string) => d.req('GET', p), pay: async (p: string, b: unknown) => { paid(); return d.req('POST', p, b); }, now: () => d.host.clock.t, log: () => undefined, sleep,
+      ...(file ? { paidThroughFile: () => d.host.store.get(id)!.paidThrough } : {}),
+    });
+  const outside = await renewing({ hours: 2, sleepAt: 0, wakeAt: 6 * HOUR, end: 26 * HOUR }, boxRenew(false));
+  assert.equal(outside.lapsed, false, outside.paidAt.join(' '));
+  // Awake for five more minutes, with the door still showing the sleeping lease: the box's own file is right.
+  let t = 1_000_000;
+  let paid = 0;
+  await renewLoop({ leaseId: 'a'.repeat(32), once: true }, {
+    get: async () => ({ status: 200, body: { lease: { state: 'running', paidIntervals: 1, paidThrough: t + 60 * 60_000, sleep: { phase: 'waking', hoursPerPaidHour: 12 } }, offer: { intervalSeconds: 3600 } } }),
+    pay: async () => (paid++, { status: 200, body: { paidThrough: t + HOUR } }), now: () => t, log: () => undefined,
+    sleep: async (ms: number) => { t += ms; if (t > 1_000_000 + 5 * 60_000) throw new Error('lapsed'); },
+    paidThroughFile: () => 1_000_000 + 5 * 60_000,
+  });
+  assert.equal(paid, 1);
 });

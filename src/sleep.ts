@@ -51,7 +51,8 @@ export function parseSleep(body: unknown, now?: number): SleepRequest | null {
 
 /** The lease runs at the sleep rate: from the moment it is told to sleep until its box is up again. */
 export function asleep(l: Pick<Lease, 'sleep'>): boolean {
-  return l.sleep !== undefined && l.sleep.phase !== 'awake';
+  // `!=`: a door reads this off a stranger host's JSON, where it may be null.
+  return l.sleep != null && l.sleep.phase !== 'awake';
 }
 
 /** How many hours one paid hour lasts on this lease now. */
@@ -119,6 +120,14 @@ export function ticksNeeded(l: Lease, now: number, intervalMs: number): number {
   if (s?.wakeAt === undefined) return 0;
   const need = Math.max(0, s.wakeAt - now) / s.hoursPerPaidHour + (s.awakeMinutes ?? WAKE_RESERVE_MINUTES) * MINUTE_MS;
   return Math.max(0, Math.ceil((need - awakeMsLeft(l, now)) / intervalMs));
+}
+
+/**
+ * A closed lease whose wake was under way when it closed: its box may still come up. Its home takes no other
+ * lease until the window tick has seen the box gone.
+ */
+export function boxLeft(l: Pick<Lease, 'state' | 'sleep'>): boolean {
+  return l.state === 'closed' && l.sleep?.phase === 'waking';
 }
 
 /** The lease's box exists, is being made or is being removed: it holds one of the host's slots. */

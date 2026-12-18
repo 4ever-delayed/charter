@@ -396,9 +396,42 @@ test('a lease that closes while its box is starting leaves no box behind', async
     const start = h.loop().runner.start;
     h.loop().runner.start = async (x) => { h.store.put({ ...h.get(id), state: 'closed', closedReason: 'missed_tick' }); await start(x); };
     h.clock.t = T0 + HOUR;
-    await h.pass();
+    await h.pass(2);
     assert.equal(h.get(id).state, 'closed');
     assert.equal(h.boxes.has(id), false);
+  } finally {
+    h.close();
+  }
+});
+
+test('a lease that closes mid-wake holds its keys until its box is gone, across a crash of the host', async () => {
+  const h = await rig();
+  try {
+    const id = h.home(1, 1);
+    await h.sleep(id, { wakeAt: T0 + HOUR });
+    await h.pass();
+    let release!: () => void;
+    const held = new Promise<void>((r) => (release = r));
+    const start = h.loop().runner.start;
+    h.loop().runner.start = async (x) => { await held; await start(x); };
+    h.clock.t = T0 + HOUR;
+    await windowTick(h.loop());
+    const wake = h.loop().waking!.get(id)!;
+    await new Promise((r) => setImmediate(r));
+    h.clock.t = T0 + 13 * HOUR;
+    await windowTick(h.loop());
+    assert.equal(h.get(id).state, 'closed');
+    const open = () => h.call('POST', '/v1/leases', { job: homeJob(keysOf(1)) });
+    assert.equal((await open()).body.closedReason, 'home_in_use', 'a second box on the same disk');
+    // The box comes up, and the host dies before it can look again.
+    release();
+    await wake;
+    h.boxes.set(id, 'up');
+    await h.restart();
+    h.loop().runner.start = start;
+    await h.pass();
+    assert.equal(h.boxes.has(id), false, 'no box outlives its lease');
+    assert.equal((await open()).body.state, 'awaiting_first_tick');
   } finally {
     h.close();
   }

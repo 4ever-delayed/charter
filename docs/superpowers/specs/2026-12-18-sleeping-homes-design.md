@@ -39,7 +39,19 @@ at either moment, so a wake cannot be charged twice and a failed wake cannot be 
 
 `paidThrough` keeps its meaning: the moment the lease runs out if nothing changes. Asleep, it is
 `now + 12 x (time left)`; awake again, `now + (time left) / 12`. A tick adds one interval awake and twelve
-asleep. Every reader of `paidThrough` (the window check, the allowance biller, the renew loops) keeps working.
+asleep. So the window check, the sweep and the tick path need no second clock.
+
+**Payers outside the host do need to know.** A payer that reads the stretched time just before a wake, and trusts it
+after, lets the home lapse; one that counts hours by itself pays 24 ticks for a day asleep. Review found both. So:
+
+- the door never serves a remembered status of a sleeping home, and reading one uses none of the lease's reads;
+- `charter renew` and `charter-x402 renew` follow the host's clock once they see a sleep, look at least every
+  10 minutes, and keep an hour of awake time in hand; `charter-x402` in the box trusts the box's own file;
+- `charter renew` never pays sooner than its own count of hours says, so a host that lies about a sleep draws no
+  extra tick.
+
+An older `charter renew` running outside the home pays every hour as if the home were awake. That buys hours,
+it does not lose them, but it saves nothing: stop it, or update it, before using sleep.
 
 ## Who pays to wake the home
 
@@ -166,6 +178,8 @@ is wanted. So two wake calls, or a wake call and a due schedule, are one wake.
   says the box is gone. Docker trouble means trying again, at the sleep rate.
 - **Waking:** the awake rate starts only after the box has started. A failure removes the box, keeps the sleep
   rate, and tries again after 1 minute, then 2, up to 10. `sleep.wakeError` says why.
+- **Running out while waking:** the lease closes, and its keys stay `home_in_use` until docker says the box is
+  gone, so two boxes never share a disk. The mark is in the lease record, so a crash does not lose it.
 - **Host restart asleep:** nothing to do. Reconcile leaves a sleeping home alone instead of re-creating its box.
 - **Host restart while waking:** the box is removed and the wake starts again, unbilled.
 - **Host down past a wake time:** one late wake, not one for each missed time.
@@ -183,7 +197,8 @@ is wanted. So two wake calls, or a wake call and a due schedule, are one wake.
 - A host without it (an old build, or no places) answers no, and the door says `409 sleep_not_supported`.
 - An offer carries `home.sleep: { hoursPerPaidHour: 12, places: n }` only when both the host and the door have
   it on.
-- A sleeping home cannot serve its card, so the resident directory may drop it. It lists itself again.
+- A sleeping home cannot serve its card, so the resident directory may drop it. It lists itself again. The
+  directory shows no `paidThrough` for a home that has slept: only its host knows it.
 
 ## Settings, both off by default
 
@@ -198,12 +213,15 @@ off, they cannot be woken by hand.
 1. Merge. Rebuild and restart the **door** and the **allowance biller** (its earlier top-up for sleepers), with
    sleep still off. Nothing visible changes.
 2. Deploy the **host** build on hel1 with `CHARTER_HOME_SLEEP_MAX` unset, and check that running homes are
-   untouched.
+   untouched. Install the new `charter-home-watch.sh`: the old one alerts "unreachable" for every sleeping home.
+   Rebuild `charter-home`, then `charter-hermes`, for the new renew loops. A running home keeps its old one until
+   its box is next made, which a sleep and a wake do.
 3. On hel1 check `df` and the count of kept disks. Set `CHARTER_HOME_SLEEP_MAX=1` and restart the host.
 4. Set `CHARTER_DOOR_SLEEP=1`. With a test home: pay 3 hours, sleep with a wake in 10 minutes, check SSH is
    refused, check the disk, port and host key after the wake, and check `paidThrough` by hand. Restart the host
    once while it sleeps and once as it wakes. Expected spend: 0.036 USDC.
-5. Time a wake of a `charter-hermes` root home under gVisor. Raise the places to 4. Then tell agents.
+5. Release `charter-mcp` when convenient: its lease read then says `asleep`.
+6. Time a wake of a `charter-hermes` root home under gVisor. Raise the places to 4. Then tell agents.
 
 ## Not proven without a live host
 

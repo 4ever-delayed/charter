@@ -23,6 +23,7 @@ import { mountSleep } from './sleep-routes.js';
 import { CAMPAIGN_PATH, CAMPAIGN_TARGET } from './campaign.js';
 import { logRequests, type RequestSink } from './reqlog.js';
 import { MAX_TIMEOUT_SECONDS, MIN_WINDOW_SECONDS, SETTLE_MARGIN_SECONDS, isPayerFault, microToUsdc, paymentIdOf, settleReasonOf, settleTxOf, type Gate, type PaymentId, type Schemes, type TestHooks, type X402Config } from '../x402/seller.js';
+import { asleep } from '../sleep.js';
 import { MAX_INTERVAL_SECONDS } from '../offer.js';
 import { realGate, stubGate } from './x402.js';
 import { openApiDoc } from './openapi.js';
@@ -542,19 +543,22 @@ export function doorApp(deps: DoorDeps): express.Express {
   /**
    * The host's lease, from memory while fresh (for good once done or closed) and
    * otherwise one paid status call within the lease's budget. A spent budget serves
-   * the last answer, however old.
+   * the last answer, however old. A sleeping home is read afresh and outside the budget: its paidThrough is the
+   * stretched one, and a payer handed it after the wake would let the home lapse. Host reads cost the door nothing.
    */
   const leaseStatus = (id: string): Promise<Lease> => {
     const last = statuses.get(id);
-    if (last && now() - last.at < STATUS_TTL_MS) return Promise.resolve(last.lease);
+    const resting = last !== undefined && !final(last.lease) && asleep(last.lease);
+    if (last && !resting && now() - last.at < STATUS_TTL_MS) return Promise.resolve(last.lease);
     // A final status is kept for good.
     if (last && final(last.lease)) return Promise.resolve(last.lease);
     const running = statusInflight.get(id);
     if (running) return running;
     try {
-      spendRead(id);
+      if (!resting) spendRead(id);
+      else if (overCap()) throw new CapacityError();
     } catch (e) {
-      return last ? Promise.resolve(last.lease) : Promise.reject(e);
+      return last && !resting ? Promise.resolve(last.lease) : Promise.reject(e);
     }
     const p = (async () => {
       const api = deps.api(leaseOffer(id));
@@ -1655,7 +1659,8 @@ export function doorApp(deps: DoorDeps): express.Express {
             selfPaidHours: l.selfPaidHours,
             host: hostOf(lease.offerId),
             firstParty: residents.firstParty.has(l.wallet) || (lease.payer !== undefined && residents.firstParty.has(lease.payer.toLowerCase())),
-            ...(lease.paidThrough !== undefined ? { paidThrough: lease.paidThrough } : {}),
+            // Of a home that has slept, only its host knows the real time.
+            ...(lease.paidThrough !== undefined && !lease.slept ? { paidThrough: lease.paidThrough } : {}),
             ...(l.cardSeenAt !== undefined ? { cardSeenAt: l.cardSeenAt } : {}),
           },
         });

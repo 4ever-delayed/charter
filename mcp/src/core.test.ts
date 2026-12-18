@@ -363,6 +363,15 @@ test('a home\'s lease view keeps the https address and the onion way in the host
   assert.ok(!('http' in p) && !('onion' in p), 'no access.http or access.onion: the view has neither');
 });
 
+test('a lease read says when a home is asleep and when it wakes, so paidThrough is not read as time awake', async () => {
+  const read = async (sleep: unknown) =>
+    (await lease(fake({ [`/v1/leases/${ID}`]: { status: 200, body: { lease: { state: 'running', paidIntervals: 3, sleep } } } }), ID)).view.asleep;
+  assert.deepEqual(await read({ phase: 'asleep', wakeAt: Date.UTC(2026, 11, 19, 8) }), { wakeAt: '2026-12-19T08:00:00Z' });
+  assert.deepEqual(await read({ phase: 'stopping' }), { wakeAt: null });
+  assert.equal(await read({ phase: 'awake', wakeAt: 1 }), undefined);
+  assert.equal(await read(undefined), undefined);
+});
+
 test('a lease read shows the paid time left and a home\'s way in', async () => {
   const through = Date.UTC(2026, 10, 18, 12, 40);
   const d = fake({

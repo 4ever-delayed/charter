@@ -2,7 +2,7 @@ import { randomBytes } from 'node:crypto';
 import express from 'express';
 import { homeIdOf, normalizeSshKeys } from '../jobs.js';
 import { isHome, isLive, LeaseError, newLease, onBootFailed, onBooted, onTick } from '../lease.js';
-import { asleep, fallAsleep, holdsBox, parseSleep, reschedule, ticksNeeded, wakeDue, withoutInterval } from '../sleep.js';
+import { asleep, boxLeft, fallAsleep, holdsBox, parseSleep, reschedule, ticksNeeded, wakeDue, withoutInterval } from '../sleep.js';
 import type { CloseReason, JobSpec, Lease, Offer } from '../types.js';
 import { HomeError, type HomeStore } from './homes.js';
 import { closeAndStop, OUTPUT_PART_BYTES } from './loop.js';
@@ -87,7 +87,7 @@ export function openHandler(deps: HostDeps): express.RequestHandler {
     if (home) {
       const homes = store.all().filter((l) => isLive(l) && isHome(l));
       // One disk, one box: a second lease on the same keys would mount it twice.
-      if (homes.some((l) => l.homeId === lease.homeId)) return refuse('home_in_use');
+      if (homes.some((l) => l.homeId === lease.homeId) || store.all().some((l) => l.homeId === lease.homeId && boxLeft(l))) return refuse('home_in_use');
       if (homes.filter(holdsSlot).length >= maxHomes) return refuse('busy');
     }
     if (live() >= maxLeases) return refuse('busy');

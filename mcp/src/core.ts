@@ -307,6 +307,8 @@ export interface LeaseView {
   paidIntervals: number;
   paidThrough: string;
   minutesLeft: number | null;
+  /** The home sleeps: no way in until it wakes, and `paidThrough` is when the lease ends if it stays asleep. */
+  asleep?: { wakeAt: string | null };
   /** A home's way in, once the host has published it. */
   ssh?: { host: string; port: number; user: string; how: string };
   /** A second way in over the Anyone network, when the host publishes one beside a public `ssh`. */
@@ -413,6 +415,7 @@ export async function lease(d: Pick<Deps, 'get' | 'now'>, leaseId: string): Prom
     paidIntervals: Number(l.paidIntervals ?? 0),
     paidThrough: iso(through),
     minutesLeft: through === undefined ? null : Math.round((through - d.now()) / 60_000),
+    ...(l.sleep && l.sleep.phase !== 'awake' ? { asleep: { wakeAt: Number.isSafeInteger(l.sleep.wakeAt) ? iso(l.sleep.wakeAt) : null } } : {}),
     ...(ssh?.host ? { ssh: way(ssh) } : {}),
     ...(l.access?.onion?.host ? { onion: way(l.access.onion) } : {}),
     ...(http ? { http } : {}),

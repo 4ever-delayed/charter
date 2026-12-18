@@ -1,5 +1,5 @@
 import { due, isHome, isLive, onBootFailed, onHomeRestarted, onJobExit, webOff } from '../lease.js';
-import { asleep, awakeMsLeft, fallAsleep, holdsBox, wakeDue, wokeUp } from '../sleep.js';
+import { asleep, awakeMsLeft, boxLeft, fallAsleep, holdsBox, wakeDue, wokeUp } from '../sleep.js';
 import type { Lease, SleepState } from '../types.js';
 import { isSweepDue, sweepDue, type HomeStore } from './homes.js';
 import { RunnerError, type Runner } from './runner.js';
@@ -223,6 +223,20 @@ async function tendSleep(deps: LoopDeps, l: Lease): Promise<boolean> {
   return true;
 }
 
+/** Removes the box of a lease that closed while it was waking, once this process is not starting it, and only then frees the home. */
+async function clearLeftBox(deps: LoopDeps, l: Lease): Promise<void> {
+  if (deps.waking?.has(l.id) || (l.sleep!.retryAt !== undefined && deps.now() < l.sleep!.retryAt)) return;
+  await stop(deps, l.id);
+  let gone = false;
+  try {
+    gone = !(await deps.runner.alive(l.id));
+  } catch (e) {
+    deps.log?.(`home lease ${l.id}: closed, its box not known to be gone: ${String(e)}`);
+  }
+  const { sleep, ...rest } = deps.store.get(l.id)!;
+  deps.store.put(gone ? rest : { ...rest, sleep: { ...sleep!, retryAt: deps.now() + SLEEP_STOP_RETRY_MS } });
+}
+
 /** Starts every due wake a free slot allows, earliest wake time first. The wakes run on: the loop does not wait for them. */
 function startWakes(deps: LoopDeps): void {
   const waking = (deps.waking ??= new Map());
@@ -240,28 +254,30 @@ function startWakes(deps: LoopDeps): void {
 async function wake(deps: LoopDeps, id: string): Promise<void> {
   const l = deps.store.get(id)!;
   const homeId = l.homeId!;
+  // Its paid time can run out at any await below. The closed lease keeps `waking`, and the window tick removes the box.
+  const over = () => {
+    const cur = deps.store.get(id);
+    return !cur || !isLive(cur) || cur.sleep?.phase !== 'waking';
+  };
   const tellBox = (through: number) => deps.runner.writePaidThrough(homeId, through).catch((e) => deps.log?.(`home ${homeId}: paid time not written: ${String(e)}`));
   try {
     await deps.runner.stop(id);
     await deps.runner.ensureHome(homeId);
+    if (over()) return;
     await deps.runner.create(id, l.job);
     // The box reads this as it starts: the awake time, not the stretched one.
     await tellBox(deps.now() + awakeMsLeft(deps.store.get(id)!, deps.now()));
+    if (over()) return;
     await deps.runner.start(id);
   } catch (e) {
     deps.log?.(`home lease ${id}: wake failed, not billed: ${String(e)}`);
     const failures = (deps.store.get(id)?.sleep?.failures ?? 0) + 1;
     // `stopping` again: whatever was made is removed before the next try.
-    if (!patchSleep(deps, id, 'waking', { phase: 'stopping', failures, wakeError: e instanceof RunnerError ? e.code : 'boot_failed' })) await stop(deps, id);
+    patchSleep(deps, id, 'waking', { phase: 'stopping', failures, wakeError: e instanceof RunnerError ? e.code : 'boot_failed' });
     return;
   }
-  const cur = deps.store.get(id);
-  if (!cur || !isLive(cur) || cur.sleep?.phase !== 'waking') {
-    // Its paid time ran out while the box was starting.
-    await stop(deps, id);
-    return;
-  }
-  const up = wokeUp(cur, deps.now());
+  if (over()) return;
+  const up = wokeUp(deps.store.get(id)!, deps.now());
   deps.store.put(up);
   await tellBox(up.paidThrough!);
 }
@@ -328,6 +344,10 @@ export async function windowTick(deps: LoopDeps): Promise<void> {
     const l = deps.store.get(id);
     if (!l) continue;
     const now = deps.now();
+    if (boxLeft(l)) {
+      await clearLeftBox(deps, l);
+      continue;
+    }
     if (l.state === 'booting') {
       if (now > l.createdAt + BOOT_TIMEOUT_MS) {
         const failed = onBootFailed(l);
