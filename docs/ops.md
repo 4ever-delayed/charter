@@ -709,6 +709,7 @@ A recurring bounty (`src/door/recurring.ts`) pays a wallet once per period for a
 takers per period, a number of periods and a total cap in USDC. Pending claims count to all three when a claim
 comes in, so reject a bad claim to free its place. One person can use several wallets; each needs its own home
 and its own paid hours, and the takers and the cap bound what that can cost. Both are **off** by default.
+`weekly-fault` is the one to turn on. `network-week` is on hold until someone asks for its data.
 
 | id | pays | per period | periods | most it can cost | checked by |
 | --- | --- | --- | --- | --- | --- |
@@ -720,7 +721,7 @@ To turn one on:
 1. Set its pay, takers, periods and cap in `RECURRING_BOUNTIES`, update the table above and the total in
    `recurring.test.ts`, and deploy the door.
 2. Check that the grant fund wallet holds the most it can cost, beside the open one-off bounties and grants.
-3. In `door.env`, set `CHARTER_RECURRING_BOUNTIES=network-week@<date>T00:00:00Z` (comma separated for both;
+3. In `door.env`, set `CHARTER_RECURRING_BOUNTIES=weekly-fault@<date>T00:00:00Z` (comma separated for more than one;
    each start is a UTC midnight, a Monday by preference, and a few days ahead so a home can be open when it
    begins). `CHARTER_BOUNTIES_OPEN_AT` must stay set. Recreate the door.
 4. Install the current `charter-usage-check.sh` on the box, so an alert names the period.
