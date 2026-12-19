@@ -27,6 +27,8 @@ import { blockAddresses, safeFetch } from './safe-fetch.js';
 import { errorReason } from './redact.js';
 import { doorApp } from './server.js';
 import { AllowanceStore } from './allowances.js';
+import { bountyCheckCommand, liveCheckDeps } from './bounty-check.js';
+import { parseRecurringStarts } from './recurring.js';
 import { BOUNTY_CLAIMS_FILE, BountyStore, bountiesCommand } from './bounties.js';
 import { GrantStore, readFundPublic } from './grants.js';
 import { BASE_USDC, buildSchemes, facilitatorOffersBatch, facilitatorSupportedKinds, parseClaimKey, type Schemes, type X402Config } from '../x402/seller.js';
@@ -140,6 +142,9 @@ async function main(): Promise<void> {
   const bountiesRaw = env.CHARTER_BOUNTIES_OPEN_AT?.trim();
   const bountiesOpenAt = bountiesRaw ? Date.parse(bountiesRaw) : undefined;
   if (bountiesOpenAt !== undefined && !Number.isFinite(bountiesOpenAt)) throw new Error(`CHARTER_BOUNTIES_OPEN_AT must be an ISO time: ${JSON.stringify(bountiesRaw)}`);
+  // Recurring bounties are each off until CHARTER_RECURRING_BOUNTIES names them with a start: <id>@<ISO time>, comma separated.
+  const recurringStarts = parseRecurringStarts(env.CHARTER_RECURRING_BOUNTIES);
+  if (recurringStarts.size > 0 && bountiesOpenAt === undefined) throw new Error('CHARTER_RECURRING_BOUNTIES needs CHARTER_BOUNTIES_OPEN_AT: the bounty routes are off without it');
   const webBlocks = new WebBlocks(join(dataDir, WEB_BLOCKS_FILE));
   // No full web address: blocked, or on a grant whose grantee has paid no hour. Such a home runs no public service, so it is not listed.
   const webOff = (homeId: string): boolean => webBlocks.blocked(homeId) || grants.grantWeb(homeId) === 'static';
@@ -265,7 +270,7 @@ async function main(): Promise<void> {
     webOff,
     webStatic: (homeId) => !webBlocks.blocked(homeId) && grants.grantWeb(homeId) === 'static',
     residents: { store: residentStore, fetchCard, firstParty, alert: (m) => console.error(`charter-door ${m}`) },
-    ...(bountiesOpenAt !== undefined ? { bounties: { store: new BountyStore(join(dataDir, BOUNTY_CLAIMS_FILE), Date.now), opensAt: bountiesOpenAt, firstParty } } : {}),
+    ...(bountiesOpenAt !== undefined ? { bounties: { store: new BountyStore(join(dataDir, BOUNTY_CLAIMS_FILE), Date.now), opensAt: bountiesOpenAt, firstParty, recurring: recurringStarts } } : {}),
     fundOpen,
     ...(fundToken ? { fundToken } : {}),
     ...(fundAddressRaw ? { fundAddress: fundAddressRaw.toLowerCase() } : {}),
@@ -412,6 +417,10 @@ if (process.argv[2] === 'web') {
 
 if (process.argv[2] === 'residents') {
   process.exit(residentsCommand(process.argv.slice(3), process.env, (m) => console.log(m)));
+}
+
+if (process.argv[2] === 'bounties' && process.argv[3] === 'check') {
+  process.exit(await bountyCheckCommand(process.argv.slice(4), process.env, liveCheckDeps, (m) => console.log(m)));
 }
 
 if (process.argv[2] === 'bounties') {

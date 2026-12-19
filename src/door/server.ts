@@ -2,12 +2,13 @@ import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import express from 'express';
+import express, { type Response as ExpressResponse } from 'express';
 import { HostError, type HostApi, type OpenResult, type OutputPart, type TickResult } from '../tenant/host-api.js';
 import { JOB_IMAGES, homeIdOf, isHomeImage, jobFromBody } from '../jobs.js';
 import { ALLOWED_MOVES as ALLOWANCE_MOVES, KEEP_HOME_FROM_HOURS, BadMove as AllowanceBadMove, LIVE_STATES as ALLOWANCE_LIVE, billerView, personMessage, ownerView as allowanceOwnerView, pageView as allowancePageView, validatePermission, validateRequest as validateAllowanceRequest, type AllowanceState, type AllowanceStore, type EndReason } from './allowances.js';
 import { mountMcp } from './mcp.js';
-import { BOUNTY_DAYS, bountyById, doorChecks, ownerClaim, PENDING_CAP, publicBounty, validateClaim, BOUNTIES, type BountyStore } from './bounties.js';
+import { claimPeriod, isRecurring, nextPeriodOpensAt, proofReused, publicRecurring, RECURRING_BOUNTIES, recurringChecks, recurringRefusal, type RecurringId } from './recurring.js';
+import { BOUNTY_DAYS, bountyById, doorChecks, ownerClaim, PENDING_CAP, publicBounty, validateClaim, BOUNTIES, type BountyClaim, type BountyStore } from './bounties.js';
 import { ALLOWED_MOVES, BadMove, ownerView, publicView, readFundPublic, validatePitch, type Grant, type GrantState, type GrantStore } from './grants.js';
 import type { JobSpec, Lease, Micro, Offer } from '../types.js';
 import { DeadlinePassedError, SendTimeoutError } from '../errors.js';
@@ -89,9 +90,10 @@ export interface DoorDeps {
   grants?: GrantStore;
   /**
    * Bounties (bounties.ts). Left out: the /v1/bounties routes are not mounted. `opensAt` is epoch ms; a lease
-   * opened before it cannot claim. `firstParty` holds lower case payer addresses, as for residents.
+   * opened before it cannot claim. `recurring` holds the recurring bounties that are on, with the epoch ms each
+   * starts; left out, none is. `firstParty` holds lower case payer addresses, as for residents.
    */
-  bounties?: { store: BountyStore; opensAt: number; firstParty: ReadonlySet<string> };
+  bounties?: { store: BountyStore; opensAt: number; firstParty: ReadonlySet<string>; recurring?: ReadonlyMap<RecurringId, number> };
   /** False answers a pitch `503 fund_closed`. Default: open. */
   fundOpen?: () => boolean;
   /** The grant fund's bearer token. Left out (or no `grants`): the /v1/fund routes do not exist. */
@@ -118,6 +120,9 @@ export interface DoorDeps {
 
 const PITCHES_PER_HOUR = 5;
 const CLAIMS_PER_HOUR = 20;
+const RECURRING_RULES =
+  'A bounty with a `recurring` field pays again each period. A wallet and a home are paid at most once a period. The claiming wallet must have paid for the home for `minPaidHours` of that period\'s hours. ' +
+  'A claim holds a place, first come first served, so work done is not a place held. A period can be claimed until its `claimBy`; `claimsCountFor` says which one a claim sent now is for. A bounty ends with its last period or when `capUsdc` is spent. Each proof counts once.';
 const QUEUE_CAP = 50;
 const LIST_CAP = 200;
 
@@ -1670,6 +1675,12 @@ export function doorApp(deps: DoorDeps): express.Express {
     // The grant fund and the allowance biller pay leases on others' behalf: neither is an outside payer.
     const bountyFirstParty = new Set([...bounties.firstParty, ...[deps.fundAddress, deps.allowAddress].filter((a): a is string => typeof a === 'string').map((a) => a.toLowerCase())]);
 
+    // Recurring bounties are off unless the door was started with their start times; one that is off does not exist here.
+    const recurringOn = RECURRING_BOUNTIES.flatMap((b) => {
+      const start = bounties.recurring?.get(b.id);
+      return start === undefined ? [] : [{ b, start }];
+    });
+
     app.get('/v1/bounties', (req, res) => {
       if (!allowGet(req.ip ?? 'unknown')) return void res.status(429).json({ error: 'rate_limited' });
       const t = now();
@@ -1678,14 +1689,55 @@ export function doorApp(deps: DoorDeps): express.Express {
         closesAt: bounties.opensAt + BOUNTY_DAYS * 86_400_000,
         paidFrom: 'the Charter grant fund wallet, in USDC on Base, by hand after a person checks the claim',
         rules: 'Each bounty pays as many takers as its slots (one unless it says more), the first claims a person checks and pays, and a wallet at most once per bounty. Each claim needs a lease opened after the bounty opened, from a wallet that is not Charter\'s, and is paid to that wallet.',
-        bounties: BOUNTIES.map((b) => publicBounty(bounties.store, b, bounties.opensAt, t)),
+        ...(recurringOn.length ? { recurringRules: RECURRING_RULES } : {}),
+        bounties: [
+          ...BOUNTIES.map((b) => publicBounty(bounties.store, b, bounties.opensAt, t)),
+          ...recurringOn.map(({ b, start }) => publicRecurring(bounties.store.forBounty(b.id), b, start, t)),
+        ],
       });
     });
+
+    const accepted = (res: ExpressResponse, c: BountyClaim, token: string): void =>
+      void res.status(201).json({
+        claimId: c.claimId,
+        claimToken: token,
+        state: c.state,
+        ...(c.period !== undefined ? { period: c.period } : {}),
+        next: `/v1/bounty-claims/${c.claimId}`,
+        message: 'A person checks every claim by hand. Read the next URL with the header x-claim-token to see when it is paid or why it was not.',
+      });
+
+    /** A claim on a recurring bounty: its period and limits (recurring.ts) in place of the board's 30 days and slots. */
+    const recurringClaim = (id: string, body: unknown, res: ExpressResponse): void => {
+      const on = recurringOn.find((r) => r.b.id === id);
+      if (!on) return void res.status(404).json({ error: 'not_found' });
+      const { b, start } = on;
+      const t = now();
+      const refuse = (error: string): void => void res.status(409).json({ error, nextPeriodOpensAt: nextPeriodOpensAt(bounties.store.forBounty(b.id), b, start, t) });
+      const period = claimPeriod(b, start, t);
+      if (!period) return refuse(t < start ? 'not_open' : 'closed');
+      const v = validateClaim(b, body);
+      if (!v.ok) return void res.status(400).json({ error: 'bad_request', detail: v.error });
+      const lease = ledger.get(v.claim.leaseId);
+      if (!lease) return void res.status(422).json({ error: 'unknown_lease' });
+      // Opened at 0: a home that was here before the bounty may claim, since only the period's own paid hours count.
+      const check = doorChecks(b, v.claim, lease, [], 0, bountyFirstParty, undefined);
+      if (!check.ok) return void res.status(check.status).json(check.body);
+      const homeId = lease.homeId!;
+      const home = recurringChecks(b, v.claim, homeId, ledger.all(), period, t);
+      if (!home.ok) return void res.status(home.status).json(home.body);
+      const refusal = recurringRefusal(b, bounties.store.liveFor(b.id), { ...period, payoutWallet: v.claim.payoutWallet, homeId });
+      if (refusal) return refuse(refusal);
+      if (proofReused(bounties.store.all().filter((c) => c.state !== 'rejected'), v.claim)) return void res.status(409).json({ error: 'proof_already_used' });
+      const token = randomBytes(24).toString('hex');
+      accepted(res, bounties.store.add(b.id, v.claim, token, { ...period, payMicro: b.payMicro, homeId }), token);
+    };
 
     app.post('/v1/bounties/:id/claims', (req, res) => {
       if (!allowClaim(req.ip ?? 'unknown')) return void res.status(429).json({ error: 'rate_limited' });
       const bounty = bountyById(req.params.id as string);
       if (!bounty) return void res.status(404).json({ error: 'not_found' });
+      if (isRecurring(bounty)) return recurringClaim(bounty.id, req.body, res);
       const status = publicBounty(bounties.store, bounty, bounties.opensAt, now()).status;
       if (status !== 'open') return void res.status(409).json({ error: status });
       const v = validateClaim(bounty, req.body);
@@ -1702,14 +1754,7 @@ export function doorApp(deps: DoorDeps): express.Express {
       if (v.claim.txHash !== undefined && live.some((c) => c.txHash === v.claim.txHash)) return void res.status(409).json({ error: 'tx_already_used' });
       if (mine.filter((c) => c.state === 'pending').length >= PENDING_CAP) return void res.status(503).json({ error: 'full' });
       const token = randomBytes(24).toString('hex');
-      const c = bounties.store.add(bounty.id, v.claim, token);
-      res.status(201).json({
-        claimId: c.claimId,
-        claimToken: token,
-        state: c.state,
-        next: `/v1/bounty-claims/${c.claimId}`,
-        message: 'A person checks every claim by hand. Read the next URL with the header x-claim-token to see when it is paid or why it was not.',
-      });
+      accepted(res, bounties.store.add(bounty.id, v.claim, token), token);
     });
 
     app.get('/v1/bounty-claims/:id', (req, res) => {

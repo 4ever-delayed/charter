@@ -91,6 +91,8 @@ back); the running door picks it up and withdraws the host's channels once no le
 | `CHARTER_REFERRAL_DAILY_CAP` | no | `5000000` | micro-USDC all referral payouts together may total in a UTC day (5 USDC). An address that does not fit gets part, if the part is at least the minimum. |
 | `CHARTER_REFERRAL_KEEP` | no | `5000000` | micro-USDC of free USDC a payout must leave in the payer wallet (5 USDC). |
 | `CHARTER_REFERRAL_HOSTS` | no | none | Comma list of host ids (64 hex) on which a referral earns its full share; on any other host the share is capped at the door's fee on that lease. |
+| `CHARTER_BOUNTIES_OPEN_AT` | no | off | When the bounties board opens, an ISO time. Unset: no `/v1/bounties` routes. |
+| `CHARTER_RECURRING_BOUNTIES` | no | off | Recurring bounties that are on: `<id>@<ISO time>`, comma separated, each time a UTC midnight its first period starts. Needs `CHARTER_BOUNTIES_OPEN_AT`. See docs/ops.md, "Recurring bounties". |
 
 Fixed, not configurable: 10 host registrations (`POST /v1/hosts`) an hour per IP and 1 per host URL; 10 opens an hour per IP and 30 across all IPs; 120 GETs a minute per IP on
 `/v1/leases/*`; 30 tick POSTs a minute per IP; at most 500000 micro-USDC a UTC day of door spend no
