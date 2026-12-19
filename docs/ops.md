@@ -599,7 +599,8 @@ answers, and the same with `--dns 1.1.1.1` times out. A lookup through anon take
 reads the door's ledger for leases still paid, asks the door once per lease whether it is a home
 (cached in `/var/lib/charter-ops/home-ssh-<leaseId>.cache`), and probes each public `host:port` from
 outside with `nc`: the banner must start `SSH-`. Three misses in a row alert under
-`home-ssh-<homeId>`; one `recovered` when it answers again. Onion-only access is skipped (the home
+`home-ssh-<homeId>`; one `recovered` when it answers again. A home that gives no answer is looked up at the
+door first: asleep is not a miss (unless its host failed to wake it), and a lease that is over is dropped quietly. Onion-only access is skipped (the home
 watch in the host covers that). Run it by hand without `--alert` for one line a home.
 
 Check, on the host:
