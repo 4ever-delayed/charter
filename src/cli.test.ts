@@ -815,3 +815,60 @@ test('grant status with no grant id or no token exits 2 with usage', async () =>
     assert.match(r.err, /^usage:/m);
   }
 });
+
+const HOME_ACCESS = { ssh: { host: '37.27.86.235', port: 22003, user: 'tenant' }, http: { url: 'https://h0123456789abcdef.homes.example.net', port: 8080, static: true } };
+const PUBLISHED = { url: HOME_ACCESS.http.url, files: 2, bytes: 10, skipped: ['.env'], index: true, live: true };
+
+/** Runs the CLI with a publish that records what it was asked. */
+async function publishCli(argv: string[], door: FakeDoor, answer = PUBLISHED) {
+  const out: string[] = [];
+  const err: string[] = [];
+  const asked: unknown[][] = [];
+  const code = await runCli(argv, {}, { out: (l) => out.push(l), err: (l) => err.push(l), client: async () => door.client, publish: async (...a) => (asked.push(a), answer) });
+  return { code, out, err: err.join('\n'), asked };
+}
+
+test('publish sends the folder to the lease\'s home and prints its address alone on stdout, no key needed', async () => {
+  const door = fakeDoor({ clock: { t: 0 }, paidIntervals: 1, access: HOME_ACCESS });
+  const r = await publishCli(['publish', './dir', '--lease', LEASE, '--identity', '/k/id'], door);
+  assert.equal(r.code, 0, r.err);
+  assert.deepEqual(r.out, [HOME_ACCESS.http.url]);
+  assert.deepEqual(r.asked, [['./dir', { ssh: { host: '37.27.86.235', port: 22003 }, url: HOME_ACCESS.http.url }, '/k/id']]);
+  assert.match(r.err, /left out hidden files: \.env/);
+  assert.deepEqual(door.calls, [`GET /v1/leases/${LEASE}`]);
+  const json = await publishCli(['publish', './dir', '--lease', LEASE, '--json'], door);
+  assert.deepEqual(JSON.parse(json.out[0]!), PUBLISHED);
+});
+
+test('publish says when the address answers something else, and when there is no front page', async () => {
+  const door = fakeDoor({ clock: { t: 0 }, paidIntervals: 1, access: { ...HOME_ACCESS, http: { url: HOME_ACCESS.http.url, port: 8080 } } });
+  const r = await publishCli(['publish', 'd', '--lease', LEASE], door, { ...PUBLISHED, live: false, index: false });
+  assert.equal(r.code, 0);
+  assert.match(r.err, /port 8080/);
+  assert.match(r.err, /no index\.html/);
+});
+
+test('publish sends nothing without a web address, without a usable ssh login, or before the home runs', async () => {
+  for (const [door, why] of [
+    [fakeDoor({ clock: { t: 0 }, paidIntervals: 1, access: { ssh: HOME_ACCESS.ssh } }), /no web address/],
+    [fakeDoor({ clock: { t: 0 }, paidIntervals: 1, access: { ...HOME_ACCESS, ssh: { ...HOME_ACCESS.ssh, host: '-oProxyCommand=x' } } }), /no ssh address/],
+    [fakeDoor({ clock: { t: 0 }, paidIntervals: 1, access: { ...HOME_ACCESS, http: { url: 'http://127.0.0.1', port: 8080 } } }), /no web address/],
+    [fakeDoor({ clock: { t: 0 }, access: HOME_ACCESS }), /awaiting_first_tick/],
+  ] as const) {
+    const r = await publishCli(['publish', 'd', '--lease', LEASE], door);
+    assert.equal(r.code, 1);
+    assert.match(r.err, why);
+    assert.deepEqual(r.asked, []);
+  }
+  const door = fakeDoor({ clock: { t: 0 } });
+  assert.equal((await publishCli(['publish', '--lease', LEASE], door)).code, 2);
+  assert.equal((await publishCli(['publish', 'd'], door)).code, 2);
+});
+
+test('status says a static address serves files, not port 8080', async () => {
+  const door = fakeDoor({ clock: { t: 0 }, paidIntervals: 1, access: HOME_ACCESS });
+  const r = await publishCli(['status', LEASE], door);
+  assert.ok(r.out.includes(`${HOME_ACCESS.http.url} (serves the files in ~/charter-public)`), r.out.join('\n'));
+  const json = JSON.parse((await publishCli(['status', LEASE, '--json'], door)).out[0]!);
+  assert.equal(json.access.http.static, true);
+});

@@ -75,10 +75,12 @@ export interface DoorDeps {
   /** Only read when `x402` is 'free-for-tests'. */
   testHooks?: TestHooks;
   /**
-   * True for a home that gets no web address: one on a grant, or one whose address the door took down.
+   * True for a home that gets no full web address: one on a grant, or one whose address the door took down.
    * Asked at open; such a home is opened with the job arg WEB=0 on a host that gives homes a web address.
    */
   webOff?: (homeId: string) => boolean;
+  /** Of those, true for a home that may serve static files: opened with WEB=static on a host that can (home.staticWeb). */
+  webStatic?: (homeId: string) => boolean;
   /**
    * The resident directory. Left out: the listing routes and GET /v1/residents are not mounted.
    * `fetchCard` rejects when the card cannot be read. `firstParty` holds lower case payer addresses.
@@ -214,7 +216,7 @@ export const RENTER_TERMS = {
   price: 'a lease keeps the tickPrice it opened at',
   refund: 'none',
   exitFee: '0',
-  perHost: 'GET /v1/offers: cpu, memoryMiB, tickPrice, home.diskGiB, home.retentionDays, home.shortRetentionDays, home.slots, home.free, home.root, home.http',
+  perHost: 'GET /v1/offers: cpu, memoryMiB, tickPrice, home.diskGiB, home.retentionDays, home.shortRetentionDays, home.slots, home.free, home.root, home.http, home.staticWeb',
 } as const;
 
 /** How `GET /v1/door` tells an agent to name a referral. */
@@ -343,10 +345,12 @@ export function doorApp(deps: DoorDeps): express.Express {
   const homeOf = (job: JobSpec | null): string | undefined =>
     job && isHomeImage(job.image) ? homeIdOf((job.args.SSH_KEYS ?? '').split('\n')) : undefined;
 
-  /** The job as its host is sent it: a home with no web address (deps.webOff) carries WEB=0, on a host with web names. */
+  /** The job as its host is sent it: a home with no full web address (deps.webOff) carries WEB=0 or WEB=static, on a host with web names. */
   const jobFor = (job: JobSpec, offer: Offer): JobSpec => {
     const homeId = homeOf(job);
-    return homeId && offer.home?.http && deps.webOff?.(homeId) ? { ...job, args: { ...job.args, WEB: '0' } } : job;
+    if (!homeId || !offer.home?.http || !deps.webOff?.(homeId)) return job;
+    const files = offer.home.staticWeb === true && deps.webStatic?.(homeId) === true;
+    return { ...job, args: { ...job.args, WEB: files ? 'static' : '0' } };
   };
 
   const referralFailed = (e: unknown): void => console.error(`charter-door referral accrual failed: ${e instanceof Error ? e.message : String(e)}`);
@@ -1585,7 +1589,10 @@ export function doorApp(deps: DoorDeps): express.Express {
       const rec = ledger.get(id)!;
       const homeId = rec.homeId;
       if (!homeId) return void res.status(409).json({ error: 'not_a_home' });
-      if (deps.webOff?.(homeId)) return void res.status(409).json({ error: 'no_web_address' });
+      if (deps.webOff?.(homeId)) {
+        const hint = deps.webStatic?.(homeId) ? { hint: 'a grant home serves static files only until its grantee pays an hour from their own wallet' } : {};
+        return void res.status(409).json({ error: 'no_web_address', ...hint });
+      }
       const paidHours = homeFacts(ledger.all(), homeId).paidHours;
       if (paidHours < MIN_PAID_HOURS) return void res.status(409).json({ error: 'too_new', paidHours, needed: MIN_PAID_HOURS });
       if (rec.payer === undefined || rec.payer.toLowerCase() !== wallet) {

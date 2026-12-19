@@ -1,9 +1,10 @@
 /**
- * The command line: the same seven actions as the MCP tools, one command each, for an agent that
+ * The command line: the MCP tools' own actions, one command each, and `publish`, for an agent that
  * drives a shell instead of speaking MCP. Every answer is one JSON document on stdout; a failure is
  * `{"error": "..."}` and exit code 1. The money rules are the server's own (core.ts).
  */
-import { referralArg, type Pitch } from './core.js';
+import { referralArg, type LeaseView, type Pitch } from './core.js';
+import type { Published, PublishTarget } from './publish.js';
 import type { Actions } from './server.js';
 
 export const USAGE = `usage:
@@ -19,6 +20,9 @@ export const USAGE = `usage:
   charter-mcp lease <leaseId>                   free: state, paid time left, SSH address, finished output
   charter-mcp receipt <leaseId>                 free: a finished job's signed receipt (the output's SHA-256), checked
   charter-mcp extend <leaseId> <hours>          PAID, one interval each: pay the next 1 to 24 intervals
+  charter-mcp publish <folder> --lease <leaseId> [--identity <ssh private key file>]
+                                                free: put a folder of static files on your home's web address over ssh
+                                                (it replaces the last publish; 20 MiB and 1000 files at most)
   charter-mcp pitch --name <n> --keys <keys.pub> --pitch-file <file> [--image charter-home | charter-hermes] [--link <https url>] [--found-via <text>]
                                                 free: pitch the grant fund for a home (30 days, paid by the fund)
   charter-mcp grant --id <grantId> --token-file <file>
@@ -38,6 +42,7 @@ export interface CliIo {
   actions(): Actions;
   readFile(path: string): string;
   readStdin(): Promise<string>;
+  publish(dir: string, to: PublishTarget, identity?: string): Promise<Published>;
 }
 
 export interface CliResult {
@@ -145,6 +150,22 @@ export async function cli(argv: string[], io: CliIo): Promise<CliResult> {
         if (rest.length !== 2) throw new UsageError('extend takes a leaseId and a number of intervals, 1 to 24');
         const hours = extendHoursOf(rest[1]!);
         return ok(await io.actions().extend(rest[0]!, hours));
+      }
+      // A command and not an MCP tool: it makes a local folder public, so it is typed with the folder's name.
+      case 'publish': {
+        const { rest, flags } = parse(args, ['lease', 'identity']);
+        if (rest.length !== 1 || !flags.lease) throw new UsageError('publish takes one folder and --lease <leaseId>');
+        const { lease } = (await io.actions().lease(flags.lease)) as { lease: LeaseView };
+        if (lease.state !== 'running') throw new Error(`the lease is ${lease.state}, not running; nothing was sent`);
+        // `how` is a plain ssh line only for an address that passed sshHow's checks.
+        if (!lease.ssh?.how.startsWith('Plain SSH: ')) throw new Error('the lease shows no ssh address to publish through; nothing was sent');
+        if (!lease.http) throw new Error('the lease has no web address; nothing was sent');
+        const r = await io.publish(rest[0]!, { ssh: { host: lease.ssh.host, port: lease.ssh.port }, url: lease.http.url }, flags.identity);
+        if (r.live) return ok(r);
+        const note = lease.http.static
+          ? 'the files are in the home, but the address was not seen serving them yet; try it again in a minute'
+          : `the files are in the home, but the address does not serve them: a server on port ${lease.http.port} in the home answers before they do. Stop it to show them`;
+        return ok({ ...r, note });
       }
       case 'pitch': {
         const { rest, flags } = parse(args, ['name', 'keys', 'pitch-file', 'image', 'link', 'found-via']);

@@ -1075,16 +1075,30 @@ reputation of the host's own address or share cookies with it.
 `docker compose -f deploy/door/docker-compose.yml run --rm charter-door node dist/door/main.js web block <homeId>`
 (`web unblock <homeId>`, `web list`). The home id is the 16 hex in the name after the `h`. The running door
 reads the file (`web-blocks.json` in its data dir): a lease already running is turned off at its host
-within a minute (the door's signed `POST /v1/leases/:id/web`), and every later lease on that home is
+within a minute (the door's signed `POST /v1/leases/:id/web`, body `{ "web": true | false | "static" }`), and every later lease on that home is
 opened with no web address. Off means the name answers 404, no certificate is ordered for it, and the
 lease status carries no `access.http`; SSH and the lease itself are untouched. `unblock` turns a running
 lease on again within a minute.
 
-**Grant homes have none until the grantee pays.** A home the fund has approved or is paying for is opened
-with no web address (job arg `WEB=0`) while the grantee has paid no hour of their own. Once the fund sees
-an hour it did not pay (`renewedByGrantee`), the door turns the address on within a minute (the same
-pass that applies blocks), and it stays on after the grant ends. A block still wins. A lease its renter
-opens after a grant that ended unpaid is an ordinary one.
+**Static files (`home.staticWeb`).** A home's `~/charter-public` (`/home/tenant/charter-public`) is served at its
+address by `charter-host` itself. The router copies the folder out of the box with
+`docker cp charter-<lease>:/home/tenant/charter-public -`, parses that archive in memory and answers GET and HEAD
+from it; it reads the folder again at most every 10 seconds, and only while someone asks. Regular files only:
+symlinks, hard links, devices and hidden names (but `.well-known`) are dropped, nothing is written to the host's
+disk, and nothing in the home takes part in the answer. Over 20 MiB or 1000 files the site answers 503. The cap is
+what the host holds in memory for a home, so homes times 20 MiB is the most this adds. On a home with full
+web, the files answer only when nothing does on port 8080. The router logs `published files not read` when `docker cp` fails.
+
+**Grant homes are static until the grantee pays.** A home the fund has approved or is paying for is opened with
+job arg `WEB=static` while the grantee has paid no hour of their own: the router never connects to the home, so
+root inside it cannot turn the address into a service. On a host whose offer does not say `home.staticWeb` it is
+opened with `WEB=0` (no address) instead. Once the fund sees an hour it did not pay (`renewedByGrantee`), the door
+turns full web on within a minute (the same pass that applies blocks), and it stays on after the grant ends. A
+block wins over both. A lease its renter opens after a grant that ended unpaid is an ordinary one. You serve what a
+stranger published for free: the block command above is the answer to a complaint.
+
+**Rolling a host back** to a version without `home.staticWeb` while a grant home is static: the old version reads
+`WEB=static` as full web until the door sees the old offer and sends off. Block the static homes at the door first.
 
 **How it is wired.** The home's port 8080 is published on the host's loopback only (`127.0.0.1:<SSH
 port + 1000>`, so 23000 to 23099), never on the public address. `charter-host` runs a web router on
