@@ -241,7 +241,7 @@ export function loadConfig(env: Record<string, string | undefined>): HostConfig 
       hiddenEgress: proxy !== undefined,
       expiresAt: 0,
       ...(maxHomes > 0
-        ? { home: { diskGiB: home?.diskGib ?? HOME_DISK_GIB, retentionDays: HOME_RETENTION_MS / 86_400_000, shortRetentionDays: HOME_SHORT_RETENTION_MS / 86_400_000, slots: maxHomes, ...(home?.root ? { root: true as const } : {}), ...(home?.webDomain ? { http: true as const } : {}), ...(maxSleepers > 0 ? { sleep: { hoursPerPaidHour: SLEEP_HOURS_PER_PAID_HOUR, places: maxSleepers } } : {}) } }
+        ? { home: { diskGiB: home?.diskGib ?? HOME_DISK_GIB, retentionDays: HOME_RETENTION_MS / 86_400_000, shortRetentionDays: HOME_SHORT_RETENTION_MS / 86_400_000, slots: maxHomes, ...(home?.root ? { root: true as const } : {}), ...(home?.webDomain ? { http: true as const, staticWeb: true as const } : {}), ...(maxSleepers > 0 ? { sleep: { hoursPerPaidHour: SLEEP_HOURS_PER_PAID_HOUR, places: maxSleepers } } : {}) } }
         : {}),
       ...(xHandle !== undefined ? { xHandle } : {}),
     },

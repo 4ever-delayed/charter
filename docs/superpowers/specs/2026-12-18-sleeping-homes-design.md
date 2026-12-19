@@ -161,6 +161,24 @@ renters ask to hand wake rights to others, build this: the renter asks for a wak
 `x-charter-wake` to the home's address, and the host compares hashes, wakes at most once every 10 minutes and
 inside a daily cap of awake minutes the renter sets. A request without the key stays a 503.
 
+## With static web and the weekly bounty
+
+Both were merged after this was designed.
+
+- **Static web.** The host serves `~/charter-public` by copying it out of the box, and a sleeping home has no box.
+  So sleep comes first: the address answers the same 503 with its wake time, and the files are back after the
+  wake. An address the operator blocked stays blocked (404) asleep or awake. Serving the files while the home
+  sleeps would need a copy kept on the host; not built.
+- **Weekly bounty.** It asks for 144 paid hours in the week, read from how far the paid time runs. Sleep stretches
+  that, so 12 paid hours would have passed for 144. For a home that has ever slept, only the hours whose payment
+  settled inside the week count (`ticksSettledIn`, from the receipts file), never more than the hours that have
+  passed.
+
+## Commands
+
+`charter sleep` and `charter wake` (the CLI in the repo and in a home, where the lease is `CHARTER_LEASE_ID`),
+`charter-mcp sleep` and `wake`, and the tools `charter_sleep` and `charter_wake`. All free, none needs a key.
+
 ## Running out
 
 There is one clock, so there is no separate sleep fee to miss. When `paidThrough` passes, the lease closes as

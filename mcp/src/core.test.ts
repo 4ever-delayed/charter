@@ -10,6 +10,8 @@ import {
   PayError,
   firstFitOffer,
   extend,
+  sleepHome,
+  wakeHome,
   grantStatus,
   lease,
   microToUsdc,
@@ -766,4 +768,50 @@ test('referralStatus refuses a bad address before any request and maps the door\
   await assert.rejects(referralStatus(bad, REF), /referral address was refused/);
   const other = fake({ [`/v1/referrals/${REF}`]: { status: 500, body: {} } });
   await assert.rejects(referralStatus(other, REF), /answered 500/);
+});
+
+const asleepBody = (wakeAt?: number): Answer => ({ status: 200, body: { lease: { id: ID, state: 'running', paidIntervals: 3, paidThrough: Date.UTC(2026, 10, 19, 12), sleep: { phase: 'stopping', hoursPerPaidHour: 12, ...(wakeAt === undefined ? {} : { wakeAt }) } } } });
+
+test('sleepHome sends the door an absolute wake time and shows the lease asleep; it never pays', async () => {
+  const d = fake({}, () => assert.fail('paid'));
+  const at = d.now() + 480 * 60_000;
+  d.postAnswer = asleepBody(at);
+  const v = await sleepHome(d, ID, { wakeInMinutes: 480, everyMinutes: 1440, awakeMinutes: 30 });
+  assert.deepEqual(v.asleep, { wakeAt: '2026-11-18T20:00:00Z' });
+  assert.equal(v.minutesLeft, 1440);
+  d.postAnswer = asleepBody();
+  assert.deepEqual((await sleepHome(d, ID)).asleep, { wakeAt: null });
+  await sleepHome(d, ID, { wakeAt: '2026-11-19T01:00:00+01:00' });
+  assert.deepEqual(d.posts, [
+    { path: `/v1/leases/${ID}/sleep`, json: { wakeAt: at, everyMinutes: 1440, awakeMinutes: 30 } },
+    { path: `/v1/leases/${ID}/sleep`, json: {} },
+    { path: `/v1/leases/${ID}/sleep`, json: { wakeAt: Date.UTC(2026, 10, 19, 0) } },
+  ]);
+  assert.equal(d.paid.length, 0);
+});
+
+test('sleepHome sends nothing for half a schedule, two wake times, or a time with no zone', async () => {
+  const d = fake({});
+  for (const ask of [{ everyMinutes: 60 }, { wakeInMinutes: 5, everyMinutes: 60 }, { everyMinutes: 60, awakeMinutes: 5 }, { wakeInMinutes: 5, wakeAt: '2027-01-01T00:00:00Z' }, { wakeAt: '2027-01-01T00:00:00' }, { wakeAt: 'soon' }, { wakeInMinutes: 1 }]) {
+    await assert.rejects(sleepHome(d, ID, ask), /nothing was changed/, JSON.stringify(ask));
+  }
+  await assert.rejects(sleepHome(d, '../x'), /32 lowercase hex/);
+  assert.deepEqual(d.posts, []);
+});
+
+test('sleep and wake refusals are said in words, and a lost answer is not called a refusal', async () => {
+  const d = fake({});
+  const says = async (status: number, body: unknown, want: RegExp) => {
+    d.postAnswer = { status, body } as Answer;
+    await assert.rejects(sleepHome(d, ID), want);
+  };
+  await says(409, { error: 'not_enough_paid', ticksNeeded: 2 }, /Pay 2 more hours first/);
+  await says(409, { error: 'not_enough_paid', ticksNeeded: 1 }, /Pay 1 more hour first/);
+  await says(409, { error: 'grant_home' }, /paid by a grant cannot sleep.*Nothing was changed/);
+  await says(409, { error: 'sleep_full' }, /sleep place/);
+  await says(502, { error: 'host_unreachable' }, /may or may not have changed/);
+  d.postAnswer = { status: 200, body: { lease: { id: ID, state: 'running', paidIntervals: 3, paidThrough: d.now() } } };
+  const v = await wakeHome(d, ID);
+  assert.equal(v.asleep, undefined);
+  assert.deepEqual(d.posts.at(-1), { path: `/v1/leases/${ID}/wake`, json: {} });
 });

@@ -264,6 +264,21 @@ export class DoorLedger {
     }
   }
 
+  /** How many paid exact hours of a lease settled from `from` up to `to` (epoch ms), from the receipts tickTx kept. A receipt that was not written is not counted. */
+  ticksSettledIn(leaseId: string, from: number, to: number): number {
+    const seen = new Set<string>();
+    for (const line of (readIfThere(join(dirname(this.file), TICK_TXS_FILE)) ?? '').split('\n')) {
+      if (!line.includes(leaseId)) continue;
+      try {
+        const r = JSON.parse(line) as { leaseId?: unknown; tx?: unknown; at?: unknown };
+        if (r.leaseId === leaseId && typeof r.tx === 'string' && typeof r.at === 'number' && r.at >= from && r.at < to) seen.add(r.tx);
+      } catch {
+        // A torn line is no receipt.
+      }
+    }
+    return seen.size;
+  }
+
   /**
    * Money the door paid (or may have paid) a host that the renter did not cover, at `at` (epoch ms). Only a
    * payment that failed for the payer's own reason blocks them from new ticks, and only for BLOCK_MS. A
