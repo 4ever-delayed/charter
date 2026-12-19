@@ -1,5 +1,6 @@
 import { request, type IncomingMessage, type RequestListener, type ServerResponse } from 'node:http';
 import { isLive, webOff, webStatic } from '../lease.js';
+import { asleep } from '../sleep.js';
 import type { Lease } from '../types.js';
 import { HOME_WEB_PORT, homeIdOfWebName, webPortOf, type HomeStore } from './homes.js';
 import { serveSite, type SiteRead } from './site.js';
@@ -11,10 +12,11 @@ export interface HomeWebDeps {
   /**
    * The loopback port of a home's web server when a lease is running in it, 'stopped' when this host
    * holds the home but nothing runs in it, 'off' when the running lease has no web address (webOff),
+   * `asleep` while the running lease's home sleeps, whatever its address serves when awake,
    * 'static' when it serves the home's published files and nothing else (webStatic),
    * undefined when it is no home of this host.
    */
-  lookup: (homeId: string) => { port: number } | 'static' | 'stopped' | 'off' | undefined;
+  lookup: (homeId: string) => { port: number } | { asleep: true; wakeAt?: number } | 'static' | 'stopped' | 'off' | undefined;
   /** The files published in the home now (site.ts). Left out: there are none. */
   site?: (homeId: string) => Promise<SiteRead>;
   /** How long a home may take to start answering, in ms. Default 60 s. */
@@ -35,6 +37,23 @@ function note(res: ServerResponse, status: number, text: string): void {
   if (res.headersSent) return void res.destroy();
   res.writeHead(status, { 'content-type': 'text/plain; charset=utf-8', 'cache-control': 'no-store' });
   res.end(`${text}\n`);
+}
+
+type Looked = ReturnType<HomeWebDeps['lookup']>;
+/** What a home answers while nothing in it may be read or asked. */
+type NotServing = 'off' | 'stopped' | { asleep: true; wakeAt?: number };
+
+function notServing(home: Looked): home is NotServing {
+  return home === 'off' || home === 'stopped' || (typeof home === 'object' && 'asleep' in home);
+}
+
+/** Answers for a home that is not serving. A request never wakes one: anyone can send it, and the renter pays for the time awake. */
+function refuse(res: ServerResponse, home: NotServing): void {
+  if (home === 'off') return note(res, 404, 'This home has no web address.');
+  if (home === 'stopped') return note(res, 503, 'This home is not running.');
+  if (home.wakeAt === undefined) return note(res, 503, 'This home is asleep.');
+  if (!res.headersSent) res.setHeader('retry-after', String(Math.max(1, Math.ceil((home.wakeAt - Date.now()) / 1000))));
+  return note(res, 503, `This home is asleep until ${new Date(home.wakeAt).toISOString()}.`);
 }
 
 function passed(headers: IncomingMessage['headers']): Record<string, string | string[]> {
@@ -71,6 +90,7 @@ export function homeWebLookup(store: LeaseStore, homes: HomeStore): HomeWebDeps[
     const running = runningLease(store, homeId);
     if (!running) return 'stopped';
     if (webOff(running)) return 'off';
+    if (asleep(running)) return { asleep: true, ...(running.sleep!.wakeAt !== undefined ? { wakeAt: running.sleep!.wakeAt } : {}) };
     return webStatic(running) ? 'static' : { port: webPortOf(rec) };
   };
 }
@@ -100,14 +120,13 @@ export function homeWebHandler(deps: HomeWebDeps): RequestListener {
       }
     }
     if (id === undefined || home === undefined) return note(res, 404, 'There is no home at this name.');
-    if (home === 'off') return note(res, 404, 'This home has no web address.');
-    if (home === 'stopped') return note(res, 503, 'This home is not running.');
+    if (notServing(home)) return refuse(res, home);
     // The lookup above is not the last word: it is re-read while the request is in flight, and the answer is cut
     // once this home no longer answers the same way (taken down, stopped, gone, or static now). Without this, a
     // slow stream keeps serving a taken-down address for as long as the client holds the connection.
-    const same = (now: ReturnType<HomeWebDeps['lookup']>): boolean =>
-      typeof home === 'object' ? typeof now === 'object' && now.port === home.port : now === home;
-    const look = (): ReturnType<HomeWebDeps['lookup']> => {
+    const same = (now: Looked): boolean =>
+      typeof home === 'object' ? typeof now === 'object' && 'port' in now && now.port === home.port : now === home;
+    const look = (): Looked => {
       try {
         return deps.lookup(id);
       } catch {
@@ -125,6 +144,9 @@ export function homeWebHandler(deps: HomeWebDeps): RequestListener {
 
     /** Answers from the published files; with none to serve, `otherwise`. */
     const serve = async (otherwise?: () => void): Promise<void> => {
+      // Asleep, stopped or taken down since: there is no box to read the files from.
+      const before = look();
+      if (!same(before)) return refuse(res, notServing(before) ? before : 'stopped');
       let site: SiteRead | undefined;
       try {
         site = deps.site ? await deps.site(id) : 'none';
@@ -134,7 +156,7 @@ export function homeWebHandler(deps: HomeWebDeps): RequestListener {
       if (res.destroyed) return;
       // Reading took a while: an address taken down meanwhile is not answered.
       const now = look();
-      if (!same(now)) return now === 'off' ? note(res, 404, 'This home has no web address.') : note(res, 503, 'This home is not running.');
+      if (!same(now)) return refuse(res, notServing(now) ? now : 'stopped');
       if (otherwise && (site === undefined || site === 'none')) return otherwise();
       if (site === undefined) return note(res, 503, 'The files published here cannot be read right now.');
       serveSite(site, req, res);

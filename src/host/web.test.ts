@@ -100,6 +100,29 @@ test('a home that is not running answers 503 with a plain note', async () => {
   }
 });
 
+test('a sleeping home answers 503 with when it wakes, whatever the request, and is never asked to wake', async () => {
+  const wakeAt = Date.now() + 3_600_000;
+  let looks = 0;
+  let home: { asleep: true; wakeAt?: number } = { asleep: true, wakeAt };
+  const r = await router(() => (looks++, home));
+  try {
+    const res = await call(r.port, NAME, { method: 'POST', path: '/wake?wake=1', body: 'wake up' });
+    assert.equal(res.status, 503);
+    assert.equal(res.body, `This home is asleep until ${new Date(wakeAt).toISOString()}.\n`);
+    const after = Number(res.headers['retry-after']);
+    assert.ok(after > 3_590 && after <= 3_600, String(after));
+    home = { asleep: true, wakeAt: 1 };
+    assert.equal((await call(r.port, NAME)).headers['retry-after'], '1', 'due but still waiting for a slot');
+    home = { asleep: true };
+    const bare = await call(r.port, NAME);
+    assert.equal(bare.body, 'This home is asleep.\n');
+    assert.equal(bare.headers['retry-after'], undefined);
+    assert.equal(looks, 3, 'one lookup each: the router has no other way to the host');
+  } finally {
+    await r.close();
+  }
+});
+
 test('a running home with nothing listening on its web port answers 502', async () => {
   const port = await deadPort();
   const r = await router(() => ({ port }));
@@ -424,4 +447,67 @@ test('homeWebLookup: a lease with WEB=static is static', () => {
   homes.put({ homeId: ID, port: 22003, createdAt: 1, paidOnce: true });
   store.put({ id: 'l1', offerId: 'o', job: { image: 'charter-home', args: { WEB: 'static' } }, state: 'running', createdAt: 1, paidIntervals: 1, homeId: ID });
   assert.equal(homeWebLookup(store, homes)(ID), 'static');
+});
+
+test('a static home asleep answers 503 and its files are never read: there is no box to read them from', async () => {
+  let reads = 0;
+  const r = await router(() => ({ asleep: true }), { site: async () => (reads++, SITE) });
+  try {
+    const res = await call(r.port, NAME);
+    assert.equal(res.status, 503);
+    assert.equal(res.body, 'This home is asleep.\n');
+    assert.equal(reads, 0);
+  } finally {
+    await r.close();
+  }
+});
+
+test('static: a home that falls asleep while its files are read says so, with when it wakes', async () => {
+  const wakeAt = Date.now() + 600_000;
+  let mode: 'static' | { asleep: true; wakeAt: number } = 'static';
+  const r = await router(() => mode, { site: async () => { mode = { asleep: true, wakeAt }; return SITE; } });
+  try {
+    const res = await call(r.port, NAME);
+    assert.equal(res.status, 503);
+    assert.match(res.body, /asleep until/);
+    assert.ok(Number(res.headers['retry-after']) > 590);
+  } finally {
+    await r.close();
+  }
+});
+
+test('full web: a home that falls asleep before its port refuses is not read for files', async () => {
+  const port = await deadPort();
+  let looks = 0;
+  let reads = 0;
+  const r = await router(() => (looks++ === 0 ? { port } : { asleep: true }), { site: async () => (reads++, SITE) });
+  try {
+    const res = await call(r.port, NAME);
+    assert.equal(res.status, 503);
+    assert.equal(res.body, 'This home is asleep.\n');
+    assert.equal(reads, 0);
+  } finally {
+    await r.close();
+  }
+});
+
+test('homeWebLookup: asleep wins over static and full web, an operator block wins over both, and static is back once awake', () => {
+  const store = new LeaseStore();
+  const homes = new HomeStore();
+  homes.put({ homeId: ID, port: 22003, createdAt: 1, paidOnce: true });
+  const look = homeWebLookup(store, homes);
+  const put = (WEB: string | undefined, phase?: 'stopping' | 'asleep' | 'waking' | 'awake') =>
+    store.put({ id: 'l1', offerId: 'o', job: { image: 'charter-home', args: WEB === undefined ? {} : { WEB } }, state: 'running', createdAt: 1, paidIntervals: 1, homeId: ID, ...(phase ? { sleep: { phase, hoursPerPaidHour: 12, wakeAt: 99 } } : {}) });
+  for (const phase of ['stopping', 'asleep', 'waking'] as const) {
+    for (const web of ['static', undefined]) {
+      put(web, phase);
+      assert.deepEqual(look(ID), { asleep: true, wakeAt: 99 }, `${web} ${phase}`);
+    }
+    put('0', phase);
+    assert.equal(look(ID), 'off', phase);
+  }
+  put('static', 'awake');
+  assert.equal(look(ID), 'static');
+  put(undefined, 'awake');
+  assert.deepEqual(look(ID), { port: 23003 });
 });

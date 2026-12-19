@@ -86,7 +86,7 @@ function setup() {
   const period = { period: 1, periodStart: START, payMicro: '3000000', homeId: HOME };
   const out: string[] = [];
   const run = (id: string, fetchText: (u: string) => Promise<string>) => bountyCheckCommand([id], { CHARTER_DATA_DIR: dir }, { fetchText, signer: async () => signer.address }, (m) => out.push(m));
-  return { store, period, out, run };
+  return { store, period, out, run, ledger };
 }
 
 test('bounties check: a good network-week claim is ready to pay', async () => {
@@ -120,4 +120,13 @@ test('bounties check: a weekly-fault claim passes the limits and is left to a pe
   assert.equal(await s.run(c.claimId, async () => assert.fail('nothing to fetch')), 0);
   assert.match(s.out.join('\n'), /READ IT: /);
   assert.equal(await s.run('nope', async () => ''), 1);
+});
+
+test('bounties check: a home that has slept shows the hours settled in the period, as the claim route counts them', async () => {
+  const s = setup();
+  s.ledger.markSlept(LEASE);
+  for (let i = 0; i < 150; i++) s.ledger.tickTx(LEASE, `0x${i}`, START + i * HOUR);
+  const c = s.store.add('network-week', { payoutWallet: ME, leaseId: LEASE, url: URL_ }, 't', s.period);
+  await s.run(c.claimId, async () => '{}');
+  assert.match(s.out.join('\n'), /: 150 paid hours/);
 });

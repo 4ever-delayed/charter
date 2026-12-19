@@ -115,15 +115,25 @@ export function claimPeriod(b: RecurringBounty, start: number, now: number): Per
   return periodAt(b, start, Math.floor((now - start - graceMs(b)) / lengthMs(b)));
 }
 
+/** Intervals of a lease whose payment settled between two times (DoorLedger.ticksSettledIn). */
+export type HoursPaidIn = (leaseId: string, from: number, to: number) => number;
+
 /**
  * Whole hours between `from` and `to` that `payer` paid for this home. A lease's paid time runs on from its
  * opening, so it is the overlap with opening to paid-through, and never more than the hours the payer settled.
+ * Sleep stretches paid time, so for a home that was ever told to sleep those dates prove nothing: only the hours
+ * settled inside the window count (`paidIn`), and none when that is not known.
  */
-export function paidHoursBetween(leases: DoorLease[], homeId: string, payer: string, from: number, to: number): number {
+export function paidHoursBetween(leases: DoorLease[], homeId: string, payer: string, from: number, to: number, paidIn: HoursPaidIn = () => 0): number {
   let ms = 0;
   for (const l of leases) {
     if (l.homeId !== homeId || l.payer?.toLowerCase() !== payer) continue;
-    const bought = l.ticksPaidByRenter * l.offer.intervalSeconds * 1000;
+    const intervalMs = l.offer.intervalSeconds * 1000;
+    const bought = l.ticksPaidByRenter * intervalMs;
+    if (l.slept) {
+      ms += Math.min(bought, paidIn(l.leaseId, from, to) * intervalMs);
+      continue;
+    }
     const end = Math.min(l.paidThrough ?? l.createdAt + bought, to);
     ms += Math.min(bought, Math.max(0, end - Math.max(l.createdAt, from)));
   }
@@ -138,8 +148,9 @@ export function recurringChecks(
   leases: DoorLease[],
   p: Period,
   now: number,
+  paidIn?: HoursPaidIn,
 ): { ok: true } | { ok: false; status: number; body: Record<string, unknown> } {
-  const paidHours = paidHoursBetween(leases, homeId, claim.payoutWallet, p.periodStart, Math.min(now, p.periodStart + lengthMs(b)));
+  const paidHours = paidHoursBetween(leases, homeId, claim.payoutWallet, p.periodStart, Math.min(now, p.periodStart + lengthMs(b)), paidIn);
   if (paidHours < b.recurring.minPaidHours) return { ok: false, status: 422, body: { error: 'not_yet', paidHours, needed: b.recurring.minPaidHours, period: p.period } };
   if (claim.url !== undefined && !new URL(claim.url).hostname.startsWith(`h${homeId}.`)) {
     return { ok: false, status: 422, body: { error: 'not_your_home', hint: 'url must be at the web address of the home this lease is for' } };

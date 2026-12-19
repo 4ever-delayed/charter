@@ -109,7 +109,8 @@ export async function bountyCheckCommand(args: string[], env: NodeJS.ProcessEnv,
   if (!c || !b) return (out(`no claim ${args[0]}`), 1);
   const fail = (why: string): number => (out(`FAIL: ${why}`), 1);
 
-  const leases = new DoorLedger(join(dataDir, LEDGER_FILE)).all();
+  const ledger = new DoorLedger(join(dataDir, LEDGER_FILE));
+  const leases = ledger.all();
   const lease = leases.find((l) => l.leaseId === c.leaseId);
   const ours: DoorLease[] = lease?.homeId ? leases.filter((l) => l.homeId === lease.homeId && l.payer?.toLowerCase() === c.payoutWallet) : [];
   if (lease) {
@@ -118,7 +119,7 @@ export async function bountyCheckCommand(args: string[], env: NodeJS.ProcessEnv,
   }
   if (isRecurring(b) && lease?.homeId && c.periodStart !== undefined) {
     const end = c.periodStart + b.recurring.periodDays * DAY_MS;
-    out(`period ${c.period}, ${new Date(c.periodStart).toISOString()} to ${new Date(end).toISOString()}: ${paidHoursBetween(ours, lease.homeId, c.payoutWallet, c.periodStart, end)} paid hours`);
+    out(`period ${c.period}, ${new Date(c.periodStart).toISOString()} to ${new Date(end).toISOString()}: ${paidHoursBetween(ours, lease.homeId, c.payoutWallet, c.periodStart, end, (id, from, to) => ledger.ticksSettledIn(id, from, to))} paid hours`);
   }
   const refusal = store.whyNotPayable(c.claimId);
   if (refusal !== undefined) return fail(refusal);

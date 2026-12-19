@@ -24,6 +24,8 @@ function io(files: Record<string, string> = {}, stdin = '') {
     lease: rec('lease'),
     receipt: rec('receipt'),
     extend: rec('extend'),
+    sleep: rec('sleep'),
+    wake: rec('wake'),
     pitch: rec('pitch'),
     grantStatus: rec('grantStatus'),
   } as unknown as Actions;
@@ -58,6 +60,10 @@ test('each command calls its action with what was typed and prints one JSON docu
   await run('rent-home', 'keys.pub', '--image', 'charter-hermes');
   await run('lease', ID);
   await run('extend', ID, '3');
+  await run('sleep', ID);
+  await run('sleep', ID, '--wake-in', '8h', '--every', '1d', '--awake', '30m');
+  await run('sleep', ID, '--wake-at', '2027-01-31T08:00:00Z');
+  await run('wake', ID);
   assert.deepEqual(t.calls, [
     ['offers'],
     ['wallet'],
@@ -68,6 +74,10 @@ test('each command calls its action with what was typed and prints one JSON docu
     ['rentHome', ['ssh-ed25519 AAAA one', 'ssh-ed25519 BBBB two'], 'charter-hermes', undefined],
     ['lease', ID],
     ['extend', ID, 3],
+    ['sleep', ID, {}],
+    ['sleep', ID, { wakeInMinutes: 480, everyMinutes: 1440, awakeMinutes: 30 }],
+    ['sleep', ID, { wakeAt: '2027-01-31T08:00:00Z' }],
+    ['wake', ID],
   ]);
 });
 
@@ -167,6 +177,12 @@ test('a command typed wrong is refused with exit 2 before any action runs', asyn
     ['extend', ID],
     ['extend', ID, 'many'],
     ['extend', ID, '1.5'],
+    ['sleep'],
+    ['sleep', ID, '--wake-in', '8'],
+    ['sleep', ID, '--wake-in', '0h'],
+    ['sleep', ID, '--wakeat', '1'],
+    ['wake'],
+    ['wake', ID, '--wake-in', '1h'],
   ]) {
     const r = await cli(argv, t.i);
     assert.equal(r.code, 2, argv.join(' '));

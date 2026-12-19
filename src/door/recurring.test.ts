@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { BOUNTIES, BountyStore, bountiesCommand, bountyById, type Bounty, type BountyClaim } from './bounties.js';
 import { claimPeriod, maxCostMicro, paidHoursBetween, parseRecurringStarts, proofReused, publicRecurring, RECURRING_BOUNTIES, recurringRefusal, type RecurringBounty } from './recurring.js';
-import type { DoorLease } from './ledger.js';
+import { DoorLedger, TICK_TXS_FILE, type DoorLease } from './ledger.js';
 
 const HOUR = 3_600_000;
 const DAY = 24 * HOUR;
@@ -98,6 +98,33 @@ test('paidHoursBetween counts only this home, this payer, and time inside the pe
   assert.equal(hours([leaseOf({ ticksPaidByRenter: 50, paidThrough: START + 50 * HOUR }), leaseOf({ leaseId: lease32(2), createdAt: START + 60 * HOUR, ticksPaidByRenter: 100, paidThrough: START + 160 * HOUR })]), 150);
   // A lease from before the ledger kept paidThrough.
   assert.equal(hours([leaseOf({ ticksPaidByRenter: 30 })]), 30);
+});
+
+test('paidHoursBetween: a home that slept counts the hours paid in the period, not the hours they lasted', () => {
+  const end = START + 7 * DAY;
+  // 140 hours used before the week; the last 12 paid hours carry it asleep through all 168 hours of it.
+  const slept = leaseOf({ createdAt: START - 6 * DAY, ticksPaidByRenter: 152, paidThrough: end, slept: true });
+  assert.equal(paidHoursBetween([slept], home(1), w(1), START, end, () => 12), 12);
+  // Nothing known about when it paid is nothing counted.
+  assert.equal(paidHoursBetween([slept], home(1), w(1), START, end), 0);
+  // Really paid for in the week.
+  const paid = leaseOf({ ticksPaidByRenter: 144, paidThrough: START + 400 * HOUR, slept: true });
+  assert.equal(paidHoursBetween([paid], home(1), w(1), START, end, () => 144), 144);
+  // Bought at once, a day in: only a day has passed.
+  assert.equal(paidHoursBetween([paid], home(1), w(1), START, START + DAY, () => 144), 24);
+  // More receipts than settled hours count as the hours.
+  assert.equal(paidHoursBetween([leaseOf({ ticksPaidByRenter: 2, slept: true })], home(1), w(1), START, end, () => 9), 2);
+});
+
+test('ticksSettledIn counts a lease\'s receipts inside the window, each transaction once', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'ticks-'));
+  const ledger = new DoorLedger(join(dir, 'door-ledger.json'));
+  assert.equal(ledger.ticksSettledIn(lease32(1), 0, Number.MAX_SAFE_INTEGER), 0);
+  [START - 1, START, START + HOUR, START + 2 * HOUR].forEach((t, i) => ledger.tickTx(lease32(1), hash(i), t));
+  ledger.tickTx(lease32(1), hash(1), START + 1);
+  ledger.tickTx(lease32(2), hash(9), START);
+  appendFileSync(join(dir, TICK_TXS_FILE), `{"leaseId":"${lease32(1)}","tx`);
+  assert.equal(ledger.ticksSettledIn(lease32(1), START, START + 2 * HOUR), 2);
 });
 
 test('a pending claim holds its place, a rejected one gives it back, and a week\'s places end with the week', () => {

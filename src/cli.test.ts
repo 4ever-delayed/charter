@@ -872,3 +872,62 @@ test('status says a static address serves files, not port 8080', async () => {
   const json = JSON.parse((await publishCli(['status', LEASE, '--json'], door)).out[0]!);
   assert.equal(json.access.http.static, true);
 });
+
+/** A door that answers sleep and wake with `answer`. */
+function sleepDoor(answer: Answer, clock = { t: 1_000_000 }) {
+  const door = fakeDoor({ clock, paidIntervals: 3 });
+  door.client.post = async (path, json) => (door.calls.push(`POST ${path} ${JSON.stringify(json)}`), answer);
+  return door;
+}
+const SLEEPING = { id: LEASE, state: 'running', paidIntervals: 3, paidThrough: Date.UTC(2027, 0, 31), sleep: { phase: 'stopping', hoursPerPaidHour: 12, wakeAt: Date.UTC(2027, 0, 30, 8) } };
+
+test('sleep sends the schedule and prints when the home wakes; no key, and the lease defaults to the home it runs in', async () => {
+  const clock = { t: 1_000_000 };
+  const door = sleepDoor({ status: 200, body: { lease: SLEEPING } }, clock);
+  const r = await cli(['sleep', LEASE, '--wake-in', '8h', '--every', '1d', '--awake', '30m'], {}, door, clock);
+  assert.equal(r.code, 0, r.err);
+  assert.ok(r.out.split('\n').includes('asleep until 2027-01-30T08:00:00.000Z'), r.out);
+  assert.equal((await cli(['sleep'], { CHARTER_LEASE_ID: LEASE }, door, clock)).code, 0);
+  assert.equal((await cli(['sleep', LEASE, '--wake-at', '2026-01-01T00:00:00Z'], {}, door, { t: Date.UTC(2025, 11, 31) })).code, 0);
+  const woke = await cli(['wake', '--json'], { CHARTER_LEASE_ID: LEASE }, door, clock);
+  assert.deepEqual(JSON.parse(woke.out).sleep, SLEEPING.sleep);
+  assert.deepEqual(door.calls, [
+    `POST /v1/leases/${LEASE}/sleep {"wakeAt":${1_000_000 + 8 * 3_600_000},"everyMinutes":1440,"awakeMinutes":30}`,
+    `POST /v1/leases/${LEASE}/sleep {}`,
+    `POST /v1/leases/${LEASE}/sleep {"wakeAt":${Date.UTC(2026, 0, 1)}}`,
+    `POST /v1/leases/${LEASE}/wake {}`,
+  ]);
+});
+
+test('sleep sends nothing for a bad schedule or with no lease named', async () => {
+  const door = sleepDoor({ status: 200, body: { lease: SLEEPING } });
+  for (const argv of [['sleep'], ['wake'], ['sleep', LEASE, 'x'], ['sleep', LEASE, '--wake-in', '8'], ['sleep', LEASE, '--wake-in', '1m'], ['sleep', LEASE, '--every', '1d', '--awake', '5m'], ['sleep', LEASE, '--wake-in', '1h', '--every', '1d'], ['sleep', LEASE, '--wake-in', '1h', '--every', '30m', '--awake', '5m'], ['sleep', LEASE, '--wake-in', '1h', '--wake-at', '2027-01-01T00:00:00Z'], ['sleep', LEASE, '--wake-at', '2027-01-01T00:00:00'], ['wake', LEASE, '--wake-in', '1h']]) {
+    const r = await cli(argv, {}, door);
+    assert.notEqual(r.code, 0, argv.join(' '));
+  }
+  assert.deepEqual(door.calls, []);
+});
+
+test('sleep says why it was refused, and what to do about a lost answer', async () => {
+  const err = async (status: number, body: unknown) => {
+    const r = await cli(['sleep', LEASE], {}, sleepDoor({ status, body } as Answer));
+    assert.equal(r.code, 1);
+    return r.err;
+  };
+  assert.match(await err(409, { error: 'not_enough_paid', ticksNeeded: 2 }), /pay 2 more first/);
+  assert.match(await err(409, { error: 'grant_home' }), /paid by a grant cannot sleep/);
+  assert.match(await err(502, { error: 'host_unreachable' }), /may or may not have changed/);
+});
+
+test('publish does not try ssh on a sleeping home', async () => {
+  const door = fakeDoor({ clock: { t: 0 }, paidIntervals: 1, access: HOME_ACCESS });
+  const get = door.client.get;
+  door.client.get = async (path) => {
+    const a = await get(path);
+    return { ...a, body: { ...a.body, lease: { ...a.body.lease, sleep: { phase: 'asleep', hoursPerPaidHour: 12 } } } };
+  };
+  const r = await publishCli(['publish', 'd', '--lease', LEASE], door);
+  assert.equal(r.code, 1);
+  assert.match(r.err, /is asleep; wake it/);
+  assert.deepEqual(r.asked, []);
+});

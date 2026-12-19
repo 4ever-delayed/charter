@@ -3,7 +3,7 @@
  * drives a shell instead of speaking MCP. Every answer is one JSON document on stdout; a failure is
  * `{"error": "..."}` and exit code 1. The money rules are the server's own (core.ts).
  */
-import { referralArg, type LeaseView, type Pitch } from './core.js';
+import { referralArg, type LeaseView, type Pitch, type SleepAsk } from './core.js';
 import type { Published, PublishTarget } from './publish.js';
 import type { Actions } from './server.js';
 
@@ -20,6 +20,10 @@ export const USAGE = `usage:
   charter-mcp lease <leaseId>                   free: state, paid time left, SSH address, finished output
   charter-mcp receipt <leaseId>                 free: a finished job's signed receipt (the output's SHA-256), checked
   charter-mcp extend <leaseId> <hours>          PAID, one interval each: pay the next 1 to 24 intervals
+  charter-mcp sleep <leaseId> [--wake-in <time> | --wake-at <ISO time>] [--every <time> --awake <time>]
+                                                free: stop the home and keep its disk; one paid hour then lasts 12.
+                                                A time is 30m, 8h or 7d. With no wake time, only \`wake\` wakes it
+  charter-mcp wake <leaseId>                    free: wake a sleeping home now and end its schedule
   charter-mcp publish <folder> --lease <leaseId> [--identity <ssh private key file>]
                                                 free: put a folder of static files on your home's web address over ssh
                                                 (it replaces the last publish; 20 MiB and 1000 files at most)
@@ -88,6 +92,26 @@ function extendHoursOf(value: string): number {
   return hours;
 }
 
+/** A length of time as 30m, 8h or 7d, in minutes. */
+function minutesOf(value: string | undefined, flag: string): number | undefined {
+  if (value === undefined) return undefined;
+  const m = /^([1-9]\d{0,5})([mhd])$/.exec(value);
+  if (!m) throw new UsageError(`${flag} takes a time such as 30m, 8h or 7d`);
+  return Number(m[1]) * { m: 1, h: 60, d: 1440 }[m[2] as 'm' | 'h' | 'd'];
+}
+
+function sleepAskOf(flags: Record<string, string>): SleepAsk {
+  const wakeInMinutes = minutesOf(flags['wake-in'], '--wake-in');
+  const everyMinutes = minutesOf(flags.every, '--every');
+  const awakeMinutes = minutesOf(flags.awake, '--awake');
+  return {
+    ...(wakeInMinutes !== undefined ? { wakeInMinutes } : {}),
+    ...(flags['wake-at'] !== undefined ? { wakeAt: flags['wake-at'] } : {}),
+    ...(everyMinutes !== undefined ? { everyMinutes } : {}),
+    ...(awakeMinutes !== undefined ? { awakeMinutes } : {}),
+  };
+}
+
 function referralOf(flags: Record<string, string>): string | undefined {
   if (flags.referral === undefined) return undefined;
   try {
@@ -151,12 +175,23 @@ export async function cli(argv: string[], io: CliIo): Promise<CliResult> {
         const hours = extendHoursOf(rest[1]!);
         return ok(await io.actions().extend(rest[0]!, hours));
       }
+      case 'sleep': {
+        const { rest, flags } = parse(args, ['wake-in', 'wake-at', 'every', 'awake']);
+        if (rest.length !== 1) throw new UsageError('sleep takes one leaseId');
+        return ok(await io.actions().sleep(rest[0]!, sleepAskOf(flags)));
+      }
+      case 'wake': {
+        const { rest } = parse(args, []);
+        if (rest.length !== 1) throw new UsageError('wake takes one leaseId');
+        return ok(await io.actions().wake(rest[0]!));
+      }
       // A command and not an MCP tool: it makes a local folder public, so it is typed with the folder's name.
       case 'publish': {
         const { rest, flags } = parse(args, ['lease', 'identity']);
         if (rest.length !== 1 || !flags.lease) throw new UsageError('publish takes one folder and --lease <leaseId>');
         const { lease } = (await io.actions().lease(flags.lease)) as { lease: LeaseView };
         if (lease.state !== 'running') throw new Error(`the lease is ${lease.state}, not running; nothing was sent`);
+        if (lease.asleep) throw new Error('the home is asleep; wake it first. Nothing was sent');
         // `how` is a plain ssh line only for an address that passed sshHow's checks.
         if (!lease.ssh?.how.startsWith('Plain SSH: ')) throw new Error('the lease shows no ssh address to publish through; nothing was sent');
         if (!lease.http) throw new Error('the lease has no web address; nothing was sent');
