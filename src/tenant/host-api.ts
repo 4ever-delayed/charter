@@ -35,8 +35,8 @@ export interface HostApi {
   output(leaseId: string): Promise<Buffer>;
   /** One part of result.json as the host answers it (base64 `data`). */
   outputPart(leaseId: string, part: number): Promise<OutputPart>;
-  /** The door only: turns a home lease's web address off or on at its host (`POST /v1/leases/:id/web`). */
-  web?(leaseId: string, on: boolean): Promise<void>;
+  /** The door only: turns a home lease's web address off, on, or to static files only at its host (`POST /v1/leases/:id/web`). */
+  web?(leaseId: string, on: boolean | 'static'): Promise<void>;
   /** Everything paid so far through this API. */
   spent(): Micro;
 }

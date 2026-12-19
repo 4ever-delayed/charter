@@ -32,7 +32,7 @@ import { GrantStore, readFundPublic } from './grants.js';
 import { BASE_USDC, buildSchemes, facilitatorOffersBatch, facilitatorSupportedKinds, parseClaimKey, type Schemes, type X402Config } from '../x402/seller.js';
 import { baseUsdcWallet, startSweep } from './sweep.js';
 import { unblockCommand } from './unblock.js';
-import { enforceWeb, WEB_BLOCKS_FILE, WebBlocks, webCommand } from './web-blocks.js';
+import { enforceWeb, WEB_BLOCKS_FILE, WebBlocks, webCommand, type WebState } from './web-blocks.js';
 import { hostsCommand } from './hosts-command.js';
 import { REFERRALS_FILE, ReferralStore } from './referrals.js';
 import { applyReferralOps, baseReferralSend, guardedPayouts, holdOpenIntents, PAYOUTS_FILE, PayoutLog, payoutOnce, REFERRAL_OPS_FILE, waitWhile } from './referral-payouts.js';
@@ -141,6 +141,8 @@ async function main(): Promise<void> {
   const bountiesOpenAt = bountiesRaw ? Date.parse(bountiesRaw) : undefined;
   if (bountiesOpenAt !== undefined && !Number.isFinite(bountiesOpenAt)) throw new Error(`CHARTER_BOUNTIES_OPEN_AT must be an ISO time: ${JSON.stringify(bountiesRaw)}`);
   const webBlocks = new WebBlocks(join(dataDir, WEB_BLOCKS_FILE));
+  // No full web address: blocked, or on a grant whose grantee has paid no hour. Such a home runs no public service, so it is not listed.
+  const webOff = (homeId: string): boolean => webBlocks.blocked(homeId) || grants.grantWeb(homeId) === 'static';
   const residentStore = new ResidentStore(join(dataDir, RESIDENTS_FILE));
   const firstParty = new Set(
     (env.CHARTER_FIRST_PARTY_PAYERS ?? '').split(',').map((a) => a.trim().toLowerCase()).filter((a) => a !== ''),
@@ -260,7 +262,8 @@ async function main(): Promise<void> {
     ledger,
     dataDir,
     grants,
-    webOff: (homeId) => webBlocks.blocked(homeId) || grants.grantWeb(homeId) === 'off',
+    webOff,
+    webStatic: (homeId) => !webBlocks.blocked(homeId) && grants.grantWeb(homeId) === 'static',
     residents: { store: residentStore, fetchCard, firstParty, alert: (m) => console.error(`charter-door ${m}`) },
     ...(bountiesOpenAt !== undefined ? { bounties: { store: new BountyStore(join(dataDir, BOUNTY_CLAIMS_FILE), Date.now), opensAt: bountiesOpenAt, firstParty } } : {}),
     fundOpen,
@@ -341,17 +344,17 @@ async function main(): Promise<void> {
   // while a payout run is in flight (the run applies them itself at its start; the first tick after it, the rest).
   const opsTimer = setInterval(() => void payouts.tick(), 60_000);
   opsTimer.unref();
-  // A web block or its lifting (`charter-door web block <homeId>`) reaches a running lease's host within a minute.
+  // A web block or its lifting (`charter-door web block <homeId>`), and what a grant allows, reaches a running lease's host within a minute.
   // Leases are told one after another and a host call can hang to its timeout, so a pass can outlast the minute:
   // guardedPass keeps the next tick from doubling it and repeating the same host calls alongside the first pass.
-  const webApplied = new Map<string, boolean>();
+  const webApplied = new Map<string, WebState>();
   const webPass = guardedPass(() =>
     enforceWeb({
       blocks: webBlocks,
-      leases: () => ledger.all().map((l) => ({ leaseId: l.leaseId, stopped: l.stopped, http: l.offer.home?.http === true, ...(l.homeId ? { homeId: l.homeId } : {}) })),
+      leases: () => ledger.all().map((l) => ({ leaseId: l.leaseId, stopped: l.stopped, http: l.offer.home?.http === true, staticWeb: registry.get(l.offer.hostId ?? '')?.offer?.home?.staticWeb === true, ...(l.homeId ? { homeId: l.homeId } : {}) })),
       web: async (leaseId, on) => {
         const api = apiOf(offerOfSnapshot(ledger.get(leaseId)!.offer));
-        if (!api.web) throw new Error('this host client cannot turn a web address off');
+        if (!api.web) throw new Error('this host client cannot change a web address');
         await api.web(leaseId, on);
       },
       applied: webApplied,
@@ -370,7 +373,7 @@ async function main(): Promise<void> {
       skipLiveness,
       store: residentStore,
       lease: (id) => ledger.get(id),
-      webOff: (homeId) => webBlocks.blocked(homeId) || grants.grantWeb(homeId) === 'off',
+      webOff,
       fetchCard,
       now: Date.now,
       log: (m) => console.log(`charter-door: ${m}`),

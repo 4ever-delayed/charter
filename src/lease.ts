@@ -56,11 +56,19 @@ export function isLive(l: Pick<Lease, 'state'>): boolean {
 }
 
 /**
- * A home lease the door opened with no web address (job arg WEB=0): a grant's home, or one whose address
- * the door took down. The host then serves nothing at the home's web name and leaves `access.http` out.
+ * A home lease with no web address (job arg WEB=0): one whose address the door took down, or a grant's home
+ * the door opened on a host that did not say it serves static files. The host then serves nothing at the home's web name and leaves `access.http` out.
  */
 export function webOff(l: Pick<Lease, 'job'>): boolean {
   return l.job.args.WEB === '0';
+}
+
+/**
+ * A home lease whose web address serves static files only (job arg WEB=static): a grant's home until its grantee pays
+ * an hour. The host answers from a copy of the home's published folder and never connects to the home.
+ */
+export function webStatic(l: Pick<Lease, 'job'>): boolean {
+  return l.job.args.WEB === 'static';
 }
 
 export function isHome(l: Pick<Lease, 'job'>): boolean {

@@ -1,4 +1,4 @@
-import { due, isHome, isLive, onBootFailed, onHomeRestarted, onJobExit, webOff } from '../lease.js';
+import { due, isHome, isLive, onBootFailed, onHomeRestarted, onJobExit, webOff, webStatic } from '../lease.js';
 import type { Lease } from '../types.js';
 import { isSweepDue, sweepDue, type HomeStore } from './homes.js';
 import { RunnerError, type Runner } from './runner.js';
@@ -167,6 +167,7 @@ async function tendHome(deps: LoopDeps, l: Lease): Promise<void> {
     if (access && cur?.state === 'running' && (cur.access == null || (access.onion && !cur.access.onion))) {
       // A lease with its web address off (webOff) is told of no https address.
       if (webOff(cur)) delete access.http;
+      else if (webStatic(cur) && access.http) access.http = { ...access.http, static: true };
       deps.store.put({ ...cur, access });
     }
   }
