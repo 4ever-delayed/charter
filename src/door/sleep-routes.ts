@@ -20,8 +20,10 @@ export interface SleepRoutesDeps {
   paidBy: (leaseId: string) => 'grant' | 'allowance' | undefined;
   /** Told the lease as the host answered it, so the next status read shows it. */
   seen: (leaseId: string, lease: Lease) => void;
-  /** Marks a lease as one whose paid time may have been rescaled. */
-  slept: (leaseId: string) => void;
+  /** Marks a lease as one whose paid time may have been rescaled. True when it was not marked before. */
+  slept: (leaseId: string) => boolean;
+  /** Takes that mark back: the host refused, so nothing was rescaled. */
+  notSlept: (leaseId: string) => void;
 }
 
 /**
@@ -31,6 +33,8 @@ export interface SleepRoutesDeps {
  */
 export function mountSleep(app: express.Express, d: SleepRoutesDeps): void {
   const allow = slidingLimit(d.now, SLEEP_CALLS_PER_HOUR, HOUR_MS);
+  /** The newest sleep call of a lease: an older one's refusal does not take the mark from it. */
+  const newest = new Map<string, symbol>();
 
   const handle = (call: (api: HostApi, id: string, req: express.Request, res: express.Response) => Promise<Lease> | undefined): express.RequestHandler => async (req, res) => {
     const id = d.known(req, res);
@@ -61,8 +65,18 @@ export function mountSleep(app: express.Express, d: SleepRoutesDeps): void {
     if (by === 'grant') return void res.status(409).json({ error: 'grant_home' });
     if (!api.sleep) return void res.status(409).json({ error: 'sleep_not_supported' });
     // Marked before the host is asked: an answer that is lost may still have put the home to sleep.
-    d.slept(id);
-    return api.sleep(id, { ...ask, ...(by === 'allowance' ? { allowShort: true } : {}) });
+    const first = d.slept(id);
+    const call = Symbol(id);
+    newest.set(id, call);
+    return api
+      .sleep(id, { ...ask, ...(by === 'allowance' ? { allowShort: true } : {}) })
+      .catch((e: unknown) => {
+        if (first && newest.get(id) === call && e instanceof HostError && (e.status === 404 || (e.status === 409 && (e.error === 'sleep_off' || REFUSALS.has(e.error))))) d.notSlept(id);
+        throw e;
+      })
+      .finally(() => {
+        if (newest.get(id) === call) newest.delete(id);
+      });
   }));
 
   app.post('/v1/leases/:id/wake', handle((api, id, _req, res) => {

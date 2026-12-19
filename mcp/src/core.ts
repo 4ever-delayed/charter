@@ -420,7 +420,7 @@ function viewOf(leaseId: string, l: any, now: number, stopped?: unknown): LeaseV
     paidIntervals: Number(l.paidIntervals ?? 0),
     paidThrough: iso(through),
     minutesLeft: through === undefined ? null : Math.round((through - now) / 60_000),
-    ...(l.sleep && l.sleep.phase !== 'awake' ? { asleep: { wakeAt: Number.isSafeInteger(l.sleep.wakeAt) ? iso(l.sleep.wakeAt) : null } } : {}),
+    ...(l.state === 'running' && l.sleep && l.sleep.phase !== 'awake' ? { asleep: { wakeAt: Number.isSafeInteger(l.sleep.wakeAt) ? iso(l.sleep.wakeAt) : null } } : {}),
     ...(ssh?.host ? { ssh: way(ssh) } : {}),
     ...(l.access?.onion?.host ? { onion: way(l.access.onion) } : {}),
     ...(http ? { http } : {}),

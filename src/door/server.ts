@@ -1421,7 +1421,7 @@ export function doorApp(deps: DoorDeps): express.Express {
     }
   });
 
-  if (deps.sleep) mountSleep(app, { now, known, paidBy, seen, api: (id) => deps.api(leaseOffer(id)), slept: (id) => ledger.markSlept(id) });
+  if (deps.sleep) mountSleep(app, { now, known, paidBy, seen, api: (id) => deps.api(leaseOffer(id)), slept: (id) => ledger.markSlept(id), notSlept: (id) => ledger.unmarkSlept(id) });
 
   /** A valid part kept on disk, or undefined when it is not there (or is damaged). */
   const storedPart = (id: string, part: number): OutputPart | undefined => {

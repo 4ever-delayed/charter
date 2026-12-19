@@ -184,6 +184,23 @@ test('a host answer that is not this lease is refused, and an unreachable host i
   }
 });
 
+test('a sleep the host refuses leaves no mark on the lease; one whose answer is lost does', async () => {
+  const d = await rig();
+  try {
+    const id = await d.rent(1);
+    const r = await d.req('POST', `/v1/leases/${id}/sleep`, { wakeAt: d.host.clock.t + 300 * HOUR });
+    assert.equal(r.status, 409);
+    assert.equal(r.body.error, 'not_enough_paid');
+    assert.equal(d.ledger.get(id)!.slept, undefined);
+    assert.equal((await d.req('POST', `/v1/leases/${id}/sleep`, {})).status, 200);
+    // Refused later: it did sleep before, so the mark stays.
+    assert.equal((await d.req('POST', `/v1/leases/${id}/sleep`, { wakeAt: d.host.clock.t + 300 * HOUR })).status, 409);
+    assert.equal(d.ledger.get(id)!.slept, true);
+  } finally {
+    d.close();
+  }
+});
+
 test('a home whose lease slept and then ran out can be rented again, whatever paidThrough the door last saw', async () => {
   const d = await rig();
   try {

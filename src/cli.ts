@@ -258,6 +258,7 @@ function printResult(d: CliDeps, r: RunLeaseResult, json: boolean | undefined): 
 function leaseLines(l: Lease): string[] {
   const lines = [`lease ${l.id}`, `state ${l.state}${l.closedReason ? ` (${l.closedReason})` : ''}`, `paid intervals ${l.paidIntervals}`];
   if (l.paidThrough !== undefined) lines.push(`paid through ${new Date(l.paidThrough).toISOString()}`);
+  if (l.state !== 'running') return lines;
   if (asleep(l)) lines.push(l.sleep!.wakeAt === undefined ? 'asleep until charter wake' : `asleep until ${new Date(l.sleep!.wakeAt).toISOString()}`);
   else if (l.sleep?.sleepAt !== undefined) lines.push(`sleeps again ${new Date(l.sleep.sleepAt).toISOString()}`);
   return lines;

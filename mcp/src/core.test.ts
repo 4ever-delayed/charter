@@ -369,6 +369,9 @@ test('a lease read says when a home is asleep and when it wakes, so paidThrough 
   const read = async (sleep: unknown) =>
     (await lease(fake({ [`/v1/leases/${ID}`]: { status: 200, body: { lease: { state: 'running', paidIntervals: 3, sleep } } } }), ID)).view.asleep;
   assert.deepEqual(await read({ phase: 'asleep', wakeAt: Date.UTC(2026, 11, 19, 8) }), { wakeAt: '2026-12-19T08:00:00Z' });
+  // A lease that ran out in its sleep keeps the record; it is over, not asleep.
+  const over = await lease(fake({ [`/v1/leases/${ID}`]: { status: 200, body: { lease: { state: 'closed', closedReason: 'missed_tick', paidIntervals: 3, sleep: { phase: 'asleep' } } } } }), ID);
+  assert.equal(over.view.asleep, undefined);
   assert.deepEqual(await read({ phase: 'stopping' }), { wakeAt: null });
   assert.equal(await read({ phase: 'awake', wakeAt: 1 }), undefined);
   assert.equal(await read(undefined), undefined);

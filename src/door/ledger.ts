@@ -476,9 +476,15 @@ export class DoorLedger {
   }
 
   /** The lease was asked to sleep (src/sleep.ts). */
-  markSlept(leaseId: string): void {
-    if (this.leases.get(leaseId)?.slept) return;
+  markSlept(leaseId: string): boolean {
+    if (this.leases.get(leaseId)?.slept) return false;
     this.update(leaseId, (l) => void (l.slept = true));
+    return true;
+  }
+
+  /** The mark was set for a sleep the host then refused. */
+  unmarkSlept(leaseId: string): void {
+    this.update(leaseId, (l) => void delete l.slept);
   }
 
   private update(leaseId: string, fn: (l: DoorLease) => void): void {
