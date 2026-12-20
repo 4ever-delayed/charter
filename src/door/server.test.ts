@@ -3335,12 +3335,13 @@ test('a home that already has a running lease answers 409 home_in_use before pay
 });
 
 test('POST /v1/leases takes a Rattle crate bigger than the other bodies may be, and only on a host that runs the job', async () => {
-  const prover: Offer = { ...OFFER, images: ['charter-job-rattle'], rattle: ['prove'] };
+  const prover: Offer = { ...OFFER, images: ['charter-job-rattle'], rattle: ['prove'], job: { cpu: 4, memoryMiB: 4096 } };
   const host = fakeHost();
   const d = await start(host, { offers: async () => [prover] });
   const files = { 'src/main.rt': 'fn main() {}\n' + '// x\n'.repeat(9_000) };
   try {
     assert.equal((await d.post('/v1/leases', { offerId: OFFER_ID, rattle: { files } })).status, 200);
+    assert.deepEqual(((await (await fetch(`${d.base}/v1/offers`)).json()) as { job?: unknown }[])[0]!.job, { cpu: 4, memoryMiB: 4096 });
     assert.deepEqual(host.opened, [{ image: 'charter-job-rattle', args: { FILES: JSON.stringify(files), PROVE: '1' } }]);
     assert.equal((await d.post('/v1/leases', { offerId: OFFER_ID, rattle: { files: { ...files, 'BUILD.bazel': '' } } })).status, 400);
     assert.equal((await d.post('/v1/hosts', { url: 'x'.repeat(40_000) })).status, 413);

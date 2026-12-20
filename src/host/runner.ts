@@ -283,14 +283,15 @@ export function dockerRunner(opts: {
   /** What each container gets, as the offer says (CHARTER_CPU, CHARTER_MEMORY_MIB). Default 1 CPU and 1024 MiB. */
   cpu?: number;
   memoryMiB?: number;
+  /** What a job that is not a home gets instead, as the offer's `job` says. */
+  jobSize?: { cpu: number; memoryMiB: number };
   /** Without it the host serves no homes. */
   home?: HomeRunnerOpts;
   /** How long `ready` waits for `docker info`. Default READY_TIMEOUT_MS. */
   readyTimeoutMs?: number;
 }): Runner {
   const { exec, outRoot, allow, proxy, runtime } = opts;
-  const cpus = String(opts.cpu ?? 1);
-  const memory = `${opts.memoryMiB ?? 1024}m`;
+  const homeSize = { cpu: opts.cpu ?? 1, memoryMiB: opts.memoryMiB ?? 1024 };
   const docker = (args: string[]) => exec(args, {});
   const needHome = (): HomeRunnerOpts => {
     if (!opts.home) throw new RunnerError('image_not_allowed', 'a home image');
@@ -420,10 +421,12 @@ export function dockerRunner(opts: {
         }
       }
 
+      const size = h ? homeSize : (opts.jobSize ?? homeSize);
+      const memory = `${size.memoryMiB}m`;
       const argv = [
         'create',
         '--name', cname,
-        '--cpus', cpus,
+        '--cpus', String(size.cpu),
         '--memory', memory,
         ...(profile.noSwap ? ['--memory-swap', memory] : []),
         '--pids-limit', String(profile.pidsLimit ?? 256),

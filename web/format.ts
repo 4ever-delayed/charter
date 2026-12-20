@@ -211,6 +211,8 @@ export interface PublicOffer {
   offerId: string;
   cpu: number;
   memoryMiB: number;
+  /** What a job that is not a home gets, when the host gives it another size. */
+  job?: { cpu: number; memoryMiB: number };
   intervalSeconds: number;
   /** USDC micro-units as a decimal string. */
   tickPrice: string;
@@ -293,6 +295,7 @@ export function parseOffer(o: unknown): PublicOffer | undefined {
     const home = h && pos(h.diskGiB) && pos(h.retentionDays) && pos(h.slots)
       ? { diskGiB: h.diskGiB, retentionDays: h.retentionDays, ...(pos(h.shortRetentionDays) ? { shortRetentionDays: h.shortRetentionDays } : {}), slots: h.slots, ...(typeof h.tested === 'boolean' ? { tested: h.tested } : {}), ...(h.sleep && pos(h.sleep.hoursPerPaidHour) && pos(h.sleep.places) ? { sleep: { hoursPerPaidHour: h.sleep.hoursPerPaidHour, places: h.sleep.places } } : {}) }
       : undefined;
+    const job = x.job && pos(x.job.cpu) && pos(x.job.memoryMiB) ? { cpu: x.job.cpu, memoryMiB: x.job.memoryMiB } : undefined;
     const rattle = Array.isArray(x.rattle) ? x.rattle.filter((w) => w === 'run' || w === 'prove') : [];
     const record = parseRecord((x as { record?: unknown }).record);
     return {
@@ -300,6 +303,7 @@ export function parseOffer(o: unknown): PublicOffer | undefined {
       ...(expiresAt !== undefined ? { expiresAt } : {}),
       ...(leases !== undefined ? { leases } : {}),
       ...(lastLeaseAt !== undefined ? { lastLeaseAt } : {}),
+      ...(job ? { job } : {}),
       ...(home ? { home } : {}),
       ...(rattle.length > 0 ? { rattle } : {}),
       ...(x.operator === 'independent' ? { operator: 'independent' as const } : {}),

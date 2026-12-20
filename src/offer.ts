@@ -77,6 +77,13 @@ export function offerFromJson(text: string): Offer | null {
   if (!isStringArray(c.images)) return null;
   if (typeof c.hiddenHost !== 'boolean' || typeof c.hiddenEgress !== 'boolean') return null;
 
+  let job: Offer['job'];
+  if (c.job !== undefined) {
+    const j = c.job as Record<string, unknown> | null;
+    if (typeof j !== 'object' || j === null || Array.isArray(j) || !isPositiveInt(j.cpu) || !isPositiveInt(j.memoryMiB)) return null;
+    job = { cpu: j.cpu, memoryMiB: j.memoryMiB };
+  }
+
   let home: Offer['home'];
   if (c.home !== undefined) {
     const h = c.home as Record<string, unknown> | null;
@@ -133,6 +140,7 @@ export function offerFromJson(text: string): Offer | null {
     payTo: c.payTo as `0x${string}`,
     cpu: c.cpu,
     memoryMiB: c.memoryMiB,
+    ...(job ? { job } : {}),
     intervalSeconds: c.intervalSeconds,
     firstTickGraceSeconds: c.firstTickGraceSeconds,
     tickPrice,

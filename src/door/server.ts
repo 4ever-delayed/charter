@@ -199,6 +199,7 @@ function publicOffer(o: Offer, r: HostRecord | undefined, fee: Micro, fundingWai
     offerId: offerIdOf(o),
     cpu: o.cpu,
     memoryMiB: o.memoryMiB,
+    ...(o.job ? { job: o.job } : {}),
     intervalSeconds: o.intervalSeconds,
     tickPrice: (o.tickPrice + fee).toString(),
     images: o.images,
@@ -227,7 +228,7 @@ export const RENTER_TERMS = {
   price: 'a lease keeps the tickPrice it opened at',
   refund: 'none',
   exitFee: '0',
-  perHost: 'GET /v1/offers: cpu, memoryMiB, tickPrice, home.diskGiB, home.retentionDays, home.shortRetentionDays, home.slots, home.free, home.root, home.http, home.staticWeb, home.sleep',
+  perHost: 'GET /v1/offers: cpu, memoryMiB, job.cpu, job.memoryMiB, tickPrice, home.diskGiB, home.retentionDays, home.shortRetentionDays, home.slots, home.free, home.root, home.http, home.staticWeb, home.sleep',
 } as const;
 
 /** How `GET /v1/door` tells an agent to name a referral. */

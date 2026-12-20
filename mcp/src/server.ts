@@ -415,6 +415,7 @@ export function build(o: Options, log: (line: string) => void, fetchFn: typeof f
           intervalSeconds: x.intervalSeconds,
           cpu: x.cpu,
           memoryMiB: x.memoryMiB,
+          ...(x.job ? { job: x.job } : {}),
           images: x.images,
           hiddenHost: x.hiddenHost,
           hiddenEgress: x.hiddenEgress,

@@ -40,7 +40,8 @@ rent without --offer takes the first offer in the door's ranking that runs the j
 --rattle builds, proves and runs one Rattle crate: the code in the folder's src/ and the .antt files in its specs/, proofs/
   and lemmas/ (64 files and 64 KiB at most; a research preview). --unproved builds and runs it without the proof. Only a
   host whose offer says \`rattle prove\` takes one, and it may cost more than CHARTER_MAX_TICK allows until you raise that
---home takes one SSH public key per line, --image picks the home image (charter-home by default, or charter-hermes)
+--home takes one SSH public key per line, --image picks the home image (charter-home by default, charter-hermes,
+  or charter-rattle-home with the Rattle toolchain, on a host whose images list it)
 renew pays an open lease from the host's paid count on (--from, when given, must equal that count, or nothing is paid);
   while the door says an allowance or a grant pays the lease, renew pays nothing and waits, and pays once it no longer does
 sleep stops a home, keeps its disk and port, and makes one paid hour last 12; a time is 30m, 8h or 7d. It wakes once at the
@@ -328,6 +329,7 @@ async function offersCommand(rest: string[], env: Env, d: CliDeps): Promise<numb
         o.offerId,
         `${formatUsdc(BigInt(o.tickPrice))} USDC per ${o.intervalSeconds}s tick`,
         `${o.cpu} cpu ${o.memoryMiB} MiB`,
+        ...(o.job ? [`jobs ${o.job.cpu} cpu ${o.job.memoryMiB} MiB`] : []),
         `images ${o.images.join(',')}`,
         ...(o.rattle ? [`rattle ${o.rattle.join(',')}`] : []),
         ...(o.home ? [`home ${o.home.diskGiB} GiB, ${o.home.free ?? '?'} of ${o.home.slots} free`] : []),

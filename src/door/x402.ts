@@ -39,7 +39,7 @@ export const RENT_INPUT_SCHEMA = {
       description: 'A home: a box with its own disk (home.diskGiB in the offer) kept up to 7 days after it lapses, reached by plain SSH with these keys (ssh -p <port> tenant@<host>, from the lease\'s access.ssh).',
       properties: {
         sshKeys: { type: 'array', minItems: 1, maxItems: 8, items: { type: 'string' } },
-        image: { type: 'string', enum: ['charter-home', 'charter-hermes'] },
+        image: { type: 'string', enum: ['charter-home', 'charter-hermes', 'charter-rattle-home'], description: 'Default charter-home. charter-rattle-home has the Rattle toolchain in it, only on a host whose images list it.' },
       },
       required: ['sshKeys'],
     },

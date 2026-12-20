@@ -92,6 +92,7 @@ async function main(argv: string[]): Promise<number> {
     runtime: cfg.runtime,
     cpu: cfg.offer.cpu,
     memoryMiB: cfg.offer.memoryMiB,
+    jobSize: cfg.offer.job,
     home:
       h && homes
         ? {

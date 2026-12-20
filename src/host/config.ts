@@ -60,8 +60,11 @@ export interface HostConfig {
   offer: Offer;
 }
 
-/** The least memory Rattle's own README asks for to prove a program. */
-export const RATTLE_PROVE_MIN_MIB = 16 * 1024;
+/**
+ * The least memory a `charter-job-rattle` container may have. Rattle's README asks for 16 GiB, but for a first build,
+ * which also checks the logic and the library: the image has those proved. The most any run took on 2026-12-20 was 1.9 GiB.
+ */
+export const RATTLE_PROVE_MIN_MIB = 4 * 1024;
 
 /** The door a host registers with unless CHARTER_DOOR_URL names another. */
 export const DEFAULT_DOOR_URL = 'https://charterhome.dev';
@@ -133,7 +136,7 @@ function rattleSupport(v: string | undefined, o: { images: string[]; memoryMiB: 
     throw new Error(`CHARTER_RATTLE=prove and ${RATTLE_IMAGE} in CHARTER_ALLOW_IMAGES go together: set both or neither`);
   }
   if (words.has('prove') && o.memoryMiB < RATTLE_PROVE_MIN_MIB) {
-    throw new Error(`CHARTER_RATTLE=prove needs CHARTER_MEMORY_MIB of at least ${RATTLE_PROVE_MIN_MIB}`);
+    throw new Error(`CHARTER_RATTLE=prove needs CHARTER_JOB_MEMORY_MIB (or CHARTER_MEMORY_MIB, when that is unset) of at least ${RATTLE_PROVE_MIN_MIB}`);
   }
   const support = (['run', 'prove'] as const).filter((w) => words.has(w));
   return support.length > 0 ? support : undefined;
@@ -229,7 +232,9 @@ export function loadConfig(env: Record<string, string | undefined>): HostConfig 
 
   const cpu = num(env, 'CHARTER_CPU', 1);
   const memoryMiB = num(env, 'CHARTER_MEMORY_MIB', 1024);
-  const rattle = rattleSupport(env.CHARTER_RATTLE, { images: allowImages, memoryMiB, homes: maxHomes > 0 });
+  // Jobs may get another size than homes, so a small job can run beside a large home.
+  const job = { cpu: num(env, 'CHARTER_JOB_CPU', cpu), memoryMiB: num(env, 'CHARTER_JOB_MEMORY_MIB', memoryMiB) };
+  const rattle = rattleSupport(env.CHARTER_RATTLE, { images: allowImages, memoryMiB: job.memoryMiB, homes: maxHomes > 0 });
 
   return {
     hostUrl,
@@ -254,6 +259,7 @@ export function loadConfig(env: Record<string, string | undefined>): HostConfig 
       payTo: payTo as `0x${string}`,
       cpu,
       memoryMiB,
+      ...(job.cpu !== cpu || job.memoryMiB !== memoryMiB ? { job } : {}),
       // One hour at 0.011 USDC; with the door's 0.001 fee a renter pays 0.012, about 8.64 USDC for 30 days.
       intervalSeconds: num(env, 'CHARTER_INTERVAL_SECONDS', 3600),
       firstTickGraceSeconds: FIRST_TICK_GRACE_MS / 1000,

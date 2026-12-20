@@ -18,7 +18,7 @@ export const USAGE = `usage:
                                                 Rattle reported and the program's output. --unproved skips the proof
   charter-mcp fetch <url> [url ...] [--wait N] [--referral <0x address>]
                                                 PAID, one interval: load up to five pages, print their text
-  charter-mcp rent-home <keys.pub> [--image charter-home | charter-hermes] [--referral <0x address>]
+  charter-mcp rent-home <keys.pub> [--image charter-home | charter-hermes | charter-rattle-home] [--referral <0x address>]
                                                 PAID, one interval: open a Linux home with these SSH public keys
   charter-mcp lease <leaseId>                   free: state, paid time left, SSH address, finished output
   charter-mcp receipt <leaseId>                 free: a finished job's signed receipt (the output's SHA-256), checked

@@ -267,9 +267,19 @@ test('CHARTER_RATTLE: prove goes with the job image and 16 GiB, run goes with ho
   const prove = { ...ENV, CHARTER_ALLOW_IMAGES: 'charter-job-python,charter-job-rattle', CHARTER_RATTLE: 'prove', CHARTER_MEMORY_MIB: '16384' };
   assert.deepEqual(loadConfig(prove).offer.rattle, ['prove']);
   assert.equal('rattle' in loadConfig(ENV).offer, false);
-  assert.throws(() => loadConfig({ ...prove, CHARTER_MEMORY_MIB: '8192' }), /16384/);
+  assert.deepEqual(loadConfig({ ...prove, CHARTER_MEMORY_MIB: '4096' }).offer.rattle, ['prove']);
+  assert.throws(() => loadConfig({ ...prove, CHARTER_MEMORY_MIB: '4095' }), /4096/);
+  assert.throws(() => loadConfig({ ...prove, CHARTER_JOB_MEMORY_MIB: '2048' }), /CHARTER_JOB_MEMORY_MIB/);
   assert.throws(() => loadConfig({ ...prove, CHARTER_ALLOW_IMAGES: 'charter-job-python' }), /go together/);
   assert.throws(() => loadConfig({ ...prove, CHARTER_RATTLE: '' }), /go together/);
   assert.throws(() => loadConfig({ ...ENV, CHARTER_RATTLE: 'run' }), /CHARTER_MAX_HOMES/);
   assert.throws(() => loadConfig({ ...ENV, CHARTER_RATTLE: 'verified' }), /run, prove or both/);
+});
+
+test('jobs may get another size than homes, and the offer says so only when it differs', () => {
+  const sized = loadConfig({ ...HOME_ENV, CHARTER_CPU: '8', CHARTER_MEMORY_MIB: '16384', CHARTER_JOB_CPU: '4', CHARTER_JOB_MEMORY_MIB: '4096' }).offer;
+  assert.deepEqual([sized.cpu, sized.memoryMiB, sized.job], [8, 16384, { cpu: 4, memoryMiB: 4096 }]);
+  assert.deepEqual(loadConfig({ ...HOME_ENV, CHARTER_MEMORY_MIB: '2048', CHARTER_JOB_MEMORY_MIB: '1024' }).offer.job, { cpu: 1, memoryMiB: 1024 });
+  assert.equal('job' in loadConfig(HOME_ENV).offer, false);
+  assert.throws(() => loadConfig({ ...HOME_ENV, CHARTER_JOB_CPU: '0' }), /CHARTER_JOB_CPU/);
 });

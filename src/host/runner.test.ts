@@ -1063,3 +1063,20 @@ test('the Rattle job has no network, no swap, and takes only its two args', asyn
   assert.ok(a.includes(`FILES=${args.FILES}`));
   await assert.rejects(r.create('l2', { image: 'charter-job-rattle', args: { ...args, CHARTER_RATTLE_DRIVER: '/tmp/x' } }), (e: unknown) => e instanceof RunnerError && e.code === 'arg_not_allowed');
 });
+
+test('with a job size, every job gets it and a home keeps the host size', async () => {
+  const jobSize = { cpu: 4, memoryMiB: 4096 };
+  const { exec, calls } = fake();
+  const r = dockerRunner({ exec, outRoot: await outRoot(), allow: ['charter-job-python', 'charter-job-rattle'], cpu: 8, memoryMiB: 16_384, jobSize });
+  await r.create('l1', PY);
+  await r.create('l2', { image: 'charter-job-rattle', args: { FILES: '{"src/main.rt":"fn main() {}"}', PROVE: '1' } });
+  for (const { args: a } of calls.filter((c) => c.args[0] === 'create')) {
+    assert.deepEqual([a[a.indexOf('--cpus') + 1], a[a.indexOf('--memory') + 1], a[a.indexOf('--memory-swap') + 1]], ['4', '4096m', '4096m']);
+  }
+  const t = await homeSetup();
+  const homes = dockerRunner({ exec, outRoot: join(t.root, 'out3'), allow: ['charter-home'], cpu: 8, memoryMiB: 16_384, jobSize, home: t.home });
+  await t.r.ensureHome(HOME_ID);
+  await homes.create('l3', HOME);
+  const a = calls.at(-1)!.args;
+  assert.deepEqual([a[a.indexOf('--cpus') + 1], a[a.indexOf('--memory') + 1]], ['8', '16384m']);
+});

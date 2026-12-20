@@ -14,6 +14,8 @@ export interface DoorOffer {
   offerId: string;
   cpu: number;
   memoryMiB: number;
+  /** What a job that is not a home gets, when the host gives it another size. */
+  job?: { cpu: number; memoryMiB: number };
   intervalSeconds: number;
   /** Micro-USDC, as a decimal string. */
   tickPrice: string;

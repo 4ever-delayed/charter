@@ -28,8 +28,8 @@ case ${1:-} in
     job() {
       out=$(mktemp -d -p "$work")
       chmod 777 "$out"
-      "${box[@]}" --memory "${CHARTER_MEMORY_MIB:-16384}m" --memory-swap "${CHARTER_MEMORY_MIB:-16384}m" \
-        --cpus "${CHARTER_CPU:-8}" --tmpfs /tmp:size=4g,exec -v "$out:/out" -e PROVE=1 \
+      "${box[@]}" --memory "${CHARTER_JOB_MEMORY_MIB:-4096}m" --memory-swap "${CHARTER_JOB_MEMORY_MIB:-4096}m" \
+        --cpus "${CHARTER_JOB_CPU:-4}" --tmpfs /tmp:size=4g,exec -v "$out:/out" -e PROVE=1 \
         -e "FILES=$(python3 -c 'import json, sys; print(json.dumps({"src/main.rt": sys.argv[1], "proofs/Lib.antt": sys.argv[2]}))' \
           "fn two() -> u8
     ensures { result ≡ $2 }

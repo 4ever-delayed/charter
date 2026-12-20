@@ -261,5 +261,7 @@ test('decodeOutput reads a Rattle result, and refuses a malformed one', () => {
 test('parseOffer keeps what a host does with Rattle, and only the words it knows', () => {
   const o = { offerId: 'h:o', cpu: 8, memoryMiB: 16384, intervalSeconds: 3600, tickPrice: '300000', hiddenHost: false, images: [] };
   assert.deepEqual(parseOffer({ ...o, rattle: ['prove', 'certify'] })?.rattle, ['prove']);
+  assert.deepEqual(parseOffer({ ...o, job: { cpu: 4, memoryMiB: 4096 } })?.job, { cpu: 4, memoryMiB: 4096 });
+  for (const none of [undefined, null, {}, { cpu: 4 }, { cpu: '4', memoryMiB: 4096 }]) assert.equal(parseOffer({ ...o, job: none })?.job, undefined);
   for (const none of [undefined, 'prove', [], ['certify']]) assert.equal(parseOffer({ ...o, rattle: none })?.rattle, undefined);
 });

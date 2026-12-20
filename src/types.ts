@@ -15,8 +15,11 @@ export interface Offer {
   url: string;
   /** Where the host is paid: its Base address. */
   payTo: `0x${string}`;
+  /** What each container gets: every job and home, or only homes when `job` is set. */
   cpu: number;
   memoryMiB: number;
+  /** What each job that is not a home gets, when it differs (CHARTER_JOB_CPU, CHARTER_JOB_MEMORY_MIB). */
+  job?: { cpu: number; memoryMiB: number };
   intervalSeconds: number;
   /** How long after a lease opens the host waits for its first tick. The container starts only once that tick is paid. */
   firstTickGraceSeconds: number;
