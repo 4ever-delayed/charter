@@ -4,13 +4,14 @@
 #
 #   deploy/rattle/build-image.sh /srv/rattle
 #
+# It only reads that folder; the copy it makes (3.4 GB) goes under TMPDIR.
 # First, as the user who built it, compile the library's code, which a build without proofs links:
 #   cd /srv/rattle/src/rattle && bazel build --output_groups=code //library/{core,os,access,heap,global,alloc,std}
 set -euo pipefail
 
 dir=$(realpath "${1:?usage: build-image.sh <build-compiler.sh folder>}")
 repo=$(cd "$(dirname "$0")/../.." && pwd)
-context=$(mktemp -d -p "$dir" image.XXXXXX)
+context=$(mktemp -d -t charter-rattle-image.XXXXXX)
 trap 'rm -rf "$context"' EXIT
 cp "$repo"/jobs/rattle/{Dockerfile,driver,run.py} "$context/"
 (cd "$dir/src/rattle" && sha256sum --check --quiet "$dir/evidence/compiler.sha256")
@@ -18,7 +19,7 @@ cp "$repo"/jobs/rattle/{Dockerfile,driver,run.py} "$context/"
 # Copies exactly what Bazel gave the two proof steps of tests/programs/cat, and keeps the options that are not
 # about that crate.
 python3 - "$dir" "$context/toolchain" <<'PY'
-import pathlib, re, shlex, shutil, sys
+import os, pathlib, re, shlex, shutil, sys
 base, to = pathlib.Path(sys.argv[1]), pathlib.Path(sys.argv[2])
 workspace = base / 'src/rattle'
 # Generated files are in bazel-out, and other repositories' files in external/ of the execution root.
@@ -43,9 +44,27 @@ for name in sorted(files):
     (shutil.copytree if source.is_dir() else shutil.copyfile)(source, target)
 for licence in ('LICENSE', 'NOTICE'):
     shutil.copyfile(workspace / licence, to / licence)
+shutil.copytree(workspace / 'docs', to / 'docs')
+# NOTICE names the folders that hold the licences of the projects Rattle builds on. Each is kept at its own path, with
+# those of the Rust crates and the standard library that are linked into the compiler.
+names = re.compile(r'(LICEN[CS]E|NOTICE|COPYING|COPYRIGHT|UNLICENSE)([-_.].*)?', re.I)
+def licences(source, target):
+    found = [pathlib.Path(root, f) for root, _, files_ in os.walk(source) for f in files_
+             if names.fullmatch(f) and not f.endswith(('.rt', '.rs', '.antt', '.lean'))]
+    for f in found:
+        (target / f.relative_to(source)).parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(f, target / f.relative_to(source))
+    return len(found)
+home = pathlib.Path(f'~{base.owner()}').expanduser()
+[crates] = (home / '.cargo/registry/src').iterdir()
+[rust] = (home / '.rustup/toolchains').glob('*/share/doc/rust')
+counts = [licences(base / 'src', to / 'licences'), licences(crates, to / 'licences/crates'), licences(rust, to / 'licences/rust')]
+assert all(counts), counts
+print(counts, 'licence files: source, crates, Rust')
 (to / 'rattle').chmod(0o755)
 print(f'{len(files)} files')
 PY
 chmod -R u+w,a+rX "$context"
 du -sh "$context/toolchain"
-docker build -q -t "${CHARTER_RATTLE_IMAGE:-charter-job-rattle}" "$context"
+# The host's network: on a host with charter-job-egress a build step cannot reach out from docker's own.
+docker build -q --network host -t "${CHARTER_RATTLE_IMAGE:-charter-job-rattle}" "$context"

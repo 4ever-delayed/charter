@@ -188,6 +188,11 @@ test('CHARTER_HOME_ROOT turns root homes on, only under gVisor, and the offer sa
   assert.throws(() => loadConfig({ ...HOME_ENV, CHARTER_RUNTIME: 'runc', CHARTER_HOME_ROOT: '1' }), /CHARTER_HOME_ROOT/);
 });
 
+test('charter-rattle-home alone also needs CHARTER_MAX_HOMES', () => {
+  assert.throws(() => loadConfig({ ...ENV, CHARTER_ALLOW_IMAGES: 'charter-job-python,charter-rattle-home' }), /charter-rattle-home.*CHARTER_MAX_HOMES/);
+  assert.deepEqual(loadConfig({ ...HOME_ENV, CHARTER_ALLOW_IMAGES: 'charter-rattle-home', CHARTER_RATTLE: 'run' }).offer.rattle, ['run']);
+});
+
 test('charter-hermes alone also needs CHARTER_MAX_HOMES', () => {
   assert.throws(() => loadConfig({ ...ENV, CHARTER_ALLOW_IMAGES: 'charter-job-fetch,charter-hermes' }), /CHARTER_MAX_HOMES/);
   const c = loadConfig({ ...HOME_ENV, CHARTER_ALLOW_IMAGES: 'charter-home,charter-hermes' });

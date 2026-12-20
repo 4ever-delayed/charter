@@ -8,7 +8,9 @@ export const RATTLE_IMAGE = 'charter-job-rattle';
 export const HOME_IMAGE = 'charter-home';
 /** The same box with Hermes Agent preinstalled; a home in every way, so the key set stays its identity. */
 export const HERMES_IMAGE = 'charter-hermes';
+/** The same box with Rattle's toolchain in it, to build and prove crates by hand. */
+export const RATTLE_HOME_IMAGE = 'charter-rattle-home';
 /** The images that are homes: a persistent disk and an SSH door. */
-export const HOME_IMAGES = [HOME_IMAGE, HERMES_IMAGE];
+export const HOME_IMAGES = [HOME_IMAGE, HERMES_IMAGE, RATTLE_HOME_IMAGE];
 /** Every job a renter can ask for. */
-export const JOB_IMAGES = [FETCH_IMAGE, PYTHON_IMAGE, RATTLE_IMAGE, HOME_IMAGE, HERMES_IMAGE];
+export const JOB_IMAGES = [FETCH_IMAGE, PYTHON_IMAGE, RATTLE_IMAGE, ...HOME_IMAGES];

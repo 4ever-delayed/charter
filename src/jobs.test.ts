@@ -6,7 +6,7 @@ import { rawJson } from './door-auth.js';
 import { FETCH_IMAGE, HOME_IMAGES, JOB_IMAGES, MAX_RATTLE_BYTES, MAX_RATTLE_FILES, MAX_SCRIPT_BYTES, MAX_URLS, PYTHON_IMAGE, RATTLE_IMAGE, fetchJob, homeIdOf, homeJob, isScript, jobFromBody, normalizeSshKeys, pythonJob } from './jobs.js';
 
 test('the job images are the only ones a renter can ask for', () => {
-  assert.deepEqual(JOB_IMAGES, ['charter-job-fetch', 'charter-job-python', 'charter-job-rattle', 'charter-home', 'charter-hermes']);
+  assert.deepEqual(JOB_IMAGES, ['charter-job-fetch', 'charter-job-python', 'charter-job-rattle', 'charter-home', 'charter-hermes', 'charter-rattle-home']);
   assert.deepEqual(fetchJob(['https://a.com', 'http://b.com/x?y=1']), { image: FETCH_IMAGE, args: { URLS: 'https://a.com,http://b.com/x?y=1' } });
   assert.deepEqual(pythonJob('print(1)'), { image: PYTHON_IMAGE, args: { SCRIPT: 'print(1)' } });
 });
@@ -165,7 +165,7 @@ test('jobFromBody: home.image picks the hermes image, defaults to the home, and 
   for (const image of ['charter-job-python', '', 5, null, 'charter-hermes ']) {
     assert.equal(jobFromBody({ home: { sshKeys: [ok], image } }), null, String(image));
   }
-  assert.deepEqual(HOME_IMAGES, ['charter-home', 'charter-hermes']);
+  assert.deepEqual(HOME_IMAGES, ['charter-home', 'charter-hermes', 'charter-rattle-home']);
 });
 
 test('jobFromBody: { rattle: { files, prove? } } is a Rattle job, its files sorted so one crate is one job', () => {
