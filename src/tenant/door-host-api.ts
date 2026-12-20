@@ -21,6 +21,8 @@ export interface DoorOffer {
   hiddenHost: boolean;
   expiresAt: number;
   home?: { diskGiB: number; retentionDays: number; slots: number; free?: number };
+  /** What the host does with Rattle: a Rattle job runs only where this has `prove`. */
+  rattle?: string[];
   /** The host's record; `funding: 'waiting'` while the door cannot fund it. */
   record?: { funding?: 'waiting' };
 }
