@@ -169,7 +169,7 @@ export function loadConfig(env: Record<string, string | undefined>): HostConfig 
   const maxLeases = num(env, 'CHARTER_MAX_LEASES', 1);
   const maxHomes = count(env, 'CHARTER_MAX_HOMES', 0);
   if (allowImages.some((i) => HOME_IMAGES.includes(i)) && maxHomes === 0) {
-    throw new Error('a home image (charter-home or charter-hermes) is allowed but CHARTER_MAX_HOMES is 0: set it to at least 1');
+    throw new Error(`a home image (${HOME_IMAGES.join(', ')}) is allowed but CHARTER_MAX_HOMES is 0: set it to at least 1`);
   }
   const maxSleepers = maxHomes > 0 ? count(env, 'CHARTER_HOME_SLEEP_MAX', 0) : 0;
   if (maxHomes > maxLeases) throw new Error('CHARTER_MAX_HOMES cannot exceed CHARTER_MAX_LEASES');

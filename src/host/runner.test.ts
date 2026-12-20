@@ -628,6 +628,17 @@ test('a hermes home is created with the home args and the hermes image last', as
   assert.equal(a[a.length - 1], 'charter-hermes');
 });
 
+test('a Rattle home is a home in every way: the same flags, its own system folders on the disk', async () => {
+  const t = await homeSetup(undefined, undefined, undefined, ['charter-home', 'charter-rattle-home']);
+  t.home.root = true;
+  await t.r.ensureHome(HOME_ID);
+  await t.r.create('l1', HOME);
+  const plain = t.calls.at(-1)!.args;
+  await t.r.create('l1', homeJob(normalizeSshKeys([KEY])!, 'charter-rattle-home'));
+  assert.deepEqual(t.homes.get(HOME_ID)?.sys, ['charter-home', 'charter-rattle-home']);
+  assert.deepEqual(t.calls.at(-1)!.args, plain.map((a) => (a === 'charter-home' ? 'charter-rattle-home' : a.replace('sys/charter-home/', 'sys/charter-rattle-home/'))).map((a, i) => (plain[i - 1] === '--network' ? 'charter-home' : a)));
+});
+
 test('a hermes home on a host that allows only charter-home is image_not_allowed', async () => {
   const t = await homeSetup();
   await t.r.ensureHome(HOME_ID);

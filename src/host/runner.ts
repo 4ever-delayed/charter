@@ -3,7 +3,7 @@ import { randomBytes } from 'node:crypto';
 import { access, chmod, lstat, mkdir, open, rename, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { Exec } from '../exec.js';
-import { FETCH_IMAGE, HERMES_IMAGE, HOME_IMAGE, homeIdOf, MAX_RATTLE_BYTES, MAX_SCRIPT_BYTES, normalizeSshKeys, PYTHON_IMAGE, RATTLE_IMAGE } from '../jobs.js';
+import { FETCH_IMAGE, HOME_IMAGES, homeIdOf, MAX_RATTLE_BYTES, MAX_SCRIPT_BYTES, normalizeSshKeys, PYTHON_IMAGE, RATTLE_IMAGE } from '../jobs.js';
 import type { HomeAccess, JobSpec } from '../types.js';
 import { onionHostname, publishHiddenService, retireHiddenService, type AnonDeps } from './anon.js';
 import {
@@ -189,9 +189,8 @@ export const JOB_PROFILES: Record<string, JobProfile> = {
     // The build writes under /tmp, which is memory: it counts against the container's own limit.
     flags: ['--tmpfs', '/tmp:size=4g,exec', '--ulimit', 'fsize=2147483648', '-e', `CHARTER_WALL_SECONDS=${PYTHON_WALL_SECONDS}`],
   },
-  [HOME_IMAGE]: HOME_PROFILE,
-  // The same box under a second name: one profile keeps the two images from drifting.
-  [HERMES_IMAGE]: HOME_PROFILE,
+  // One profile for every home image, so they cannot drift apart.
+  ...Object.fromEntries(HOME_IMAGES.map((image) => [image, HOME_PROFILE])),
 };
 
 function profileFor(image: string, allowArgs?: string[]): JobProfile {
