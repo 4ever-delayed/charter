@@ -5,7 +5,8 @@ import { fileURLToPath } from 'node:url';
 import express, { type Response as ExpressResponse } from 'express';
 import { HostError, type HostApi, type OpenResult, type OutputPart, type TickResult } from '../tenant/host-api.js';
 import { LARGE_MAX_TICK } from './config.js';
-import { JOB_IMAGES, homeIdOf, isHomeImage, jobFromBody } from '../jobs.js';
+import { JOB_IMAGES, homeIdOf, isHomeImage, jobFromBody, RATTLE_IMAGE } from '../jobs.js';
+import { RATTLE_HOME_IMAGE } from '../images.js';
 import { ALLOWED_MOVES as ALLOWANCE_MOVES, KEEP_HOME_FROM_HOURS, BadMove as AllowanceBadMove, LIVE_STATES as ALLOWANCE_LIVE, billerView, personMessage, ownerView as allowanceOwnerView, pageView as allowancePageView, validatePermission, validateRequest as validateAllowanceRequest, type AllowanceState, type AllowanceStore, type EndReason } from './allowances.js';
 import { mountMcp } from './mcp.js';
 import { claimPeriod, isRecurring, nextPeriodOpensAt, proofReused, publicRecurring, RECURRING_BOUNTIES, recurringChecks, recurringRefusal, type RecurringId } from './recurring.js';
@@ -434,7 +435,8 @@ export function doorApp(deps: DoorDeps): express.Express {
   /**
    * The offer a rent body opens on, and its job (null for an empty body: a probe, priced at the default).
    * A home goes to the host that holds it (pinnedOffer). Else a named offerId must be listed; with none, the
-   * first offer that runs the job as rankOffers orders them.
+   * first offer that runs the job as rankOffers orders them. That is never a large host's (CHARTER_LARGE_HOSTS) unless
+   * the job needs Rattle: a renter who names no offer must not land on its price because the others are hidden.
    */
   const pickRentOffer = (list: Offer[], body: unknown): { offer: Offer; job: JobSpec | null } | 'bad_request' | 'not_found' | 'image_not_offered' | 'home_host_gone' => {
     if (body !== undefined && (typeof body !== 'object' || body === null || Array.isArray(body))) return 'bad_request';
@@ -454,7 +456,7 @@ export function doorApp(deps: DoorDeps): express.Express {
     if (pinned) return { offer: pinned, job };
     if (named) return { offer: named, job };
     const fits = rankOffers(
-      open.filter((o) => !job || o.images.includes(job.image)),
+      open.filter((o) => (job?.image === RATTLE_IMAGE || job?.image === RATTLE_HOME_IMAGE || !deps.largeHosts?.has(o.hostId)) && (!job || o.images.includes(job.image))),
       registry,
       { home: homeOf(job) !== undefined, waiting },
     );

@@ -2225,6 +2225,25 @@ test('rent: with no offerId the door picks the cheapest listed offer that carrie
   }
 });
 
+test('rent: a large host is picked without an offerId for Rattle only, and by name for anything it runs', async () => {
+  const large: Offer = { ...OFFER, hostId: 'cd'.repeat(32), id: 'big', tickPrice: 300_000n, images: ['charter-job-fetch', 'charter-job-rattle'], rattle: ['prove'] };
+  const d = await start(fakeHost(), { offers: async () => [large], largeHosts: new Set([large.hostId]), registry: listedRegistry(mkdtempSync(join(tmpdir(), 'charter-large-')), [large.hostId]) });
+  try {
+    assert.equal((await d.post('/v1/rent', { urls: URLS })).status, 404);
+    assert.deepEqual(d.settled, []);
+    assert.equal((await d.post('/v1/rent', { rattle: { files: { 'src/main.rt': 'fn main() {}' } } })).status, 200);
+    assert.deepEqual(d.settled.map((s) => s.price), [300_000n]);
+  } finally {
+    d.close();
+  }
+  const d2 = await start(fakeHost(), { offers: async () => [large], largeHosts: new Set([large.hostId]), registry: listedRegistry(mkdtempSync(join(tmpdir(), 'charter-large-')), [large.hostId]) });
+  try {
+    assert.equal((await d2.post('/v1/rent', { offerId: `${large.hostId}:big`, urls: URLS })).status, 200);
+  } finally {
+    d2.close();
+  }
+});
+
 test('rent: a bad body, an unknown offer or an image the offer lacks is refused before the gate with no host call', async () => {
   const host = fakeHost();
   const d = await start(host);
