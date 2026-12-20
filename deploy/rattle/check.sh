@@ -21,29 +21,34 @@ case ${1:-} in
     [ "$got" = hello ] || die "the program answered '$got'"
     ;;
   prove)
-    out=$(mktemp -d)
-    trap 'rm -rf "$out"' EXIT
-    chmod 777 "$out"
-    # job <what is expected> <main.rt>: the second crate claims something false and must not be called proved.
+    work=$(mktemp -d)
+    trap 'rm -rf "$work"' EXIT
+    # job <what is expected> <what two() claims to return>: the same crate and proof each time, so only the claim
+    # decides. The false one must not be called proved, and must fail on its own goal and not on something else.
     job() {
-      rm -f "$out"/*
+      out=$(mktemp -d -p "$work")
+      chmod 777 "$out"
       "${box[@]}" --memory "${CHARTER_MEMORY_MIB:-16384}m" --memory-swap "${CHARTER_MEMORY_MIB:-16384}m" \
         --cpus "${CHARTER_CPU:-8}" --tmpfs /tmp:size=4g,exec -v "$out:/out" -e PROVE=1 \
-        -e "FILES=$(python3 -c 'import json, sys; print(json.dumps({"src/main.rt": sys.argv[1]}))' "$2")" \
-        charter-job-rattle || die "the job wrapper failed: $(cat "$out/error.txt" 2>/dev/null)"
-      status=$(python3 -c 'import json, sys; r = json.load(open(sys.argv[1])); print(r["status"]); print(r["log"], file=sys.stderr)' "$out/result.json")
-      [ "$status" = "$1" ] || die "expected $1, the job said $status"
-    }
-    job proved 'fn main() {}'
-    job failed 'fn two() -> u8
-    ensures { result ≡ 3 }
+        -e "FILES=$(python3 -c 'import json, sys; print(json.dumps({"src/main.rt": sys.argv[1], "proofs/Lib.antt": sys.argv[2]}))' \
+          "fn two() -> u8
+    ensures { result ≡ $2 }
 {
     2
 }
 
 fn main() {
     two();
-}'
+}
+" "pub from Rattle.core.specs.Lemmas.Auto use auto as default_tactic
+")" charter-job-rattle || die "the job wrapper failed: $(cat "$out/error.txt" 2>/dev/null)"
+      python3 -c 'import json, sys; r = json.load(open(sys.argv[1])); print(r["log"], file=sys.stderr)
+want, claim = sys.argv[2:]
+ok = r["status"] == want and (want == "proved" and r["run"]["exitCode"] == 0 or want == "failed" and f"result ≡ {claim}" in r["log"])
+sys.exit(0 if ok else "the job said " + r["status"])' "$out/result.json" "$1" "$2" || die "expected $1 for a claim of $2"
+    }
+    job proved 2
+    job failed 3
     ;;
   *) die "usage: check.sh run <program> | prove" ;;
 esac
