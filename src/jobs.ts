@@ -1,12 +1,16 @@
 import { createHash } from 'node:crypto';
-import { FETCH_IMAGE, HERMES_IMAGE, HOME_IMAGE, HOME_IMAGES, JOB_IMAGES, PYTHON_IMAGE } from './images.js';
+import { FETCH_IMAGE, HERMES_IMAGE, HOME_IMAGE, HOME_IMAGES, JOB_IMAGES, PYTHON_IMAGE, RATTLE_IMAGE } from './images.js';
 import type { JobSpec } from './types.js';
 
-export { FETCH_IMAGE, HERMES_IMAGE, HOME_IMAGE, HOME_IMAGES, JOB_IMAGES, PYTHON_IMAGE };
+export { FETCH_IMAGE, HERMES_IMAGE, HOME_IMAGE, HOME_IMAGES, JOB_IMAGES, PYTHON_IMAGE, RATTLE_IMAGE };
 
 export const MAX_URLS = 5;
 /** Largest script the python job takes. Keeps the open request small. */
 export const MAX_SCRIPT_BYTES = 8 * 1024;
+
+/** Most files a Rattle crate may have, and the largest crate, as the JSON the job is handed. */
+export const MAX_RATTLE_FILES = 64;
+export const MAX_RATTLE_BYTES = 64 * 1024;
 
 export const MAX_SSH_KEYS = 8;
 /** Longest single key line. Fits a 4096-bit RSA key and keeps the open request small. */
@@ -96,6 +100,41 @@ export function isScript(v: unknown): v is string {
   return typeof v === 'string' && v.trim() !== '' && !v.includes('\0') && Buffer.byteLength(v, 'utf8') <= MAX_SCRIPT_BYTES;
 }
 
+/**
+ * A file a renter may send in a Rattle crate: code under src/, and AnTT under specs/, proofs/ or lemmas/. Never a
+ * build file: Rattle does not defend against a hostile one, so the job writes its own.
+ */
+const RATTLE_PATH = /^(?:src\/(?:[A-Za-z0-9_]+\/){0,6}[A-Za-z0-9_]+\.(?:rt|rs)|(?:specs|proofs|lemmas)\/(?:[A-Za-z0-9_]+\/){0,6}[A-Za-z0-9_]+\.antt)$/;
+
+export interface RattleRequest {
+  files: Record<string, string>;
+  prove: boolean;
+}
+
+/** A Rattle crate the job will take, or null. It has one root, src/main.rt or src/main.rs. `prove` is true unless it says false. */
+export function rattleRequest(v: unknown): RattleRequest | null {
+  if (typeof v !== 'object' || v === null || Array.isArray(v)) return null;
+  const { files, prove = true, ...rest } = v as Record<string, unknown>;
+  if (Object.keys(rest).length > 0 || typeof prove !== 'boolean') return null;
+  if (typeof files !== 'object' || files === null || Array.isArray(files)) return null;
+  const entries = Object.entries(files as Record<string, unknown>);
+  if (entries.length < 1 || entries.length > MAX_RATTLE_FILES) return null;
+  // A disk that ignores case would fold two such names into one file.
+  if (new Set(entries.map(([p]) => p.toLowerCase())).size !== entries.length) return null;
+  for (const [path, text] of entries) {
+    if (!RATTLE_PATH.test(path) || typeof text !== 'string' || text.includes('\0')) return null;
+  }
+  const roots = ['src/main.rt', 'src/main.rs'].filter((p) => Object.hasOwn(files, p));
+  if (roots.length !== 1) return null;
+  const sorted = Object.fromEntries(entries.sort(([a], [b]) => (a < b ? -1 : 1))) as Record<string, string>;
+  if (Buffer.byteLength(JSON.stringify(sorted), 'utf8') > MAX_RATTLE_BYTES) return null;
+  return { files: sorted, prove };
+}
+
+export function rattleJob(r: RattleRequest): JobSpec {
+  return { image: RATTLE_IMAGE, args: { FILES: JSON.stringify(r.files), PROVE: r.prove ? '1' : '0' } };
+}
+
 export function fetchJob(urls: string[]): JobSpec {
   return { image: FETCH_IMAGE, args: { URLS: urls.join(',') } };
 }
@@ -114,16 +153,20 @@ export function homeJob(normalized: string[], image: string = HOME_IMAGE): JobSp
 
 /**
  * The job a renter's request body asks for: `{ urls: string[] }` for a fetch, `{ python: { script } }` for a
- * script, `{ home: { sshKeys: string[], image? } }` for a home (image is one of the home images, default charter-home). Exactly one of the three. Null when none is well formed.
+ * script, `{ rattle: { files, prove? } }` for a Rattle crate, `{ home: { sshKeys: string[], image? } }` for a home (image is one of the home images, default charter-home). Exactly one of the four. Null when none is well formed.
  */
-export function jobFromBody(body: { urls?: unknown; python?: unknown; home?: unknown }): JobSpec | null {
-  const { urls, python, home } = body;
-  if ([urls, python, home].filter((x) => x !== undefined).length > 1) return null;
+export function jobFromBody(body: { urls?: unknown; python?: unknown; rattle?: unknown; home?: unknown }): JobSpec | null {
+  const { urls, python, rattle, home } = body;
+  if ([urls, python, rattle, home].filter((x) => x !== undefined).length > 1) return null;
   if (home !== undefined) {
     if (typeof home !== 'object' || home === null || Array.isArray(home)) return null;
     const { sshKeys, image = HOME_IMAGE } = home as { sshKeys?: unknown; image?: unknown };
     const keys = normalizeSshKeys(sshKeys);
     return keys && isHomeImage(image) ? homeJob(keys, image) : null;
+  }
+  if (rattle !== undefined) {
+    const r = rattleRequest(rattle);
+    return r && rattleJob(r);
   }
   if (urls !== undefined) {
     if (!Array.isArray(urls) || urls.length < 1 || urls.length > MAX_URLS || !urls.every(isUrl)) return null;

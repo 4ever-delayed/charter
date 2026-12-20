@@ -13,7 +13,7 @@ function leaseIdOfPath(path: string): string {
   return /^\/v1\/leases\/([^/]+)\/ticks\/?$/.exec(path)?.[1] ?? '';
 }
 
-/** The body `POST /v1/rent` takes: the body of `POST /v1/leases`, with `offerId` optional. One of urls, python, home. */
+/** The body `POST /v1/rent` takes: the body of `POST /v1/leases`, with `offerId` optional. One of urls, python, rattle, home. */
 export const RENT_INPUT_SCHEMA = {
   type: 'object',
   properties: {
@@ -23,6 +23,15 @@ export const RENT_INPUT_SCHEMA = {
       description: 'A python job: the script runs once with NumPy and no network; stdout, stderr and the exit code come back.',
       properties: { script: { type: 'string', maxLength: 8192 } },
       required: ['script'],
+    },
+    rattle: {
+      type: 'object',
+      description: 'A Rattle job, on an offer whose rattle list has prove: builds one crate of Anthropic\'s Rattle language with no network, proves it unless prove is false, runs it, and returns the verdict Rattle reported, its axioms, the log and the x86-64 Linux program. Rattle is a research preview: a verdict is not a security guarantee.',
+      properties: {
+        files: { type: 'object', description: 'Path to text, 64 files and 64 KiB in all: src/*.rt or .rs with one root (src/main.rt or src/main.rs), and .antt under specs/, proofs/ or lemmas/. No build files.', additionalProperties: { type: 'string' } },
+        prove: { type: 'boolean', description: 'Default true.' },
+      },
+      required: ['files'],
     },
     urls: { type: 'array', minItems: 1, maxItems: 5, items: { type: 'string', description: 'An http or https URL.' }, description: 'A fetch job: each page loaded in a headless browser (through a hidden exit on an offer with hiddenEgress).' },
     home: {

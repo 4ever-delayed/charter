@@ -1,4 +1,4 @@
-import type { Micro, Offer } from './types.js';
+import type { Micro, Offer, RattleSupport } from './types.js';
 
 /** A host's offer as JSON (what `GET /v1/offer` answers): bigint prices as decimal strings. */
 export function offerToJson(o: Offer): string {
@@ -110,6 +110,15 @@ export function offerFromJson(text: string): Offer | null {
     }
   }
 
+  // Optional: what the host does with Rattle. An unknown word is not a well-formed offer.
+  let rattle: RattleSupport[] | undefined;
+  if (c.rattle !== undefined) {
+    const words = c.rattle;
+    if (!isStringArray(words) || words.length < 1 || new Set(words).size !== words.length) return null;
+    if (!words.every((w): w is RattleSupport => w === 'run' || w === 'prove')) return null;
+    rattle = words;
+  }
+
   // Optional: the operator's X handle, no '@'. A malformed one is not a well-formed offer.
   let xHandle: string | undefined;
   if (c.xHandle !== undefined) {
@@ -134,6 +143,7 @@ export function offerFromJson(text: string): Offer | null {
     hiddenEgress: c.hiddenEgress,
     expiresAt: c.expiresAt,
     ...(home ? { home } : {}),
+    ...(rattle ? { rattle } : {}),
     ...(xHandle !== undefined ? { xHandle } : {}),
   };
 }

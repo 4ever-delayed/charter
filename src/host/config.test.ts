@@ -257,3 +257,14 @@ test('CHARTER_HOME_SLEEP_MAX: sleep is off unless set, and the offer says it onl
   assert.throws(() => loadConfig({ ...env, CHARTER_HOME_SLEEP_MAX: 'yes' }), /CHARTER_HOME_SLEEP_MAX/);
   assert.equal(loadConfig({ ...ENV, CHARTER_HOME_SLEEP_MAX: '4' }).maxSleepers, 0, 'no homes, no sleep');
 });
+
+test('CHARTER_RATTLE: prove goes with the job image and 16 GiB, run goes with homes, and the offer says so', () => {
+  const prove = { ...ENV, CHARTER_ALLOW_IMAGES: 'charter-job-python,charter-job-rattle', CHARTER_RATTLE: 'prove', CHARTER_MEMORY_MIB: '16384' };
+  assert.deepEqual(loadConfig(prove).offer.rattle, ['prove']);
+  assert.equal('rattle' in loadConfig(ENV).offer, false);
+  assert.throws(() => loadConfig({ ...prove, CHARTER_MEMORY_MIB: '8192' }), /16384/);
+  assert.throws(() => loadConfig({ ...prove, CHARTER_ALLOW_IMAGES: 'charter-job-python' }), /go together/);
+  assert.throws(() => loadConfig({ ...prove, CHARTER_RATTLE: '' }), /go together/);
+  assert.throws(() => loadConfig({ ...ENV, CHARTER_RATTLE: 'run' }), /CHARTER_MAX_HOMES/);
+  assert.throws(() => loadConfig({ ...ENV, CHARTER_RATTLE: 'verified' }), /run, prove or both/);
+});

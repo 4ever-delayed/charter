@@ -133,3 +133,10 @@ test('an offer carries home.staticWeb, only as true', () => {
   assert.equal('staticWeb' in offerFromJson(offerToJson(offer({ home })))!.home!, false);
   assert.equal(offerFromJson(json({ home: { ...home, staticWeb: 'yes' } })), null);
 });
+
+test('rattle round-trips, is absent when unset, and an unknown or repeated word is not an offer', () => {
+  const o = offer({ rattle: ['run', 'prove'] });
+  assert.deepEqual(offerFromJson(offerToJson(o)), o);
+  assert.equal('rattle' in offerFromJson(json({}))!, false);
+  for (const rattle of [[], ['certified'], ['run', 'run'], 'run', [1], null]) assert.equal(offerFromJson(json({ rattle })), null, JSON.stringify(rattle));
+});

@@ -90,6 +90,8 @@ async function main(argv: string[]): Promise<number> {
     proxy: cfg.proxy,
     jobDns: cfg.jobDns,
     runtime: cfg.runtime,
+    cpu: cfg.offer.cpu,
+    memoryMiB: cfg.offer.memoryMiB,
     home:
       h && homes
         ? {

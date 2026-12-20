@@ -52,7 +52,7 @@ test('F-C3: create emits docker create (nothing runs yet) with the limits, the o
     );
   has('--name', 'charter-l1');
   has('--cpus', '1');
-  has('--memory', '1g');
+  has('--memory', '1024m');
   has('--pids-limit', '256');
   has('--read-only');
   has('--tmpfs', '/tmp');
@@ -215,8 +215,8 @@ test('the python job keeps the v1 limits and adds a capped /tmp, no swap and a p
   const has = (...seq: string[]) =>
     assert.ok(a.some((_, i) => seq.every((s, j) => a[i + j] === s)), `argv missing ${seq.join(' ')}: ${a.join(' ')}`);
   has('--cpus', '1');
-  has('--memory', '1g');
-  has('--memory-swap', '1g');
+  has('--memory', '1024m');
+  has('--memory-swap', '1024m');
   has('--pids-limit', '256');
   has('--read-only');
   has('--cap-drop', 'ALL');
@@ -1028,4 +1028,27 @@ test('web domain: homeAccess carries the home\'s https address', async () => {
     ssh: { host: PUBLIC_IP, port: 22000, user: 'tenant' },
     http: { url: `https://h${HOME_ID}.${WEB_DOMAIN}`, port: 8080 },
   });
+});
+
+test('a container gets the CPUs and memory the offer advertises, and the python job still no swap', async () => {
+  const { exec, calls } = fake();
+  const r = dockerRunner({ exec, outRoot: await outRoot(), allow: ['charter-job-python'], cpu: 8, memoryMiB: 16_384 });
+  await r.create('l1', PY);
+  const a = calls[0]!.args;
+  assert.equal(a[a.indexOf('--cpus') + 1], '8');
+  assert.equal(a[a.indexOf('--memory') + 1], '16384m');
+  assert.equal(a[a.indexOf('--memory-swap') + 1], '16384m');
+});
+
+test('the Rattle job has no network, no swap, and takes only its two args', async () => {
+  const { exec, calls } = fake();
+  const r = dockerRunner({ exec, outRoot: await outRoot(), allow: ['charter-job-rattle'], memoryMiB: 16_384, runtime: 'runsc' });
+  const args = { FILES: '{"src/main.rt":"fn main() {}"}', PROVE: '1' };
+  await r.create('l1', { image: 'charter-job-rattle', args });
+  const a = calls[0]!.args;
+  assert.equal(a[a.indexOf('--network') + 1], 'none');
+  assert.equal(a[a.indexOf('--memory-swap') + 1], '16384m');
+  assert.equal(a[a.indexOf('--runtime') + 1], 'runsc');
+  assert.ok(a.includes(`FILES=${args.FILES}`));
+  await assert.rejects(r.create('l2', { image: 'charter-job-rattle', args: { ...args, CHARTER_RATTLE_DRIVER: '/tmp/x' } }), (e: unknown) => e instanceof RunnerError && e.code === 'arg_not_allowed');
 });

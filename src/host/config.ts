@@ -1,10 +1,10 @@
 import { join } from 'node:path';
 import { FIRST_TICK_GRACE_MS } from '../lease.js';
-import { HOME_IMAGES } from '../jobs.js';
+import { HOME_IMAGES, RATTLE_IMAGE } from '../jobs.js';
 import { hostIdOf, normalizeHostUrl } from '../door/hosts.js';
 import { parseXHandle } from '../door/optin-codes.js';
 import { SLEEP_HOURS_PER_PAID_HOUR } from '../sleep.js';
-import type { Micro, Offer } from '../types.js';
+import type { Micro, Offer, RattleSupport } from '../types.js';
 import { HOME_DISK_GIB, HOME_DISK_GIB_MAX, HOME_RETENTION_MS, HOME_SHORT_RETENTION_MS } from './homes.js';
 
 export interface HostConfig {
@@ -59,6 +59,9 @@ export interface HostConfig {
   /** The base offer. `expiresAt` is 0 here; `GET /v1/offer` sets it on each answer. */
   offer: Offer;
 }
+
+/** The least memory Rattle's own README asks for to prove a program. */
+export const RATTLE_PROVE_MIN_MIB = 16 * 1024;
 
 /** The door a host registers with unless CHARTER_DOOR_URL names another. */
 export const DEFAULT_DOOR_URL = 'https://charterhome.dev';
@@ -116,6 +119,24 @@ function publicIPv4(v: string): boolean {
   if (a === 203 && b === 0 && c === 113) return false;
   if (a >= 224) return false;
   return true;
+}
+
+/**
+ * CHARTER_RATTLE: what this host says it does with Rattle, as `run`, `prove` or both. The operator's word, checked for
+ * sense: `prove` goes with the job's image and enough memory, `run` with homes.
+ */
+function rattleSupport(v: string | undefined, o: { images: string[]; memoryMiB: number; homes: boolean }): RattleSupport[] | undefined {
+  const words = new Set((v ?? '').split(',').map((s) => s.trim().toLowerCase()).filter(Boolean));
+  for (const w of words) if (w !== 'run' && w !== 'prove') throw new Error('CHARTER_RATTLE takes run, prove or both, comma-separated');
+  if (words.has('run') && !o.homes) throw new Error('CHARTER_RATTLE=run is about homes: set CHARTER_MAX_HOMES');
+  if (words.has('prove') !== o.images.includes(RATTLE_IMAGE)) {
+    throw new Error(`CHARTER_RATTLE=prove and ${RATTLE_IMAGE} in CHARTER_ALLOW_IMAGES go together: set both or neither`);
+  }
+  if (words.has('prove') && o.memoryMiB < RATTLE_PROVE_MIN_MIB) {
+    throw new Error(`CHARTER_RATTLE=prove needs CHARTER_MEMORY_MIB of at least ${RATTLE_PROVE_MIN_MIB}`);
+  }
+  const support = (['run', 'prove'] as const).filter((w) => words.has(w));
+  return support.length > 0 ? support : undefined;
 }
 
 export function loadConfig(env: Record<string, string | undefined>): HostConfig {
@@ -206,6 +227,10 @@ export function loadConfig(env: Record<string, string | undefined>): HostConfig 
   // Optional: the operator's X handle. Serving it in the offer is this host's half of agreeing to be named on X.
   const xHandle = parseXHandle(env.CHARTER_HOST_X_HANDLE, 'CHARTER_HOST_X_HANDLE');
 
+  const cpu = num(env, 'CHARTER_CPU', 1);
+  const memoryMiB = num(env, 'CHARTER_MEMORY_MIB', 1024);
+  const rattle = rattleSupport(env.CHARTER_RATTLE, { images: allowImages, memoryMiB, homes: maxHomes > 0 });
+
   return {
     hostUrl,
     payTo: payTo as `0x${string}`,
@@ -227,8 +252,8 @@ export function loadConfig(env: Record<string, string | undefined>): HostConfig 
       hostId: hostIdOf(hostUrl),
       url: hostUrl,
       payTo: payTo as `0x${string}`,
-      cpu: num(env, 'CHARTER_CPU', 1),
-      memoryMiB: num(env, 'CHARTER_MEMORY_MIB', 1024),
+      cpu,
+      memoryMiB,
       // One hour at 0.011 USDC; with the door's 0.001 fee a renter pays 0.012, about 8.64 USDC for 30 days.
       intervalSeconds: num(env, 'CHARTER_INTERVAL_SECONDS', 3600),
       firstTickGraceSeconds: FIRST_TICK_GRACE_MS / 1000,
@@ -243,6 +268,7 @@ export function loadConfig(env: Record<string, string | undefined>): HostConfig 
       ...(maxHomes > 0
         ? { home: { diskGiB: home?.diskGib ?? HOME_DISK_GIB, retentionDays: HOME_RETENTION_MS / 86_400_000, shortRetentionDays: HOME_SHORT_RETENTION_MS / 86_400_000, slots: maxHomes, ...(home?.root ? { root: true as const } : {}), ...(home?.webDomain ? { http: true as const, staticWeb: true as const } : {}), ...(maxSleepers > 0 ? { sleep: { hoursPerPaidHour: SLEEP_HOURS_PER_PAID_HOUR, places: maxSleepers } } : {}) } }
         : {}),
+      ...(rattle !== undefined ? { rattle } : {}),
       ...(xHandle !== undefined ? { xHandle } : {}),
     },
   };

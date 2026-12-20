@@ -2472,7 +2472,7 @@ test('GET /openapi.json requires a job for POST /v1/leases and lists its errors'
     const post = doc.paths['/v1/leases']!.post!;
     const body = post.requestBody!.content['application/json'].schema;
     assert.ok(body.required!.includes('offerId'));
-    assert.deepEqual(body.oneOf, [{ required: ['python'] }, { required: ['urls'] }, { required: ['home'] }]);
+    assert.deepEqual(body.oneOf, [{ required: ['python'] }, { required: ['rattle'] }, { required: ['urls'] }, { required: ['home'] }]);
     for (const code of ['200', '400', '404', '409', '429', '502', '503']) assert.ok(post.responses[code], `POST /v1/leases documents ${code}`);
     const props = post.responses['200']!.content['application/json'].schema.properties!;
     for (const f of ['leaseId', 'state', 'closedReason', 'error', 'referral']) assert.ok(props[f], `leases 200 carries ${f}`);
@@ -3331,5 +3331,26 @@ test('a home that already has a running lease answers 409 home_in_use before pay
     assert.equal(((await r.json()) as { error: string }).error, 'home_in_use');
   } finally {
     await d2.close();
+  }
+});
+
+test('POST /v1/leases takes a Rattle crate bigger than the other bodies may be, and only on a host that runs the job', async () => {
+  const prover: Offer = { ...OFFER, images: ['charter-job-rattle'], rattle: ['prove'] };
+  const host = fakeHost();
+  const d = await start(host, { offers: async () => [prover] });
+  const files = { 'src/main.rt': 'fn main() {}\n' + '// x\n'.repeat(9_000) };
+  try {
+    assert.equal((await d.post('/v1/leases', { offerId: OFFER_ID, rattle: { files } })).status, 200);
+    assert.deepEqual(host.opened, [{ image: 'charter-job-rattle', args: { FILES: JSON.stringify(files), PROVE: '1' } }]);
+    assert.equal((await d.post('/v1/leases', { offerId: OFFER_ID, rattle: { files: { ...files, 'BUILD.bazel': '' } } })).status, 400);
+    assert.equal((await d.post('/v1/hosts', { url: 'x'.repeat(40_000) })).status, 413);
+  } finally {
+    d.close();
+  }
+  const d2 = await start(fakeHost());
+  try {
+    assert.deepEqual(await (await d2.post('/v1/leases', { offerId: OFFER_ID, rattle: { files } })).json(), { error: 'image_not_offered' });
+  } finally {
+    d2.close();
   }
 });

@@ -1,6 +1,12 @@
 /** USDC micro-units (6 decimals): 1000n is 0.001 USDC. */
 export type Micro = bigint;
 
+/**
+ * What a host does with Rattle (github.com/anthropics/rattle), which runs on x86-64 Linux only.
+ * `run`: a compiled Rattle program runs in its homes. `prove`: it runs the `charter-job-rattle` job.
+ */
+export type RattleSupport = 'run' | 'prove';
+
 export interface Offer {
   id: string;
   /** sha256 hex of the host's normalized URL (hostIdOf): the 64 hex of every `offerId` the door lists for it. */
@@ -28,6 +34,8 @@ export interface Offer {
   /** `sleep`: the host lets up to `places` homes sleep, where one paid hour keeps a home asleep `hoursPerPaidHour` hours. */
   /** `http`: homes have a public https address. `staticWeb`: the host can also serve a home's files itself (WEB=static). */
   home?: { diskGiB: number; retentionDays: number; shortRetentionDays?: number; slots: number; free?: number; root?: true; http?: true; staticWeb?: true; sleep?: { hoursPerPaidHour: number; places: number } };
+  /** What the host does with Rattle (CHARTER_RATTLE). Absent: nothing is promised. */
+  rattle?: RattleSupport[];
   /** The operator's X handle, no '@' (CHARTER_HOST_X_HANDLE): the host agrees to be named by Charter's X account once that handle posts the host's id. */
   xHandle?: string;
 }
