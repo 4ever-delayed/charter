@@ -1,16 +1,14 @@
 import { createHash } from 'node:crypto';
 import { FETCH_IMAGE, HERMES_IMAGE, HOME_IMAGE, HOME_IMAGES, JOB_IMAGES, PYTHON_IMAGE, RATTLE_IMAGE } from './images.js';
+import { crateProblem, MAX_RATTLE_BYTES, MAX_RATTLE_FILES } from './rattle-crate.js';
 import type { JobSpec } from './types.js';
 
+export { MAX_RATTLE_BYTES, MAX_RATTLE_FILES };
 export { FETCH_IMAGE, HERMES_IMAGE, HOME_IMAGE, HOME_IMAGES, JOB_IMAGES, PYTHON_IMAGE, RATTLE_IMAGE };
 
 export const MAX_URLS = 5;
 /** Largest script the python job takes. Keeps the open request small. */
 export const MAX_SCRIPT_BYTES = 8 * 1024;
-
-/** Most files a Rattle crate may have, and the largest crate, as the JSON the job is handed. */
-export const MAX_RATTLE_FILES = 64;
-export const MAX_RATTLE_BYTES = 64 * 1024;
 
 export const MAX_SSH_KEYS = 8;
 /** Longest single key line. Fits a 4096-bit RSA key and keeps the open request small. */
@@ -100,12 +98,6 @@ export function isScript(v: unknown): v is string {
   return typeof v === 'string' && v.trim() !== '' && !v.includes('\0') && Buffer.byteLength(v, 'utf8') <= MAX_SCRIPT_BYTES;
 }
 
-/**
- * A file a renter may send in a Rattle crate: code under src/, and AnTT under specs/, proofs/ or lemmas/. Never a
- * build file: Rattle does not defend against a hostile one, so the job writes its own.
- */
-const RATTLE_PATH = /^(?:src\/(?:[A-Za-z0-9_]+\/){0,6}[A-Za-z0-9_]+\.(?:rt|rs)|(?:specs|proofs|lemmas)\/(?:[A-Za-z0-9_]+\/){0,6}[A-Za-z0-9_]+\.antt)$/;
-
 export interface RattleRequest {
   files: Record<string, string>;
   prove: boolean;
@@ -116,18 +108,8 @@ export function rattleRequest(v: unknown): RattleRequest | null {
   if (typeof v !== 'object' || v === null || Array.isArray(v)) return null;
   const { files, prove = true, ...rest } = v as Record<string, unknown>;
   if (Object.keys(rest).length > 0 || typeof prove !== 'boolean') return null;
-  if (typeof files !== 'object' || files === null || Array.isArray(files)) return null;
-  const entries = Object.entries(files as Record<string, unknown>);
-  if (entries.length < 1 || entries.length > MAX_RATTLE_FILES) return null;
-  // A disk that ignores case would fold two such names into one file.
-  if (new Set(entries.map(([p]) => p.toLowerCase())).size !== entries.length) return null;
-  for (const [path, text] of entries) {
-    if (!RATTLE_PATH.test(path) || typeof text !== 'string' || text.includes('\0')) return null;
-  }
-  const roots = ['src/main.rt', 'src/main.rs'].filter((p) => Object.hasOwn(files, p));
-  if (roots.length !== 1) return null;
-  const sorted = Object.fromEntries(entries.sort(([a], [b]) => (a < b ? -1 : 1))) as Record<string, string>;
-  if (Buffer.byteLength(JSON.stringify(sorted), 'utf8') > MAX_RATTLE_BYTES) return null;
+  if (crateProblem(files) !== undefined) return null;
+  const sorted = Object.fromEntries(Object.entries(files as Record<string, string>).sort(([a], [b]) => (a < b ? -1 : 1)));
   return { files: sorted, prove };
 }
 
