@@ -31,6 +31,10 @@ MAX_AXIOM_BYTES = 64 * 1024
 # The host reads back at most 8 MiB of result.json, and base64 adds a third.
 MAX_PROGRAM_BYTES = 4 * 1024 * 1024
 RUN_SECONDS = 60
+# The sandbox's own memory, /tmp included, as gVisor shows it. When a container reaches its limit the kernel kills all of
+# it, this wrapper too, and the renter would get a paid job with no result: so what runs is stopped just short of that.
+MEMINFO = os.environ.get('CHARTER_MEMINFO', '/proc/meminfo')
+MEMORY_FLOOR_KIB = 256 * 1024
 PATH = re.compile(
     r'(?:src/(?:[A-Za-z0-9_]+/){0,6}[A-Za-z0-9_]+\.(?:rt|rs)'
     r'|(?:specs|proofs|lemmas)/(?:[A-Za-z0-9_]+/){0,6}[A-Za-z0-9_]+\.antt)'
@@ -62,6 +66,16 @@ def read_crate():
     return files
 
 
+def memory_kib():
+    """(total, available), or None where the system does not say."""
+    try:
+        with open(MEMINFO, encoding='ascii') as f:
+            kib = {k: int(v.split()[0]) for k, v in (line.split(':', 1) for line in f)}
+        return kib['MemTotal'], kib['MemAvailable']
+    except (OSError, ValueError, KeyError, IndexError):
+        return None
+
+
 def capture(argv, cwd, env, seconds, stdout_cap, stderr_cap=None):
     """Runs argv in its own process group. With no stderr_cap, stderr goes into stdout."""
     proc = subprocess.Popen(
@@ -83,11 +97,21 @@ def capture(argv, cwd, env, seconds, stdout_cap, stderr_cap=None):
     threads = [threading.Thread(target=drain, args=(p, c, s), daemon=True) for (p, c), s in zip(pipes, sinks)]
     for t in threads:
         t.start()
-    timed_out = False
-    try:
-        proc.wait(timeout=seconds)
-    except subprocess.TimeoutExpired:
-        timed_out = True
+    timed_out, full = False, None
+    deadline = time.monotonic() + seconds
+    while True:
+        try:
+            proc.wait(timeout=min(0.02, max(deadline - time.monotonic(), 0)))
+            break
+        except subprocess.TimeoutExpired:
+            pass
+        if time.monotonic() >= deadline:
+            timed_out = True
+            break
+        memory = memory_kib()
+        if memory and memory[1] < MEMORY_FLOOR_KIB:
+            full = memory[0]
+            break
     try:
         os.killpg(proc.pid, signal.SIGKILL)
     except (ProcessLookupError, PermissionError):
@@ -96,6 +120,9 @@ def capture(argv, cwd, env, seconds, stdout_cap, stderr_cap=None):
     for t in threads:
         t.join(timeout=5)
     streams = [(bytes(s['kept']).decode('utf-8', errors='replace'), s['cut']) for s in sinks]
+    if full:
+        text, cut = streams[-1]
+        streams[-1] = (f'{text}\ncharter: stopped, out of memory: this job has {full // 1024} MiB, files under /tmp included\n', cut)
     return proc.returncode, timed_out, streams
 
 

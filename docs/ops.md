@@ -1176,43 +1176,41 @@ deploy/rattle/build-image.sh /srv/rattle
 docker build --network host -t charter-home jobs/home
 docker build --network host -t charter-rattle-home jobs/rattle-home
 CHARTER_HOME_IMAGE=charter-rattle-home deploy/rattle/check.sh run /srv/rattle/src/rattle/bazel-bin/tests/programs/cat/cat
-CHARTER_CPU=10 deploy/rattle/check.sh prove
+deploy/rattle/check.sh prove
 ```
 
 **SSH and open ports.** Password login is off (`/etc/ssh/sshd_config.d/00-charter.conf`). Only 22, 80 and 443 listen on the
 public address, and 22000-22099 when a home runs. A Hetzner Cloud Firewall is optional. If one is added, inbound, from any
 IPv4 and IPv6 address: TCP 22, TCP 80, TCP 443, TCP 22000-22099, ICMP. Outbound: no rules, which allows everything.
 
-### Capacity: one lease at a time
+### Capacity: one home and one job, or two jobs
 
-An offer has one memory size, every container gets it, and `prove` needs 16 GiB of it. The server has 22.9 GiB, so a second
-16 GiB lease would count on swap. Hence `CHARTER_MAX_LEASES=1`, `CHARTER_MAX_HOMES=1`, 16384 MiB and 10 CPUs, which leaves
-two CPUs and about 6 GiB for the host itself. Measured there on 2026-12-20, under gVisor:
+A home gets `CHARTER_MEMORY_MIB` and `CHARTER_CPU` (16384, 8), every job `CHARTER_JOB_MEMORY_MIB` and `CHARTER_JOB_CPU`
+(4096, 4), and the offer says both. With `CHARTER_MAX_LEASES=2` and `CHARTER_MAX_HOMES=1` the most that can be held is
+20 GiB of the server's 22.9, so nothing counts on swap. Measured there on 2026-12-20, under gVisor, through the real CLI,
+door and host code with a fake payment service:
 
-- 28 of Rattle's own 38 test programs proved as jobs, in 6.5 to 9.9 s each, with a peak of 0.9 to 1.3 GiB. Of the rest, 8
-  use crates a job does not have and 2 are over the 64 KiB a job takes. The highest peak in any run was 1.9 GiB.
-- 6, 8, 10 or 12 CPUs made no difference: 7.3 to 8.7 s for `cat`. Nothing that size needs 16 GiB either.
-- With a home holding 13 GiB and running 10 busy processes, the same proof took 13.4 to 14.8 s instead of 7.8, and the
-  server did not swap. So a home and a small proof do fit together. A proof that used its whole 16 GiB would not.
+- Beside a home holding 14.9 GiB with 8 busy processes, Rattle took 7.7 s to build and prove `examples/rattle-two`. No swap
+  was used, and the home kept running.
+- 19 of Rattle's own test programs and one `.rs` crate proved at 4 GiB and 4 CPUs. At 16 GiB the highest peak in any run
+  was 1.9 GiB.
+- A job that fills its 4 GiB, in memory or under `/tmp`, is stopped by its own wrapper and the result says so. The home
+  beside it is not touched.
 
-What one lease means:
+What two leases mean:
 
-- While a home is rented, every job answers `busy`, and while a job runs so does every home. `home.free` counts homes only.
-- The daily probe answers `busy` too. A listed host is not marked down for that, but the first probe must find it free.
-- An open that nobody pays holds the only slot for 90 seconds. Opens are free, so a stranger can keep the server busy; the
-  door's limits on opens an hour are what bounds it.
+- One home at a time. While it is rented, one job runs beside it and a second one answers `busy`.
+- Two jobs at once leave no slot for a home, though `home.free` then still says 1: it counts homes only.
+- An open that nobody pays holds a slot for 90 seconds. Opens are free, so a stranger can keep the server busy; the door's
+  limits on opens an hour are what bounds it.
 - Sleep stays off (`CHARTER_HOME_SLEEP_MAX=0`): a home due to wake would wait for whoever holds the slot.
 - Disks are 40 GiB. A new home is refused before the kept disks of closed ones could fill the server.
-
-**To run jobs beside a home** the code needs a size for jobs apart from the one for homes: a host setting such as
-`CHARTER_RATTLE_JOB_MEMORY_MIB`, the runner using it for `charter-job-rattle`, a field in the offer that says so, and the
-16 GiB floor for `prove` moved to it and lowered. That floor is from Rattle's README, where the first build also checks
-the logic and the library; our image has those proved already. 16 GiB for one home and 4 GiB for one job would then fit.
 
 ### Price
 
 **Not decided: the 300000 in its env is a proposal.** The server costs about 101.59 USD a month before VAT, 0.139 an hour.
-With one lease at a time, rented hours must cover all the others:
+If one lease runs at a time, rented hours must cover all the others. A job
+beside a home pays its own hour on top:
 
 | Price an hour | Rented hours a day to break even |
 |---|---|

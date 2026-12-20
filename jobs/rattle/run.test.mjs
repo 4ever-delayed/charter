@@ -87,3 +87,22 @@ test('a bad crate is refused before anything is written: error.txt and exit 2', 
     assert.equal(r.result, undefined);
   }
 });
+
+test('a build or a program that uses up the memory is stopped, and the result says so', opts, () => {
+  const meminfo = join(mkdtempSync(join(tmpdir(), 'charter-mem-')), 'meminfo');
+  const say = (available) => `MemTotal: 4194304 kB\nMemAvailable: ${available} kB\n`;
+  const fill = `printf 'MemTotal: 4194304 kB\\nMemAvailable: 1000 kB\\n' > ${meminfo}`;
+  writeFileSync(meminfo, say(4_000_000));
+  const started = Date.now();
+  const build = run(MAIN, `echo started; ${fill}; sleep 20`, { CHARTER_MEMINFO: meminfo });
+  assert.equal(build.code, 0);
+  assert.deepEqual([build.result.status, build.result.proved, build.result.signal, build.result.timedOut], ['failed', false, 'SIGKILL', false]);
+  assert.match(build.result.log, /started[^]*out of memory: this job has 4096 MiB/);
+
+  writeFileSync(meminfo, say(4_000_000));
+  const { result } = run(MAIN, `printf '#!/bin/sh\\ncp ${meminfo}.low ${meminfo}; sleep 20\\n' > "$3/program"; printf 'MemTotal: 4194304 kB\\nMemAvailable: 1000 kB\\n' > ${meminfo}.low; : > "$3/axioms"`, { CHARTER_MEMINFO: meminfo });
+  assert.equal(result.status, 'proved');
+  assert.equal(result.run.signal, 'SIGKILL');
+  assert.match(result.run.stderr, /out of memory/);
+  assert.ok(Date.now() - started < 15_000);
+});
