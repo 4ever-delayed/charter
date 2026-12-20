@@ -1160,12 +1160,15 @@ for such a home: check a claim like that by hand.
 ## The Rattle host
 
 `charter-rattle-hel1`, 2.30.148.119: 12 shared CPUs, 24 GB of memory, 40 GB of swap, 451 GB of disk, Ubuntu 24.04. Log in
-as root with `~/.ssh/charter_host`. **It is set up and not listed.** Host id
+as root with `~/.ssh/charter_host`. **Listed since 2026-12-20 18:37Z at 0.30 USDC an hour** (0.301 to the renter with the door's fee). Host id
 `fe0ace0d617c679f204fe40292b385112f55deb12fc8cd48966ef3be8c3ea03a`, URL `https://2-30-148-119.sslip.io`, offer
-`rattle-1`, claim authorizer `0xDAB4C6302940FCfe31b0c6F0Ee19179a4c41B1F9`, paid to the same address as hel1.
+`rattle-1`, claim authorizer `0xDAB4C6302940FCfe31b0c6F0Ee19179a4c41B1F9`, paid to the same address as hel1. Its unit
+`charter-host` runs as `charter` and is enabled. The door's `CHARTER_LARGE_HOSTS` names it.
 
-**Why it cannot list itself by accident.** A host registers the moment it starts. Its unit is installed but disabled, and
-its env names a door that does not exist (`https://door-not-set.invalid`), so even a start by hand registers nowhere.
+**First paid check, 2026-12-20.** From the charter-mcp test wallet: a Rattle job with a true claim (`proved`), the same
+crate with a false one (refused, Rattle's goal in the log), and a `charter-rattle-home` in which `rattle-crate prove`
+proved a true claim and refused a false one. Three hours at 0.301. The host's claim and settle went through on Base
+(`charter-host x402 claim` by hand, rather than waiting the two idle hours), and the pay address grew by 0.90.
 
 **What is on it.** `install-host.sh` and `install-home.sh` as on hel1, without job DNS: no fetch job runs here, and the
 Python and Rattle jobs have no network. The checkout is `/home/charter/src/charter`. The compiler is in `/srv/rattle`: it
@@ -1208,7 +1211,7 @@ What two leases mean:
 
 ### Price
 
-**Not decided: the 300000 in its env is a proposal.** The server costs about 101.59 USD a month before VAT, 0.139 an hour.
+**0.30 an hour, set by Drew on 2026-12-20.** The server costs about 101.59 USD a month before VAT, 0.139 an hour.
 If one lease runs at a time, rented hours must cover all the others. A job
 beside a home pays its own hour on top:
 
