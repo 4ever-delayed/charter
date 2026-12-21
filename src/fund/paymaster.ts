@@ -15,7 +15,7 @@ export const MAX_TICK_MICRO = 20_000n;
 /** After a refused open or tick, the grant is left alone this long. */
 export const BACKOFF_MS = 5 * 60_000;
 /** An approved grant that waited this long for a slot expires. */
-export const WAIT_MS = 14 * 86_400_000;
+export const WAIT_MS = 45 * 86_400_000;
 /** After hour 720 the lease is read this long, only to see whether the grantee renews. */
 export const WATCH_MS = 7 * 86_400_000;
 /** The longest the fund goes without reading a live lease. */

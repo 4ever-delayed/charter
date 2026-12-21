@@ -392,11 +392,11 @@ test('an open refused for another reason backs off and tries again later', async
   assert.equal(r.door.g(id).state, 'active');
 });
 
-test('approved grants expire after 14 days', async () => {
+test('approved grants expire after 45 days', async () => {
   const r = rig();
   r.door.offers = [offer({ home: { diskGiB: 2, retentionDays: 7, slots: 2, free: 0 } })];
-  const id = r.door.grant({ decidedAt: T0 - 14 * DAY - 1 });
-  const fresh = r.door.grant({ decidedAt: T0 - 13 * DAY });
+  const id = r.door.grant({ decidedAt: T0 - 45 * DAY - 1 });
+  const fresh = r.door.grant({ decidedAt: T0 - 44 * DAY });
   await r.run();
   assert.equal(r.door.g(id).state, 'expired');
   assert.equal(r.door.g(fresh).state, 'approved_waiting');
