@@ -13,6 +13,7 @@ change (the toon2 host, the door's Solana channel, the payer service) and stay a
 | what | where | schedule | alerts |
 | --- | --- | --- | --- |
 | door canary + daily spend + host channel + grant fund + homes' outside SSH (`charter-ops-check.sh`) | the Hetzner box, `charter-ops.timer` | every 5 min | Telegram DM to Drew from the Edison bot, once down, once back |
+| charter-core, while in charge (`charter-core-check.sh`) | the Hetzner box, `charter-core-watch.service` | every 15 s | Telegram DM to Drew, once down, once back |
 | door data backup (`charter-backup-pull.sh`) | the Air, launchd `com.drew.charter-backup` | nightly 03:40 Air local | none yet: `~/charter-backups/pull.log` records each run |
 | the first host (`charter-host`) | hel1 since the open-hosts cut-over, registered like any host (the `toon2` VM on the Air before) | always on | the canary sees its offer vanish |
 | the grant fund (`charter-fund`, container) | the Hetzner box, beside `charter-door` | loop, one cycle every 60 s | `charter-fund-check.sh`, in the 5 minute check |
@@ -1185,6 +1186,44 @@ Seven days with only honest hosts show agreement on `sign`, not on refusals: tho
 
 **Cost.** On x86-64 Linux (the same processor as the door's server, `scripts/core-timing.ts`, 2026-12-21): a tick against a host on the same machine
 takes 4.4 ms without it and 4.6 ms with it, of which asking is 0.03 ms. An answer comes in 0.2 ms, 1.4 ms at worst.
+
+## charter-core in charge
+
+With `CHARTER_CORE=on` the door signs a voucher only when `charter-core` gives the same number as its own rule. With no answer in
+3 s, a refusal or another number, nothing is signed or booked, the host is not blamed, and the renter gets 503 `retry_later`.
+
+**Before turning it on.** Run the log again: `npx tsx scripts/core-replay.ts <a copy of data/core-shadow.jsonl>` on x86-64 Linux.
+Any difference, or any line of trouble, stops it.
+
+**Turning it on.** Install `deploy/ops` first (`install-box.sh`: it adds `charter-core-watch.service`), then set `CHARTER_CORE=on` in
+`door.env` and recreate `charter-door`. `charter-core-check.sh` must say `ok: charter-core answered`.
+
+**Off, or back to shadow.** Remove the setting, or set `shadow`, and recreate the door. That is the whole undo:
+
+```sh
+sed -i 's/^CHARTER_CORE=.*/CHARTER_CORE=shadow/' /root/charter-door/door.env
+docker compose -f /opt/charter/deploy/door/docker-compose.yml up -d --no-build charter-door
+```
+
+**The alert.** "Charter core: payments to hosts" comes within about 15 s of a payment that was not signed, and within about a
+minute when the program stays down. One recovery message follows, ten minutes after the last payment held back.
+
+- `no answer`, or `no right answer`: the program does not run or is too slow. `docker logs --since 10m charter-door | grep charter-core`.
+- A host id and an error of the disk or the chain (`ticks.json`, an RPC): the door's own record could not be read, so nothing is signed for
+  that host. Going back to shadow does not help with `ticks.json`: mend the file from the backup, never delete it.
+- `the door said ..., charter-core said ...`: the two rules differ. Go back to shadow and find out why; the line is in
+  `data/core-shadow.jsonl` as `"kind":"blocked"`.
+
+**How long there is.** Hourly homes are renewed 30 minutes before their paid time ends, and the allowance biller and the fund try again
+every 5 minutes. So homes start to close about 30 minutes after payments stop, not before. A job with a short interval is
+renewed half an interval ahead: at 30 s, it has 15 s. The door starts a stopped program again after 50 ms, then less often.
+
+**Checking a change.** On x86-64 Linux, `npx tsx scripts/core-faults.ts` kills the program and the door in the middle of payments for
+40 s and counts what was signed. `CHARTER_HOSTILE_SEEDS=1001-1300 node --import tsx --test --test-name-pattern='the real charter-core' src/door/host-http.test.ts`
+runs more random hostile hosts; run several ranges side by side.
+
+`ticks.json` beside each host's channel records says which tick each voucher was for. Never delete it: without it a host can be
+paid twice for a tick it failed. If it cannot be read, nothing is signed for that host.
 
 ## The Rattle host
 

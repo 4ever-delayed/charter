@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import { readFileSync, statSync } from 'node:fs';
+import { readFileSync, rmSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { BatchSettlementChannelManager } from '@x402/evm/batch-settlement/server';
 import { createPublicClient, http, isAddress } from 'viem';
@@ -17,7 +17,7 @@ import { checkReferralFund, doorFunding, referralConfig, parseSweepKeep, parseCd
 import { fetchHostOffer, listedOffers } from './host-offers.js';
 import { DEPOSIT_TICK_TIMEOUT_MS, doorPayer, httpHostApi, type DoorPayer, type ReadContract } from './host-http.js';
 import { HostQueue } from './host-queue.js';
-import { CORE_SHADOW_FILE, coreMode, CoreShadow } from './core-shadow.js';
+import { CORE_SHADOW_FILE, CORE_STATE_FILE, coreMode, CoreShadow } from './core-shadow.js';
 import { capitalAllocator, hostFundingWaiting, HOSTS_FILE, HostRegistry, leasesTicking, startChannelReaper } from './hosts.js';
 import { DoorLedger, LEDGER_FILE, offerOfSnapshot } from './ledger.js';
 import { guardedPass } from './pass-guard.js';
@@ -211,8 +211,12 @@ async function main(): Promise<void> {
   const key = payerKey(env);
   // Unset: no opt-in code is served (the X account is not up, or Drew turned naming off).
   const socialHandle = parseXHandle(env.CHARTER_SOCIAL_X_HANDLE, 'CHARTER_SOCIAL_X_HANDLE');
-  // Shadow: charter-core is asked what the door may sign, and its answer is only written down (docs/ops.md).
-  const core = coreMode(env.CHARTER_CORE) === 'shadow' ? new CoreShadow({ file: join(dataDir, CORE_SHADOW_FILE) }) : undefined;
+  // charter-core is asked what the door may sign: in shadow its answer is only written down, on, nothing is signed without its yes (docs/ops.md).
+  const mode = coreMode(env.CHARTER_CORE);
+  const coreState = join(dataDir, CORE_STATE_FILE);
+  // The ops check watches this file, so it is there only while charter-core is in charge.
+  if (mode !== 'on') rmSync(coreState, { force: true });
+  const core = mode === 'off' ? undefined : new CoreShadow({ file: join(dataDir, CORE_SHADOW_FILE), inCharge: mode === 'on', stateFile: coreState });
   const payer = doorPayer({
     key,
     ...(core ? { core } : {}),
@@ -407,8 +411,9 @@ async function main(): Promise<void> {
       stopProbes();
       stopReaper();
       void claims.stop();
-      void core?.stop();
-      server.close();
+      // In charge, a tick under way may still need its yes: charter-core ends with the last request, or with the door.
+      server.close(() => void core?.stop());
+      if (!core?.inCharge) void core?.stop();
       resolve();
     };
     process.once('SIGINT', () => void stop());

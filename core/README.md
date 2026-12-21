@@ -25,7 +25,8 @@ it read, in order; it asks for no more input while it owes an answer; its own co
 write its output; and no voucher it allows is over `max(start, unanswered) + price`.
 
 **What that does not say:** that the process makes only those system calls, since Rattle's runtime makes its own to start, to get
-memory and to exit; that the door sends true numbers, or obeys; that the program is fast, or answers at all; or that
+memory and to exit; that the door sends true numbers, or obeys; anything about
+several attempts at one tick, which the door holds to one price by itself (`src/door/tick-ranges.ts`, tested, not proved); that the program is fast, or answers at all; or that
 Rattle, a research preview, has no bugs. See `docs/superpowers/specs/2026-12-21-charter-core-design.md`.
 
 ## Changing it

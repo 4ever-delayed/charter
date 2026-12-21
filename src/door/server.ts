@@ -16,7 +16,7 @@ import type { JobSpec, Lease, Micro, Offer } from '../types.js';
 import { DeadlinePassedError, SendTimeoutError } from '../errors.js';
 import { socialView, type SocialOptin } from './optin-codes.js';
 import { offerOfSnapshot, snapshotOffer, type DoorLedger, type LeaseOutcome, type LossKind } from './ledger.js';
-import { CapitalCapError, DepositPendingError, DepositTimeoutError, MAX_OUTPUT_PARTS } from './host-http.js';
+import { CapitalCapError, DepositPendingError, DepositTimeoutError, MAX_OUTPUT_PARTS, NotCheckedError } from './host-http.js';
 import { publicRecord, rankOffers, type HostRecord, type HostRegistry } from './hosts.js';
 import { hostRoutes } from './hosts-routes.js';
 import { slidingLimit } from './limit.js';
@@ -1202,7 +1202,8 @@ export function doorApp(deps: DoorDeps): express.Express {
     } catch (e) {
       // The send waited too long to start: nothing was sent, nothing is owed, and the renter's payment
       // will not settle (non-2xx). The renter retries the same index with a fresh authorization.
-      if (e instanceof DeadlinePassedError) return void res.status(503).json({ error: 'retry_later', ...extra });
+      // The same when the door could not check a voucher: its own fault, and it signed none.
+      if (e instanceof DeadlinePassedError || e instanceof NotCheckedError) return void res.status(503).json({ error: 'retry_later', ...extra });
       // The door's own capital refused the deposit: nothing was sent, the host did nothing wrong, the renter may retry.
       if (e instanceof CapitalCapError || e instanceof DepositPendingError) return void res.status(503).json({ error: 'capacity', ...extra });
       const over = e instanceof HostError && e.status === 409 && (e.error === 'lease_done' || e.error === 'not_running');

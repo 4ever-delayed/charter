@@ -2,21 +2,22 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { mkdtempSync, readdirSync, readFileSync, statSync } from 'node:fs';
+import { existsSync, mkdtempSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { coreRunsHere } from './test-core.js';
+import { coreRunsHere, FAKE_CORE, nodeProgram } from './test-core.js';
 import { CORE_PROGRAM, coreMode, CoreShadow } from './core-shadow.js';
 import { answerText, tickVoucher, type TickQuestion } from './tick-voucher.js';
 
 const MAX = (1n << 64n) - 1n;
 const sha256 = (b: string | Buffer): string => createHash('sha256').update(b).digest('hex');
 
-test('CHARTER_CORE: off unless it says shadow, and anything else is refused', () => {
+test('CHARTER_CORE: off unless it says shadow or on, and anything else is refused', () => {
   for (const v of [undefined, '', ' ', 'off']) assert.equal(coreMode(v), 'off');
   assert.equal(coreMode(' shadow '), 'shadow');
-  for (const v of ['on', '1', 'Shadow']) assert.throws(() => coreMode(v), /CHARTER_CORE/);
+  assert.equal(coreMode('on'), 'on');
+  for (const v of ['ON', '1', 'Shadow']) assert.throws(() => coreMode(v), /CHARTER_CORE/);
 });
 
 test('the committed charter-core was built from the committed source (else run core/build.sh)', () => {
@@ -164,4 +165,90 @@ test('shadow: a silent program does not keep the door from exiting', () => {
     core.ask('h', { price: 1n, amount: 1n, start: 0n, charged: 0n, unanswered: 0n }, { sign: 1n });`;
   const r = spawnSync(process.execPath, ['--import', 'tsx', '--input-type=module', '-e', script], { timeout: 20_000, encoding: 'utf8' });
   assert.equal(r.status, 0, `${r.signal} ${r.stderr}`);
+});
+
+const Q: TickQuestion = { price: 5000n, amount: 5000n, start: 50_000n, charged: 50_000n, unanswered: 0n };
+const inCharge = (o: Partial<ConstructorParameters<typeof CoreShadow>[0]> = {}) => {
+  const dir = mkdtempSync(join(tmpdir(), 'core-charge-'));
+  const said: string[] = [];
+  const core = new CoreShadow({ file: join(dir, 'core.jsonl'), stateFile: join(dir, 'state.json'), inCharge: true, answerMs: 20_000, waitMs: 20_000, log: (m) => said.push(m), ...nodeProgram(FAKE_CORE), ...o });
+  return { core, dir, said, state: () => JSON.parse(readFileSync(join(dir, 'state.json'), 'utf8')) as Record<string, unknown> };
+};
+
+test('in charge: true only for the number the door has, and a different answer is final and counted', async () => {
+  const { core, state, said } = inCharge();
+  try {
+    assert.equal(await core.decide('h', Q, tickVoucher(Q)), true);
+    assert.equal(await core.decide('h', Q, { sign: 55_001n }), false, 'another number');
+    assert.equal(await core.decide('h', { ...Q, charged: 55_000n }, { sign: 60_000n }), false, 'it refuses');
+    assert.equal(await core.decide('h', { ...Q, charged: 55_000n }, { no: 'charged' }), false, 'both refuse');
+    assert.equal(state().blocked, 2, 'both refusing is no fault');
+    assert.equal(typeof state().blockedAt, 'number');
+    assert.equal(said.filter((m) => /DIFFERS/.test(m)).length, 2);
+  } finally {
+    await core.stop();
+  }
+});
+
+test('in charge: a program killed while it is asked is started at once and asked again', async () => {
+  // Dies at each second question it hears; the door asks again until one is answered.
+  const dir = mkdtempSync(join(tmpdir(), 'core-dies-'));
+  const { core, state } = inCharge(nodeProgram(`const f = ${JSON.stringify(join(dir, 'n'))}; const fs = require('fs'); ${FAKE_CORE.replace('/*heard*/', "const n = fs.existsSync(f) ? 1 : 0; if (n) fs.unlinkSync(f); else { fs.writeFileSync(f, ''); process.exit(1) }")}`));
+  try {
+    for (let i = 0; i < 3; i++) assert.equal(await core.decide('h', Q, tickVoucher(Q)), true);
+    assert.ok(core.counts.unanswered >= 3);
+    assert.equal(state().blocked, 0);
+  } finally {
+    await core.stop();
+  }
+});
+
+test('in charge: no answer in time is false, says so in the state file, and is over when the program is back', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'core-gone-'));
+  const program = join(dir, 'late');
+  const { core, state } = inCharge({ program, args: [], waitMs: 200, checkMs: 20 });
+  try {
+    const t = Date.now();
+    assert.equal(await core.decide('h', Q, tickVoucher(Q)), false);
+    assert.ok(Date.now() - t < 5000);
+    assert.equal(state().blocked, 1);
+    assert.equal(state().answeredAt, undefined);
+    writeFileSync(program, `#!${process.execPath}\n${FAKE_CORE}`, { mode: 0o700 });
+    for (let i = 0; i < 1000 && state().answeredAt === undefined; i++) await new Promise((r) => setTimeout(r, 20));
+    assert.equal(typeof state().answeredAt, 'number', 'it asks by itself, with no payment waiting');
+  } finally {
+    await core.stop();
+  }
+});
+
+test('in charge: a program that signs what it should refuse does not count as answering', async () => {
+  const yes = "require('readline').createInterface({input:process.stdin}).on('line', (l) => { const n = l.split(' '); console.log('1 ' + n[1] + ' sign ' + (BigInt(n[5]) + BigInt(n[3]))) })";
+  const { core, state, said } = inCharge({ ...nodeProgram(yes), checkMs: 20 });
+  try {
+    for (let i = 0; i < 1000 && !said.some((m) => /known question/.test(m)); i++) await new Promise((r) => setTimeout(r, 20));
+    assert.ok(said.some((m) => /known question/.test(m)));
+    assert.equal(state().answeredAt, undefined);
+    assert.equal(await core.decide('h', Q, tickVoucher(Q)), false, 'and it is not believed about a payment');
+  } finally {
+    await core.stop();
+  }
+});
+
+test('in charge: the real program answers its known questions', { skip: coreRunsHere() }, async () => {
+  const { core, state } = inCharge({ program: CORE_PROGRAM, args: [], checkMs: 20 });
+  try {
+    assert.equal(await core.decide('h', Q, tickVoucher(Q)), true);
+    for (let i = 0; i < 500 && state().answeredAt === undefined; i++) await new Promise((r) => setTimeout(r, 20));
+    assert.equal(typeof state().answeredAt, 'number');
+  } finally {
+    await core.stop();
+  }
+});
+
+test('shadow writes no state file', async () => {
+  const { core, dir } = inCharge({ inCharge: false });
+  core.ask('h', Q, tickVoucher(Q));
+  await core.settled();
+  await core.stop();
+  assert.equal(existsSync(join(dir, 'state.json')), false);
 });
