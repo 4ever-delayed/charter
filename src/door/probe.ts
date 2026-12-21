@@ -4,7 +4,7 @@ import { pythonJob } from '../jobs.js';
 import { HostError, type HostApi } from '../tenant/host-api.js';
 import type { Micro, Offer } from '../types.js';
 import { LARGE_MAX_TICK } from './config.js';
-import { CapitalCapError, DepositPendingError, type DepositFor } from './host-http.js';
+import { CapitalCapError, DepositPendingError, NotCheckedError, type DepositFor } from './host-http.js';
 import type { HostRegistry } from './hosts.js';
 
 /** Gap between status reads while a probe job runs. */
@@ -37,7 +37,7 @@ export interface ProbeResult {
  * opens the probe job on the host, pays tick 0, reads the lease every PROBE_POLL_MS until it is done or one
  * interval (at most PROBE_MAX_WAIT_MS) has passed, then reads the first output part: it passes when that
  * carries sha256(nonce) in hex. A refusal from the door's own capital limits (CapitalCapError,
- * DepositPendingError) is thrown, not failed: the host did nothing wrong.
+ * DepositPendingError), or a voucher it could not check (NotCheckedError), is thrown, not failed: the host did nothing wrong.
  */
 export async function probeHost(
   api: HostApi,
@@ -66,7 +66,7 @@ export async function probeHost(
       await o.sleep(PROBE_POLL_MS);
     }
   } catch (e) {
-    if (e instanceof CapitalCapError || e instanceof DepositPendingError) throw e;
+    if (e instanceof CapitalCapError || e instanceof DepositPendingError || e instanceof NotCheckedError) throw e;
     return fail(e instanceof HostError ? 'host_error' : 'unreachable');
   }
 }
@@ -138,7 +138,7 @@ export function startProbes(d: {
       d.log(`probe ${r.url}: ${res.passed ? 'passed' : `failed, ${res.reason}`}`);
     } catch (e) {
       countFirst();
-      d.log(`probe ${r.url}: waits for door capital, ${(e as Error).message}`);
+      d.log(`probe ${r.url}: ${e instanceof NotCheckedError ? 'no result' : 'waits for door capital'}, ${(e as Error).message}`);
     }
   };
 

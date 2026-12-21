@@ -1,6 +1,6 @@
 # charter-core, first rule: one tick signs at most one tick's price
 
-Status: agreed by Drew and built, 2026-12-21. In shadow on the door since 2026-12-21 11:00Z. Plan and gates: `docs/superpowers/plans/2026-12-20-rattle.md`, Part 2.
+Status: agreed by Drew and built, 2026-12-21. In shadow on the door since 2026-12-21 11:00Z; `CHARTER_CORE=on` is built (see "In charge"). Plan and gates: `docs/superpowers/plans/2026-12-20-rattle.md`, Part 2.
 
 ## Why
 
@@ -90,7 +90,7 @@ What we may say: "Rattle checked this rule." Never "verified by Charter", "secur
 ## In the door
 
 One setting, `CHARTER_CORE`: unset or `off` (default) starts nothing, `shadow` asks and logs. Any other value stops the door at start,
-like its other bad settings. `on` is not built here.
+like its other bad settings. `on` puts it in charge.
 
 **Shadow** can never touch a payment:
 
@@ -101,12 +101,32 @@ like its other bad settings. `on` is not built here.
   them. If that file cannot be written, the door carries on. An hourly line gives totals, so seven clean days can be shown.
 - A request the TypeScript refuses before this point (a price too high, a wrong address) never reaches the program.
 
-**Later, in charge** (its own change, after the seven days): both must allow, and the number must match. Slow, down or unreadable
-means nothing is signed: the tick fails, is not counted against the host, and is tried again while there is time. If it stays
-down, paid leases stop being renewed at their hosts, so it must alert at once. Unsetting the setting goes back.
+**In charge** (`on`; Drew chose on 2026-12-21 not to wait for the seven days): both must allow, and the number must match.
 
-One case to settle before that: with no saved record for a channel, the client reads the chain after our check, so its voucher can
-be higher than the program's number. Shadow will show how often. The fix is to read the record first.
+- The door asks when a payment is about to be made and waits up to 3 s, asking again as the program is restarted (at once, then
+  less and less often). A refusal or another number is final. What it allowed is one voucher, for one channel, once: the last
+  step before the key compares the number about to be signed with it, and refuses any other.
+- Otherwise nothing is signed or booked, the host is not blamed, and the renter gets 503 `retry_later` for the same tick.
+- Every 10 s it is asked two questions with known answers, so a stop is seen with no payment waiting. `core-state.json` says how
+  it stands, and `charter-core-watch` on the server turns that into a Telegram message.
+- Unsetting the setting, or `shadow`, goes back. Nothing else depends on it.
+
+With no saved record for a channel, the client used to read the chain after our check and could sign a higher number than the
+program was asked about. Now the record is read and saved first, in every mode.
+
+## Many attempts at one tick
+
+The rule and its proof cover **one attempt**. On 2026-12-21 a test showed what that leaves open: a host fails the tick and keeps
+its voucher, claims it on chain, and the door restarts (or finds a first deposit landed) and brings its record up to the chain.
+The next attempt at that tick starts from the higher number, and both rules allow another full price, once per restart.
+
+So the door also writes down, before each voucher is signed, which tick each part of a channel's total is for
+(`src/door/tick-ranges.ts`, `ticks.json` beside the channel records). No tick ever owns more than its price, so all that is
+signed on a channel is at most one price for each tick it was asked for, whatever the record is moved to, and across restarts.
+A tick found to have had its price is booked as the host's loss and its lease is stopped. This holds in every mode.
+
+This part is TypeScript, held by tests and **not proved**. What it does not do: when a host claims for a tick it failed and
+nobody tries that tick again, the price is lost and not booked against the host. It is still one price for that tick.
 
 ## Tests
 

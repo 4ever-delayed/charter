@@ -16,7 +16,7 @@ ENV NODE_ENV=production
 COPY --from=build /app/node_modules ./node_modules
 COPY --from=build /app/dist ./dist
 COPY --from=build /app/web/dist ./web/dist
-# The proved program (core/README.md). Runs only with CHARTER_CORE=shadow.
+# The proved program (core/README.md). Runs only with CHARTER_CORE=shadow or on.
 COPY core/bin ./core/bin
 COPY package.json ./
 USER node

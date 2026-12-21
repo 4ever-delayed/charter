@@ -10,7 +10,9 @@ import { listedRegistry, OFFER, testHost } from '../tenant/test-host.js';
 import type { Lease, Offer } from '../types.js';
 import { AllowanceStore } from './allowances.js';
 import { GrantStore } from './grants.js';
+import { NotCheckedError } from './host-http.js';
 import { DoorLedger } from './ledger.js';
+import { REFERRALS_FILE, ReferralStore } from './referrals.js';
 import { doorApp, type DoorDeps } from './server.js';
 import { SLEEP_CALLS_PER_HOUR } from './sleep-routes.js';
 import { fallAsleep, wokeUp } from '../sleep.js';
@@ -313,4 +315,46 @@ test('charter-x402 renew, in the box and elsewhere, keeps a woken home paid', as
     paidThroughFile: () => 1_000_000 + 5 * 60_000,
   });
   assert.equal(paid, 1);
+});
+
+test('charter-core in charge and not answering: 503 retry_later for a first hour, a later one and a sleeping home\'s, nothing booked or blamed, and each is paid after', async () => {
+  let down = true;
+  const dir = mkdtempSync(join(tmpdir(), 'core-down-'));
+  const registry = listedRegistry(dir);
+  const store = new ReferralStore(join(dir, REFERRALS_FILE));
+  const earner = '0x' + '1a'.repeat(20);
+  const d = await rig({
+    api: (real) => ({ ...real, tick: async (...a) => (down ? Promise.reject(new NotCheckedError()) : real.tick(...a)) }),
+    deps: { registry, referrals: { store, bps: 1000, hosts: new Set([OFFER.hostId]) } as unknown as NonNullable<DoorDeps['referrals']> },
+  });
+  const pay = async (id: string, index: number) => (await d.req('POST', `/v1/leases/${id}/ticks`, { index }));
+  try {
+    const rent = await d.req('POST', '/v1/rent', { home: { sshKeys: [KEY] }, referral: earner });
+    assert.equal(rent.status, 503);
+    assert.equal(rent.body.error, 'retry_later');
+    const id = rent.body.leaseId as string;
+    const refused = async (index: number) => assert.deepEqual(await pay(id, index), { status: 503, body: { error: 'retry_later' } });
+    const paid = async (index: number) => {
+      down = false;
+      assert.equal((await pay(id, index)).status, 200);
+      down = true;
+    };
+    await refused(0);
+    assert.equal(store.totalOwed(), 0n);
+    await paid(0);
+    const owed = store.totalOwed();
+    assert.ok(owed > 0n);
+    await refused(1);
+    await paid(1);
+    assert.equal(store.totalOwed(), 2n * owed);
+    await paid(2);
+    assert.equal((await d.req('POST', `/v1/leases/${id}/sleep`, { wakeAt: d.host.clock.t + 12 * HOUR })).status, 200);
+    await refused(3);
+    await paid(3);
+    const l = d.ledger.get(id)!;
+    assert.deepEqual([l.losses, l.stopped, l.ticksPaidToHost, d.settled.length], [0n, false, 4, 4]);
+    assert.deepEqual([registry.get(OFFER.hostId)!.leases.hostFailed, registry.get(OFFER.hostId)!.state], [0, 'listed']);
+  } finally {
+    d.close();
+  }
 });

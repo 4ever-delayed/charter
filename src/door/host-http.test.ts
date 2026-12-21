@@ -18,14 +18,14 @@ import { hostHttpApp } from '../host/http.js';
 import type { Runner } from '../host/runner.js';
 import { LeaseStore, leasePrices } from '../host/store.js';
 import { onJobExit } from '../lease.js';
-import { HostError } from '../tenant/host-api.js';
+import { HostError, type HostApi } from '../tenant/host-api.js';
 import type { JobSpec, Offer } from '../types.js';
 import { BASE_USDC, type Gate } from '../x402/seller.js';
 import { stubGate } from './x402.js';
-import { CapitalCapError, channelSalt, DepositPendingError, DepositTimeoutError, doorPayer, httpHostApi, DOOR_MAX_TIMEOUT_SECONDS, MAX_OUTPUT_PARTS, PENDING_CHECK_MS, paysOnly, UnexpectedPaymentError, type DepositFor, type DoorPayer, type ReadContract } from './host-http.js';
+import { CapitalCapError, channelSalt, DepositPendingError, DepositTimeoutError, doorPayer, NotCheckedError, httpHostApi, DOOR_MAX_TIMEOUT_SECONDS, MAX_OUTPUT_PARTS, PENDING_CHECK_MS, paysOnly, UnexpectedPaymentError, type DepositFor, type DoorPayer, type ReadContract } from './host-http.js';
 import { CapitalBook } from './capital.js';
 import { CORE_PROGRAM, CoreShadow } from './core-shadow.js';
-import { coreRunsHere } from './test-core.js';
+import { coreRunsHere, FAKE_CORE, nodeProgram } from './test-core.js';
 import { HostQueue } from './host-queue.js';
 import { reapChannels } from './hosts.js';
 import { listedRegistry } from '../tenant/test-host.js';
@@ -110,7 +110,7 @@ async function setup(tickGate: Gate = stubGate(() => PRICE), output?: Buffer) {
   const store = new LeaseStore();
   let base = '';
   const app = hostHttpApp({
-    store, runner: fakeRunner(output), offer: offerAt('https://unused'), now: () => T0, log: () => undefined,
+    store, runner: fakeRunner(output), offer: offerAt('https://unused'), maxLeases: 4, now: () => T0, log: () => undefined,
     door: () => DOOR.address, origin: () => base, tickGate, offerJson: () => ({}),
   });
   const server = app.listen(0, '127.0.0.1');
@@ -902,6 +902,13 @@ async function funded(gate: Gate) {
   return { ...t, payer, api: t.apiFor({ payer }) };
 }
 
+/** Opens a lease that awaits its first tick. */
+async function opened(api: HostApi): Promise<string> {
+  const r = await api.open(JOB);
+  assert.equal(r.state, 'awaiting_first_tick');
+  return r.leaseId;
+}
+
 const signedMax = (vs: SentVoucher[]): bigint => vs.reduce((m, v) => (BigInt(v.maxClaimableAmount) > m ? BigInt(v.maxClaimableAmount) : m), 0n);
 
 test('2026-12-15: a host that keeps the tick\'s voucher and answers "mismatch" gets no second voucher for that tick', async () => {
@@ -943,7 +950,9 @@ test('a paid tick whose answer is lost is booked at once, and the honest host th
     // After a door restart (a fresh payer on the same records): the lost voucher is remembered on disk.
     const payer = t.payerFor({ readContract: fakeChain(new Map([[askChannelId(), [500_000n, 0n]]])).readContract });
     const api = t.apiFor({ payer });
-    assert.equal((await api.tick(leaseId, 0)).paidIntervals, 1);
+    // The same tick again has had its price (the door stops that lease). Another lease's tick is paid.
+    const other = await opened(api);
+    assert.equal((await api.tick(other, 0)).paidIntervals, 1);
     assert.equal(signedMax(g.vouchers), 50_000n + 2n * PRICE, 'two ticks sent, two prices signed');
   } finally {
     t.done();
@@ -1006,41 +1015,52 @@ function hostileGate(r: ReturnType<typeof seeded>, log: string[]) {
 }
 
 const RUNS = 60;
-const TICKS = 15;
+const TICKS = 25;
 
 /** Runs the random hostile hosts, checks the rule after every tick, and gives what each host was sent and what each tick came to. */
 async function hostileRuns(core?: CoreShadow): Promise<string[]> {
   const story: string[] = [];
-  const only = process.env.CHARTER_HOSTILE_SEED;
-  const seeds = only ? [Number(only)] : Array.from({ length: RUNS }, (_, i) => i + 1);
+  // CHARTER_HOSTILE_SEEDS=1001-2000 (or one seed) runs those instead: many ranges side by side for a long check.
+  const [from, to] = (process.env.CHARTER_HOSTILE_SEEDS ?? `1-${RUNS}`).split('-').map(Number) as [number, number?];
+  const seeds = Array.from({ length: (to ?? from) - from + 1 }, (_, i) => from + i);
   for (const seed of seeds) {
     const r = seeded(seed);
     const log: string[] = [];
     const g = hostileGate(r, log);
     const t = await funded(g.gate);
     const deposits: bigint[] = [];
-    const restart = () => {
-      const payer = t.payerFor({ ...(core ? { core } : {}), onDeposit: (_h, _c, amount) => void deposits.push(amount), readContract: fakeChain(new Map([[askChannelId(), [500_000n, 0n]]])).readContract });
+    const chain = new Map<string, [bigint, bigint]>([[askChannelId(), [500_000n, 0n]]]);
+    // As the door starts: every record is brought up to the chain, where the host may have claimed anything it was signed for.
+    const restart = async () => {
+      const [, claimed] = chain.get(askChannelId())!;
+      const most = signedMax(g.vouchers);
+      if (most > claimed && r.below(2) === 0) chain.set(askChannelId(), [500_000n, r.below(3) === 0 ? claimed + BigInt(r.below(Number(most - claimed))) : most]);
+      const payer = t.payerFor({ ...(core ? { core } : {}), onDeposit: (_h, _c, amount) => void deposits.push(amount), readContract: fakeChain(chain).readContract });
+      await payer.resyncAll();
       return t.apiFor({ payer });
     };
     try {
-      let api = restart();
-      const { leaseId } = await api.open(JOB);
+      let api = await restart();
+      const leases = [await opened(api), await opened(api)];
+      const next = [0, 0];
+      const ticks = new Set<string>();
       let signed = 50_000n;
-      let index = 0;
       for (let i = 0; i < TICKS; i++) {
         if (r.below(6) === 0) {
-          api = restart();
+          api = await restart();
           log.push('restart');
         }
-        const sent = await api.tick(leaseId, index).then(() => true, (e: unknown) => {
+        const l = r.below(2);
+        ticks.add(`${l}:${next[l]}`);
+        const sent = await api.tick(leases[l]!, next[l]!).then(() => true, (e: unknown) => {
           log.push(e instanceof HostError ? e.error : (e as Error).name);
           return false;
         });
-        if (sent || r.below(2) === 0) index++;
+        if (sent || r.below(3) === 0) next[l]!++;
         const now = [signed, signedMax(g.vouchers)].reduce((a, b) => (a > b ? a : b));
         assert.ok(now - signed <= PRICE, `seed ${seed}, tick ${i}: signed ${now - signed} more for one tick of ${PRICE}: ${log.join(' ')}`);
         signed = now;
+        assert.ok(signed - 50_000n <= PRICE * BigInt(ticks.size), `seed ${seed}, tick ${i}: signed ${signed - 50_000n} for ${ticks.size} ticks of ${PRICE}: ${log.join(' ')}`);
       }
       assert.deepEqual(deposits, [], `seed ${seed}: a funded channel needed no deposit: ${log.join(' ')}`);
       story.push(`seed ${seed}: ${log.join(' ')}, spent ${api.spent()}`);
@@ -1052,15 +1072,19 @@ async function hostileRuns(core?: CoreShadow): Promise<string[]> {
 }
 
 
-test('rule: whatever a host answers, and across door restarts, one tick never signs for more than one tick\'s price', async () => {
-  await hostileRuns();
+let alone: Promise<string[]> | undefined;
+/** What the hostile hosts get from the door's own rule: the same every time, so run once. */
+const doorAlone = (): Promise<string[]> => (alone ??= hostileRuns());
+
+test('rule: whatever a host answers or claims, across attempts and door restarts, no more is signed than one price for each tick', async () => {
+  await doorAlone();
 });
 
 test('the same hostile hosts against charter-core: it decides every voucher as the door does, and changes nothing', { skip: coreRunsHere() }, async () => {
   const dir = mkdtempSync(join(tmpdir(), 'core-hostile-'));
   const core = new CoreShadow({ file: join(dir, 'core.jsonl'), answerMs: 10_000, log: () => undefined });
   try {
-    const without = await hostileRuns();
+    const without = await doorAlone();
     const beside = await hostileRuns(core);
     await core.settled();
     assert.deepEqual(beside, without, 'every payment and every tick came out the same');
@@ -1142,16 +1166,213 @@ test('charter-core is told each voucher that was signed, also one the rule did n
   } finally {
     t.done();
   }
-  // No saved record: the x402 client reads the chain after the rule has answered, and builds on what it finds there.
-  // To be settled before charter-core is in charge (the design, "One case to settle").
+  // No saved record: the chain is read and saved before the rule is asked, so the client builds on the same number.
   told.length = 0;
   const u = await setup(ledgerGate(() => ({ do: 'settle' })).gate);
   try {
     const api = u.apiFor({ payer: u.payerFor({ core, readContract: fakeChain(new Map([[askChannelId(), [500_000n, 20_000n]]])).readContract }) });
     const { leaseId } = await api.open(JOB);
     await api.tick(leaseId, 0);
-    assert.deepEqual(told, [{ said: { sign: PRICE }, voucher: 20_000n + PRICE }]);
+    assert.deepEqual(told, [{ said: { sign: 20_000n + PRICE }, voucher: 20_000n + PRICE }]);
   } finally {
     u.done();
+  }
+});
+
+// One tick, several attempts. `tickVoucher` and its proof cover one attempt; `TickRanges` holds all of them together. These
+// ask what a host gets when the channel record moves between two attempts at the same tick.
+
+/** What the host was sent for ONE tick index over `rounds` attempts, in prices. `between` runs after each failed attempt. */
+async function pricesForOneTick(rounds: number, between: (o: { chain: Map<string, [bigint, bigint]>; vouchers: SentVoucher[] }) => 'restart' | 'go_on', o: { fresh?: boolean } = {}): Promise<{ prices: number; booked: bigint; asked: string[] }> {
+  const g = ledgerGate(() => ({ do: 'fail' }));
+  const t = o.fresh ? await setup(g.gate) : await funded(g.gate);
+  const from = o.fresh ? 0n : 50_000n;
+  const chain = new Map<string, [bigint, bigint]>([[askChannelId(), o.fresh ? [0n, 0n] : [500_000n, 0n]]]);
+  const boot = async () => {
+    const payer = t.payerFor({ readContract: fakeChain(chain).readContract });
+    await payer.resyncAll(); // as main.ts does at every start
+    return t.apiFor({ payer });
+  };
+  try {
+    let api = await boot();
+    let booked = 0n;
+    const { leaseId } = await api.open(JOB);
+    const asked: string[] = [];
+    for (let i = 0; i < rounds; i++) {
+      const before = api.spent();
+      asked.push(await api.tick(leaseId, 0).then(() => 'paid', (e: unknown) => (e instanceof HostError ? e.error : (e as Error).name)));
+      booked += api.spent() - before;
+      if (between({ chain, vouchers: g.vouchers }) === 'restart') api = await boot();
+    }
+    return { prices: Number(signedMax(g.vouchers) - from) / Number(PRICE), booked, asked };
+  } finally {
+    t.done();
+  }
+}
+
+test('attempts: a host that fails a tick over and over is never sent more than one price for it', async () => {
+  for (const next of ['go_on', 'restart'] as const) assert.equal((await pricesForOneTick(4, () => next)).prices, 1, next);
+});
+
+/** The host claims what it was signed for, or all but one micro-USDC of it. */
+const claims = (less: bigint, next: 'go_on' | 'restart') => ({ chain, vouchers }: { chain: Map<string, [bigint, bigint]>; vouchers: SentVoucher[] }) => (chain.set(askChannelId(), [500_000n, signedMax(vouchers) - less]), next);
+
+test('attempts: a failed tick whose voucher is claimed on chain has had its price: after a restart it is booked, not signed again', async () => {
+  for (const less of [0n, 1n]) {
+    const r = await pricesForOneTick(4, claims(less, 'restart'));
+    assert.equal(r.prices, 1);
+    assert.equal(r.asked[1], 'already_paid');
+    assert.ok(r.booked >= PRICE, 'the door knows what it lost');
+  }
+});
+
+test('attempts: the same for a first deposit that lands and is claimed at once, with no restart', async () => {
+  for (const less of [0n, 1n]) {
+    const r = await pricesForOneTick(4, claims(less, 'go_on'), { fresh: true });
+    assert.equal(r.prices, 1);
+    assert.deepEqual(r.asked, ['boom', 'already_paid', 'duplicate', 'duplicate']);
+    assert.equal(r.booked, PRICE);
+  }
+});
+
+// charter-core in charge (CHARTER_CORE=on).
+
+const chargeCore = (o: Partial<ConstructorParameters<typeof CoreShadow>[0]>) => {
+  const dir = mkdtempSync(join(tmpdir(), 'core-in-charge-'));
+  return new CoreShadow({ file: join(dir, 'core.jsonl'), stateFile: join(dir, 'state.json'), inCharge: true, answerMs: 20_000, waitMs: 20_000, log: () => undefined, ...o });
+};
+const blockedOf = (core: CoreShadow) => (core as unknown as { state: { blocked: number } }).state.blocked;
+
+/** What each program that cannot be believed does with a payment. */
+const UNFIT: Record<string, { program: string; args?: string[] }> = {
+  missing: { program: '/nothing/here' },
+  dies: nodeProgram('process.exit(3)'),
+  'dies when asked': nodeProgram("process.stdin.once('data', () => process.exit(3))"),
+  silent: nodeProgram("process.stdin.on('data', () => {})"),
+  slow: nodeProgram(`const say = process.stdout.write.bind(process.stdout); process.stdout.write = (t) => setTimeout(() => say(t), 1500); ${FAKE_CORE}`),
+  nonsense: nodeProgram("process.stdin.on('data', () => process.stdout.write('hello\\n'))"),
+  endless: nodeProgram("process.stdin.on('data', () => process.stdout.write('x'.repeat(100000)))"),
+  'refuses everything': nodeProgram("process.stdin.on('data', (d) => { for (const l of String(d).trim().split('\\n')) process.stdout.write('1 ' + l.split(' ')[1] + ' no too_big\\n') })"),
+  'signs one less': nodeProgram(FAKE_CORE.replace("(now + amount)) + '", "(now + amount - 1n)) + '")),
+};
+
+test('in charge: the same hostile hosts get the same as from the door alone', async () => {
+  const without = await doorAlone();
+  const core = chargeCore(nodeProgram(FAKE_CORE));
+  try {
+    assert.deepEqual(await hostileRuns(core), without);
+    assert.equal(blockedOf(core), 0);
+    assert.deepEqual({ ...core.counts, asked: 0, same: 0 }, { asked: 0, same: 0, different: 0, otherVoucher: 0, unanswered: 0, lost: 0 });
+  } finally {
+    await core.stop();
+  }
+});
+
+test('in charge: the same hostile hosts against the real charter-core', { skip: coreRunsHere(), timeout: 600_000 }, async () => {
+  const without = await doorAlone();
+  const core = chargeCore({});
+  try {
+    assert.deepEqual(await hostileRuns(core), without);
+    assert.equal(blockedOf(core), 0);
+    console.log(`${CORE_PROGRAM} in charge: ${without.length} hostile hosts, ${core.counts.asked} questions, all as the door alone`);
+  } finally {
+    await core.stop();
+  }
+});
+
+test('in charge: with no answer, a wrong one or a refusal nothing is signed or booked, and the same tick is paid once it is well', async () => {
+  await Promise.all(Object.entries(UNFIT).map(async ([name, how]) => {
+    const g = ledgerGate(() => ({ do: 'settle' }));
+    const t = await funded(g.gate);
+    const core = chargeCore({ ...how, answerMs: 1000, waitMs: 100 });
+    const well = chargeCore(nodeProgram(FAKE_CORE));
+    try {
+      const readContract = fakeChain(new Map([[askChannelId(), [500_000n, 0n]]])).readContract;
+      const api = t.apiFor({ payer: t.payerFor({ readContract, core }) });
+      const leaseId = await opened(api);
+      for (let i = 0; i < 2; i++) await assert.rejects(api.tick(leaseId, 0), NotCheckedError, name);
+      assert.deepEqual(g.vouchers, [], `${name}: nothing was sent`);
+      assert.equal(api.spent(), 0n, name);
+      assert.equal(blockedOf(core), 2, name);
+      const again = t.apiFor({ payer: t.payerFor({ readContract, core: well }) });
+      assert.equal((await again.tick(leaseId, 0)).paidIntervals, 1, name);
+      assert.deepEqual(g.vouchers.map((v) => v.maxClaimableAmount), ['55000'], name);
+    } finally {
+      await core.stop();
+      await well.stop();
+      t.done();
+    }
+  }));
+});
+
+test('in charge: a first deposit is signed on its yes only, at the number the chain gives', async () => {
+  const readContract = fakeChain(new Map([[askChannelId(), [0n, 20_000n]]])).readContract;
+  for (const [how, paid] of [[UNFIT.dies!, false], [nodeProgram(FAKE_CORE), true]] as const) {
+    const g = ledgerGate(() => ({ do: 'settle' }));
+    const t = await setup(g.gate);
+    const core = chargeCore({ ...how, waitMs: paid ? 20_000 : 100 });
+    const deposits: bigint[] = [];
+    try {
+      const api = t.apiFor({ payer: t.payerFor({ readContract, core, onDeposit: (_h, _c, a) => void deposits.push(a) }) });
+      const tick = api.tick(await opened(api), 0);
+      if (paid) await tick;
+      else await assert.rejects(tick, NotCheckedError);
+      assert.deepEqual(deposits, paid ? [500_000n] : []);
+      assert.deepEqual(g.vouchers.map((v) => v.maxClaimableAmount), paid ? ['25000'] : []);
+    } finally {
+      await core.stop();
+      t.done();
+    }
+  }
+});
+
+test('in charge: a chain that cannot be read for a new channel signs nothing and books nothing', async () => {
+  const g = ledgerGate(() => ({ do: 'settle' }));
+  const t = await setup(g.gate);
+  const core = chargeCore(nodeProgram(FAKE_CORE));
+  try {
+    const api = t.apiFor({ payer: t.payerFor({ readContract: async () => Promise.reject(new Error('rpc down')), core }) });
+    await assert.rejects(api.tick(await opened(api), 0), NotCheckedError);
+    assert.deepEqual(g.vouchers, []);
+    assert.equal(api.spent(), 0n);
+  } finally {
+    await core.stop();
+    t.done();
+  }
+});
+
+test('in charge: a call that times out while it waits for the answer signs nothing then or later, and is not the host\'s fault', async () => {
+  const g = ledgerGate(() => ({ do: 'settle' }));
+  const t = await funded(g.gate);
+  let answer!: (yes: boolean) => void;
+  const core = { inCharge: true, ask: () => undefined, signed: () => undefined, decide: () => new Promise<boolean>((r) => (answer = r)) } as unknown as CoreShadow;
+  try {
+    const api = t.apiFor({ timeoutMs: 300, payer: t.payerFor({ readContract: fakeChain(new Map([[askChannelId(), [500_000n, 0n]]])).readContract, core }) });
+    const leaseId = await opened(api);
+    await assert.rejects(api.tick(leaseId, 0), NotCheckedError);
+    assert.equal(api.spent(), 0n);
+    answer(true);
+    await new Promise((r) => setTimeout(r, 50));
+    assert.deepEqual(g.vouchers, []);
+    assert.throws(() => readFileSync(join(t.channelDir, HOST_ID, 'ticks.json')), /ENOENT/, 'and none is written down as signed');
+  } finally {
+    t.done();
+  }
+});
+
+test('in charge: a voucher other than the one allowed is not signed, also when the record moves in between', async () => {
+  const g = ledgerGate(() => ({ do: 'settle' }));
+  const t = await funded(g.gate);
+  const storage = new FileClientChannelStorage({ directory: join(t.channelDir, HOST_ID) });
+  const core = {
+    inCharge: true, ask: () => undefined, signed: () => undefined,
+    decide: async () => (await storage.set(askChannelId(), { chargedCumulativeAmount: '52000', balance: '500000', totalClaimed: '0' }), true),
+  } as unknown as CoreShadow;
+  try {
+    const api = t.apiFor({ payer: t.payerFor({ readContract: fakeChain(new Map([[askChannelId(), [500_000n, 0n]]])).readContract, core }) });
+    await assert.rejects(api.tick(await opened(api), 0), NotCheckedError);
+    assert.deepEqual(g.vouchers, []);
+  } finally {
+    t.done();
   }
 });
