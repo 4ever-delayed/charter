@@ -155,7 +155,7 @@ host sent it: not a security guarantee.
 ```sh
 charter offers                                                  # a host that takes the job says: rattle prove
 charter rent --rattle examples/rattle-two --max-intervals 1     # --unproved builds and runs it without the proof
-npx -y charter-mcp run-rattle examples/rattle-two               # the same from charter-mcp, later than 0.13.0
+npx -y charter-mcp run-rattle examples/rattle-two               # the same from charter-mcp, 0.14.0 or later
 ```
 
 - Only a host whose offer has `prove` in `rattle` takes one, proved or not. With none on sale the command says so and
