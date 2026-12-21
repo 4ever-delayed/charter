@@ -90,12 +90,13 @@
   {
     "id": "sweep",
     "rule": "The sweep sends exactly the balance less the float and the reserve.",
-    "state": "typescript",
+    "state": "proved",
     "kind": 9,
     "setting": "CHARTER_CORE_SWEEP",
+    "spec": "core/specs/Sweep.antt",
     "source": "src/door/sweep.ts",
-    "says": "The sweep sends the balance less the float and the reserve, and nothing else.",
-    "doesNotSay": "Rattle has not checked this rule; the TypeScript beside it decides, and its tests are the only check."
+    "says": "Rattle checked this rule: given the numbers it is sent (the wallet's balance, the float it keeps and what referrers are owed), every sweep it answers is more than 0 and, with the float and what is owed, exactly the balance.",
+    "doesNotSay": "It does not say that the numbers it is sent are true: the balance is read from the chain by TypeScript, and what referrers are owed is a sum from the door's own records (the referral store), tested and not proved. The address the money goes to (CHARTER_SWEEP_TO) is not part of the question. Nor does it say that the door obeys the answer, that the program is fast or answers at all, or that Rattle, a research preview, has no bugs. The rule decides only with CHARTER_CORE_SWEEP on; off or in shadow the door's own rule decides as before, and in shadow a difference is only recorded."
   },
   {
     "id": "paid-time",

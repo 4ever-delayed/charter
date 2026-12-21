@@ -97,6 +97,10 @@ refused pulls-short-of-a-tick "$(goals rules-pull-decide)" src/rules/pull.rt 'if
 refused pays-past-the-cap "$(goals rules-payout-decide)" src/rules/payout.rt 'let amount = if owed < left { owed } else { left };' 'let amount = owed;'
 refused pays-under-the-minimum "$(goals rules-payout-decide)" src/rules/payout.rt 'if amount == 0 || amount < min {' 'if amount == 0 {'
 refused spends-the-float "$(goals rules-payout-decide)" src/rules/payout.rt 'if balance < keep || balance - keep < amount {' 'if balance < amount {'
+# Kind 9: a sweep that takes the float; one that takes what referrers are owed; one of nothing.
+refused sweeps-the-float "$(goals rules-sweep-decide)" src/rules/sweep.rt 'let held = keep + reserve;' 'let held = reserve;'
+refused sweeps-what-is-owed "$(goals rules-sweep-decide)" src/rules/sweep.rt 'let held = keep + reserve;' 'let held = keep;'
+refused sweeps-nothing "$(goals rules-sweep-decide)" src/rules/sweep.rt 'if balance <= held {' 'if balance < held {'
 # The worked examples and the written-out claim are checked too.
 refused a-false-example proofs/Guarantee.antt proofs/Guarantee.antt 'bytes "1 7 sign 55000\n"' 'bytes "1 7 sign 55001\n"'
 

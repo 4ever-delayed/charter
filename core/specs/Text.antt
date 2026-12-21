@@ -9,11 +9,12 @@ from Rattle.job.specs.Timeout use decide as decide_timeout
 from Rattle.job.specs.Grant use decide_commitment, decide_day_cap
 from Rattle.job.specs.Pull use decide_pull
 from Rattle.job.specs.Payout use decide_payout
+from Rattle.job.specs.Sweep use decide_sweep
 from Rattle.job.specs.Tick use decide
 from Rattle.job.types use
-    Amount, Ask, Big, Charged, DepositBig, Deposited, Give, GrantBig, GrantCap, GrantInput, GrantOk, Granted, Holds, InCap,
-    Late, LostBig, Many, Order, OverCap, Paid, PastCap, Pay, Price, Pull, PullBig, Pulled, Ranged, Short, Sign, Take, Timed,
-    TooBig, UnderMin, Verdict
+    AllKept, Amount, Ask, Big, Charged, DepositBig, Deposited, Give, GrantBig, GrantCap, GrantInput, GrantOk, Granted, Holds, InCap,
+    Late, LostBig, Many, Order, OverCap, Paid, PastCap, Pay, Price, Pull, PullBig, Pulled, Ranged, Short, Sign, Sweep, SweepBig,
+    Swept, Take, Timed, TooBig, UnderMin, Verdict
 from RattleGenerated.Prelude use
     Bool, List, None, Option, Some, [], cond, drop, eqb, leb, length, ltb, ℕ,
     ◌&&◌, ◌*◌, ◌++◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌∷◌, ◌≡◌
@@ -236,6 +237,24 @@ reply_payout (Some numbers) =
         ++ [ 10 ])
       unread
 
+-- ---- Kind 9: `9 <id> <balance> <keep> <reserve>`
+
+abbrev pub swept_text : Swept → List ℕ
+swept_text (Sweep amount) = bytes "send " ++ of_natural amount
+swept_text AllKept = bytes "no nothing"
+swept_text SweepBig = bytes "no too_big"
+
+abbrev pub is_sweep : List ℕ → Bool
+is_sweep numbers = eqb (length numbers) 5 && eqb (field numbers 0) 9
+
+abbrev pub reply_sweep : Option (List ℕ) → List ℕ
+reply_sweep None = unread
+reply_sweep (Some numbers) =
+    cond (is_sweep numbers)
+      (bytes "9 " ++ of_natural (field numbers 1) ++ 32
+        ∷ swept_text (decide_sweep (field numbers 2) (field numbers 3) (field numbers 4)) ++ [ 10 ])
+      unread
+
 -- ---- Which kind of question a line is
 
 -- Its first number, which ends at the first space. A line with no space has none.
@@ -253,7 +272,7 @@ kind_of line = kind_from None line
 -- Each kind has its own answer. Kind 1 is the tick (specs/Tick.antt), kind 2 its ranges (specs/Ranges.antt), kind 3 a
 -- deposit (specs/Deposit.antt), kind 4 a deposit lost to a timeout (specs/Timeout.antt), kinds 5 and 6 the grant fund's
 -- day cap and commitment (specs/Grant.antt), kind 7 the allowance biller's pull (specs/Pull.antt), kind 8 a referral
--- payout (specs/Payout.antt); any other kind is unreadable.
+-- payout (specs/Payout.antt), kind 9 the daily sweep (specs/Sweep.antt); any other kind is unreadable.
 abbrev pub dispatch : List ℕ → List ℕ
 dispatch line = elim (kind_of line) [
   | None ↦ unread
@@ -265,7 +284,8 @@ dispatch line = elim (kind_of line) [
               (cond (eqb kind 5) (reply_day_cap (numbers line))
                 (cond (eqb kind 6) (reply_commitment (numbers line))
                   (cond (eqb kind 7) (reply_pull (numbers line))
-                    (cond (eqb kind 8) (reply_payout (numbers line)) unread)))))))
+                    (cond (eqb kind 8) (reply_payout (numbers line))
+                      (cond (eqb kind 9) (reply_sweep (numbers line)) unread))))))))
 ]
 
 -- A line without its line feed.

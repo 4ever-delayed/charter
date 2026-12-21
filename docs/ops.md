@@ -1461,6 +1461,39 @@ The full 100,000 random runs and the replay of the live door's records (`core-sh
 `referral-payouts.jsonl` with the referral store) through both sides are still to do before `CHARTER_CORE_REFERRAL` may be
 set to `on`. Payouts run once a day, so this is a rule that fires less than once a day: both are required.
 
+### Kind 9: the daily sweep (`CHARTER_CORE_SWEEP`)
+
+Once a day (and at start) the door sweeps its wallet to `CHARTER_SWEEP_TO` (`src/door/sweep.ts`, "Daily sweep" above):
+`sweepAmount` gives the balance less `CHARTER_SWEEP_KEEP` and less what referrers are owed, when that is more than 0.
+`charter-core` answers the same question as kind 9: `send <amount>`, `no nothing`, or `no too_big` when the float and what
+is owed together pass 64 bits (a `CHARTER_SWEEP_KEEP` of 20 digits; it sends nothing, as before). The balance is read once,
+and the question asked between computing the amount and the transfer.
+
+- **Off (unset) or `shadow`:** the door's own rule decides, exactly as before (the sweep runs in
+  `src/door/sweep-rule.test.ts` compare every read, transfer and alert with a copy of the old `sweepOnce`). In `shadow` the
+  door also asks `charter-core` and writes both answers to `core-shadow.jsonl` as `"rule":"sweep"`; a difference is written
+  to `core-differs.json` and alerted on under the key `core-shadow`.
+- **`on`:** the transfer is made only on the program's yes to the door's own `send`, for exactly that amount. With no yes
+  (no answer within 3 s, a refusal, another amount) nothing is sent, the door logs `charter-door sweep held: charter-core
+  gave no yes to ...; tried again at the next sweep`, and `core-state.json` says "the sweep was not sent". The money stays in
+  the door's wallet, which also funds host channels; the next sweep, a day later or at a restart, asks again. A sweep of
+  nothing asks nothing.
+
+A program without kind 9 stops the door at start with `CHARTER_CORE_SWEEP needs a newer charter-core`. The undo is the
+setting: remove it, or set `shadow`, and recreate the door.
+
+**Checked so far (2026-12-21, x86-64 Linux, the real program).** 200,000 random questions of kind 9 answered as
+`sweepAmount` answers them, and 2,000 random runs of 20 days each (seeds 1 to 2000,
+`CHARTER_SWEEP_SEEDS=1-2000 node --import tsx --test --test-name-pattern='sweep runs' src/door/sweep-rule.test.ts`): money
+comes in and leaves for host deposits, what is owed moves, the payout run before the sweep sometimes fails, reads and
+transfers fail, and the float is sometimes set past 64 bits. Every transfer was checked to be the balance read less the float
+and what is owed; with kind 9 off every run read, sent and alerted exactly as the old `sweepOnce`; with kind 9 in charge
+every one of 5,659 sweeps asked was answered as the door answered it, and every run came out as with the door alone.
+
+The full 100,000 random runs and the replay of the live door's recorded questions (`core-shadow.jsonl` from a shadow period,
+and the `sweep:` lines of the door's log) through both sides are still to do before `CHARTER_CORE_SWEEP` may be set to
+`on`. The sweep runs once a day, so this is a rule that fires less than once a day: both are required.
+
 ## The Rattle host
 
 `charter-rattle-hel1`, 2.30.148.119: 12 shared CPUs, 24 GB of memory, 40 GB of swap, 451 GB of disk, Ubuntu 24.04. Log in

@@ -243,3 +243,24 @@ under_the_float = refl
 
 a_payout_field_missing : answer (bytes "8 25 200000 5000000 100000 5200000") ≡ bytes "1 0 no unreadable\n"
 a_payout_field_missing = refl
+
+-- ---- Kind 9: `9 <id> <balance> <keep> <reserve>`
+
+-- The door's default float, nothing owed: the rest.
+a_first_sweep : answer (bytes "9 26 40000000 15000000 0") ≡ bytes "9 26 send 25000000\n"
+a_first_sweep = refl
+
+-- What referrers are owed stays too.
+what_is_owed_stays : answer (bytes "9 27 20000000 15000000 3000000") ≡ bytes "9 27 send 2000000\n"
+what_is_owed_stays = refl
+
+-- The float exactly: nothing.
+nothing_over_the_float : answer (bytes "9 28 15000000 15000000 0") ≡ bytes "9 28 no nothing\n"
+nothing_over_the_float = refl
+
+-- The float and what is owed together are over 2^64.
+a_sweep_too_big : answer (bytes "9 29 1 18446744073709551615 1") ≡ bytes "9 29 no too_big\n"
+a_sweep_too_big = refl
+
+a_sweep_field_missing : answer (bytes "9 30 40000000 15000000") ≡ bytes "1 0 no unreadable\n"
+a_sweep_field_missing = refl
