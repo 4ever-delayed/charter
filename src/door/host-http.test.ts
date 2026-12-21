@@ -1795,6 +1795,25 @@ test('deposit in charge: a call that times out while kind 3 waits for the progra
   }
 });
 
+test('deposit in charge: capital that moves while the program is asked signs nothing', async () => {
+  const g = ledgerGate(() => ({ do: 'settle' }));
+  const t = await setup(g.gate);
+  const q = { deposit: 300_000n, cap: 1_000_000n, tier: 0n, locked: 0n };
+  // Another host's deposit is booked while this one waits for its yes: the standing's total is no longer what was asked.
+  const depositFor = Object.assign(() => 300_000n, { ruling: () => ({ question: { ...q }, answer: depositVerdict(q) }) });
+  const held: string[] = [];
+  const deposits: DepositCore = { inCharge: true, ask: () => undefined, held: (why) => void held.push(why), decide: async () => ((q.tier = 800_000n), true) };
+  try {
+    const paid: bigint[] = [];
+    const api = t.apiFor({ payer: t.payerFor({ depositFor, deposits, onDeposit: (_h, _c, a) => void paid.push(a) }) });
+    await assert.rejects(api.tick(await opened(api), 0), NotCheckedError);
+    assert.deepEqual([paid, g.vouchers], [[], []]);
+    assert.ok(held.some((w) => /capital moved/.test(w)), held.join('; '));
+  } finally {
+    t.done();
+  }
+});
+
 test('deposit on: no yes: retry_later, host not blamed, lease running, alert raised', async () => {
   const g = ledgerGate(() => ({ do: 'settle' }));
   const t = await setup(g.gate);

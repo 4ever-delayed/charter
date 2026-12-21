@@ -17,7 +17,7 @@ import { BASE_USDC } from '../x402/seller.js';
 import type { DoorChannel } from './channel-chain.js';
 import type { HostQueue } from './host-queue.js';
 import type { CoreShadow, DepositCore, RangesCore } from './core-shadow.js';
-import { depositAnswerText, type DepositAnswer, type DepositQuestion } from './deposit-rule.js';
+import { depositAnswerText, depositFields, type DepositAnswer, type DepositQuestion } from './deposit-rule.js';
 import { rangeAnswerText, type RangeQuestion } from './tick-range-rule.js';
 import { TickRanges, type RangeCheck, type TickId, type TickVoucher } from './tick-ranges.js';
 import { tickVoucher, type TickAnswer } from './tick-voucher.js';
@@ -704,10 +704,14 @@ export function doorPayer(o: {
               call.onChecking?.(tick, false);
             }
           }
-          if (yes && !gone()) return;
+          // While the program was waited for, another deposit may have been booked: the yes is for the numbers as they stand.
+          const again = yes ? o.depositFor.ruling?.(offer.hostId) : undefined;
+          const still = again !== undefined && depositFields(again.question).join(' ') === depositFields(ruled!.question).join(' ');
+          if (still && !gone()) return;
           refused.notChecked = true;
           // A no from `decide` is told to the state file there; the rest here.
           if (!ruled) held(new Error('a deposit with no question to check it by'));
+          else if (yes && !still) held(new Error(`a deposit of ${depositAnswerText(ruled.answer)}: the door's capital moved while charter-core was asked`));
           else if (!asked || yes) held(new Error(`a deposit of ${depositAnswerText(ruled.answer)}: the call ran out of time`));
           throw new NotCheckedError();
         };
