@@ -289,7 +289,7 @@ function saved() {
 
 async function main([command, ...args]) {
   if (command === 'login' && args.length === 1) return login(args[0]);
-  const git = (...words) => execFileSync('git', words, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'inherit'] }).trim();
+  const git = (...words) => execFileSync('git', words, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
   const numbered = args.length === 1 && /^\d+$/.test(args[0]);
   const page = (number) => `https://tangled.org/dpiers1.tngl.sh/charter/pulls/${number}`;
   if (command === 'status' && numbered) {
