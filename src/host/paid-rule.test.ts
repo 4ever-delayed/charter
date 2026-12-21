@@ -8,7 +8,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { privateKeyToAccount } from 'viem/accounts';
 import { signDoorRequest } from '../door-auth.js';
-import { coreRunsHere, FAKE_CORE, nodeProgram } from '../door/test-core.js';
+import { coreRunsHere, FAKE_CORE, nodeProgram, seeded } from '../door/test-core.js';
 import { CORE_PROGRAM } from '../core/client.js';
 import { stubGate } from '../door/x402.js';
 import { newLease, nextPaidThrough, onBooted, paidThroughAfter } from '../lease.js';
@@ -55,7 +55,7 @@ function core(dataDir: string, mode: 'shadow' | 'on', program: { program: string
 }
 
 /** The host's HTTPS app with a gate that asks no payment, and `paid` as its charter-core. Ticks are signed as the door's. */
-async function host(paid?: ServiceCore) {
+async function host(paid?: ServiceCore, over: Partial<Runner> = {}) {
   const store = new LeaseStore();
   const calls: string[] = [];
   const settled: string[] = [];
@@ -64,6 +64,7 @@ async function host(paid?: ServiceCore) {
     exited: async () => 0, output: async () => Buffer.alloc(0), alive: async () => true, ready: async () => true,
     ensureHome: async () => ({ homeId: '', port: 0, createdAt: 0, paidOnce: false }), publishHome: async () => undefined, retireHome: async () => undefined,
     homeAccess: async () => null, removeHome: async () => undefined, writePaidThrough: async () => undefined,
+    ...over,
   } as Runner;
   const app = hostHttpApp({
     store, runner, offer: OFFER, now: () => T0, log: () => undefined, ...(paid ? { paid } : {}),
@@ -73,14 +74,14 @@ async function host(paid?: ServiceCore) {
   const server = app.listen(0, '127.0.0.1');
   await new Promise((r) => server.once('listening', r));
   const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
-  const tick = async (index: number, leaseId = ID) => {
+  const tick = async (index: number, leaseId = ID, signal?: AbortSignal) => {
     const path = `/v1/leases/${leaseId}/ticks`;
     const text = JSON.stringify({ index });
     const auth = await signDoorRequest(DOOR, ORIGIN, 'POST', path, text, T0);
-    const res = await fetch(base + path, { method: 'POST', headers: { ...auth, 'content-type': 'application/json' }, body: text });
+    const res = await fetch(base + path, { method: 'POST', headers: { ...auth, 'content-type': 'application/json' }, body: text, ...(signal ? { signal } : {}) });
     return { status: res.status, body: (await res.json()) as Record<string, unknown> };
   };
-  return { store, calls, settled, tick, close: () => void server.close() };
+  return { store, calls, settled, tick, close: () => void (server.closeAllConnections(), server.close()) };
 }
 
 /** A lease waiting for its first tick. */
@@ -107,8 +108,10 @@ test('paidVerdict: until from + interval x rate; no rate at 0; no too_big past 6
 
 test('off: a tick is credited as before this rule existed', async () => {
   const dir = tempDir();
-  assert.equal(ServiceCore.create({ service: 'charter-host', dataDir: dir, rules: [PAID], env: {}, held: PAID_HELD }), undefined);
+  // An old state file from a time it was on is removed, and nothing is written in the data folder paidCore is given.
+  writeFileSync(join(dir, 'core-state.json'), '{}');
   assert.equal(await paidCore({ CHARTER_CORE_PAID: 'off' }, dir, () => undefined), undefined);
+  assert.deepEqual(readdirSync(dir), [], 'off: nothing is left in the host\'s data folder');
   const h = await host();
   try {
     h.store.put(waiting());
@@ -120,7 +123,6 @@ test('off: a tick is credited as before this rule existed', async () => {
     h.store.put(running(T0 + 500, true));
     assert.equal((await h.tick(1)).body.paidThrough, T0 + 500 + INTERVAL_MS * 12);
     assert.deepEqual(h.settled, [ID, ID, ID]);
-    assert.deepEqual(readdirSync(dir), [], 'nothing is written');
   } finally {
     h.close();
   }
@@ -364,18 +366,6 @@ test('charter-core never answers a kind 10 line it cannot read but as unreadable
 
 // ---- Host runs: ticks as the door sends them, with restarts of the host and outages of the program
 
-/** A small seeded generator (mulberry32), so a failing run is replayed from its seed. */
-function seeded(seed: number): (n: number) => number {
-  let s = seed >>> 0;
-  return (n) => {
-    s = (s + 0x6d2b79f5) >>> 0;
-    let t = s;
-    t = Math.imul(t ^ (t >>> 15), t | 1);
-    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
-    return Math.floor((((t ^ (t >>> 14)) >>> 0) / 4_294_967_296) * n);
-  };
-}
-
 /** `inner` (a FAKE_CORE script, or the real program when `real`), down while `flag` exists: it exits, and will not start. */
 function outageable(flag: string, real: boolean): { program: string; args: string[] } {
   const watch = `const fs = require('fs'); if (fs.existsSync(${JSON.stringify(flag)})) process.exit(1); setInterval(() => { if (fs.existsSync(${JSON.stringify(flag)})) process.exit(1); }, 5);\n`;
@@ -526,4 +516,32 @@ test('a host install carries the program: npm packs core/bin with the host (READ
   assert.ok(existsSync(new URL('core/bin/charter-core', root)));
   // CORE_PROGRAM is found from dist/core/client.js as from src/core/client.ts: two folders up.
   assert.ok(CORE_PROGRAM.endsWith(join('core', 'bin', 'charter-core')));
+});
+
+test('on: a first tick whose start never ends holds no turn: a resend of the same index is a duplicate at once', async () => {
+  const dir = tempDir();
+  const c = core(dir, 'on', nodeProgram(FAKE_CORE));
+  // Docker hangs on start: the first tick is written, then never answered.
+  const h = await host(c, { start: () => new Promise<void>(() => undefined) });
+  const hung = new AbortController();
+  try {
+    h.store.put(waiting());
+    const first = h.tick(0, ID, hung.signal).catch(() => 'aborted');
+    for (let i = 0; i < 200 && h.store.get(ID)!.paidIntervals === 0; i++) await new Promise((ok) => setTimeout(ok, 10));
+    assert.equal(h.store.get(ID)!.paidIntervals, 1, 'the first tick was written');
+    // The door's resend after its own time limit. Queued behind the hung start, it would not answer within the second.
+    const at = Date.now();
+    const resend = await Promise.race([h.tick(0), new Promise<'held'>((ok) => setTimeout(() => ok('held'), 1000))]);
+    assert.notEqual(resend, 'held', 'the resend waited for the hung start');
+    assert.deepEqual(resend, { status: 200, body: { paidIntervals: 1, paidThrough: T0 + INTERVAL_MS, duplicate: true } });
+    assert.ok(Date.now() - at < 1000);
+    // The next tick is not held up either.
+    assert.deepEqual(await h.tick(1), { status: 200, body: { paidIntervals: 2, paidThrough: T0 + 2 * INTERVAL_MS, duplicate: false } });
+    hung.abort();
+    assert.equal(await first, 'aborted');
+  } finally {
+    hung.abort();
+    h.close();
+    c.stop();
+  }
 });

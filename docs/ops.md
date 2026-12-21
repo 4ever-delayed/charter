@@ -1511,12 +1511,16 @@ tick, and a "no" costs the renter nothing.
   go to `core-shadow.jsonl` in `CHARTER_DATA_DIR` as `"rule":"paid"`, and an answer other than the host's to
   `core-differs.json` there.
 - **`on`:** a tick is credited only on the program's yes to the very number the host would credit. With no yes (no answer
-  within 3 s, a refusal, another number, a program that will not start) the host answers the door 500 `{"error":"internal"}`,
+  within about 3 s, a refusal, another number, a program that will not start) the host answers the door 500 `{"error":"internal"}`,
   the answer of a host whose handler failed: nothing is credited, the job is not started (on a first tick), the door's
   voucher is not settled, and `core-state.json` says "a paid tick was not credited". The door does not change: it treats
   that answer as any failed tick (the renter's payment does not settle, the host is blamed for it, the same index may be
   sent again). While on, one lease's ticks take turns from reading the lease to the answer, and a lease that another
-  writer changed during the wait (it fell asleep, say) is answered 500 too.
+  writer changed during the wait (it fell asleep, say) is answered 500 too. The turn ends once the lease is written, so a
+  slow docker start or publish after that holds up no later tick.
+  The door sends ticks to a host one at a time, so with `CHARTER_CORE_PAID=on` and the program down every tick to that host
+  waits about 3 s in turn, across all its leases, and later ticks can pass their deadlines and be answered `retry_later`.
+  The renter is not charged in that case: nothing was sent to the host, and the renter's payment does not settle.
   **With `CHARTER_CORE_PAID=on`, a program that is down makes this host fail ticks, so the door will treat it as a failing
   host until the program is back.** Its homes then run out of paid time and close as any home whose ticks fail.
 

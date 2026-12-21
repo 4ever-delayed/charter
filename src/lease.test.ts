@@ -4,6 +4,7 @@ import { FIRST_TICK_GRACE_MS, GRACE_MS, LeaseError, due, leaseTickPrice, newLeas
 import { readFileSync } from 'node:fs';
 import { homeIdOf, homeJob, normalizeSshKeys } from './jobs.js';
 import type { Offer, JobSpec } from './types.js';
+import { seeded } from './door/test-core.js';
 
 const t0 = 1_000_000;
 const intervalMs = 30_000;
@@ -197,11 +198,12 @@ test('paidThroughAfter: from, plus the interval times the rate, exactly', () => 
 test('onTick credits exactly what it credited before paidThroughAfter, awake and asleep, for random leases', () => {
   const offer = { id: 'o', tickPrice: 5000n } as Offer;
   const job: JobSpec = { image: 'charter-job-fetch', args: {} };
+  const below = seeded(Number(process.env.CHARTER_LEASE_SEED ?? 10));
   for (let i = 0; i < 2000; i++) {
-    const now = 1_700_000_000_000 + Math.floor(Math.random() * 1e11);
-    const intervalMs = [30_000, 3_600_000, 1 + Math.floor(Math.random() * 1e8)][i % 3]!;
+    const now = 1_700_000_000_000 + below(1e11);
+    const intervalMs = [30_000, 3_600_000, 1 + below(1e8)][i % 3]!;
     const rate = i % 2 === 0 ? 1 : 12;
-    const paidThrough = i % 5 === 0 ? undefined : now + Math.floor((Math.random() - 0.3) * 1e9);
+    const paidThrough = i % 5 === 0 ? undefined : now + below(1e9) - 300_000_000;
     const base = { ...onBooted(newLease('a'.repeat(32), offer, job, now), now), state: 'running' as const, paidIntervals: 3 };
     const l = { ...base, ...(paidThrough === undefined ? {} : { paidThrough }), ...(rate === 12 ? { sleep: { phase: 'asleep', hoursPerPaidHour: 12 } } : {}) } as Parameters<typeof onTick>[0];
     const from = l.paidThrough ?? now;

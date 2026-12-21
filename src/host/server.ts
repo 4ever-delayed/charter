@@ -144,16 +144,16 @@ export function openHandler(deps: HostDeps): express.RequestHandler {
  * own number at once. On, the host credits a tick only on the program's yes to the very number it would credit, and with
  * none answers 500 `internal`, the answer of a host that failed: the gate settles only a 2xx, so the door is not charged
  * and the renter does not pay. The wait sits between reading the lease and writing it, so while on, a lease's ticks take
- * turns: one at a time from the read to the answer.
+ * turns: one at a time from the read to the write of the lease.
  */
 export function tickHandler(deps: HostDeps): express.RequestHandler {
   const { store, runner, offer, now } = deps;
   const intervalMs = offer.intervalSeconds * 1000;
   const log = deps.log ?? ((msg: string) => console.error(msg));
-  /** While on: the turn each lease's last tick holds, until it has answered. */
+  /** While on: the turn each lease's last tick holds, until it has written the lease or answered. */
   const turns = new Map<string, Promise<void>>();
 
-  const accept = async (req: express.Request, res: express.Response, leaseId: string, index: number): Promise<void> => {
+  const accept = async (req: express.Request, res: express.Response, leaseId: string, index: number, release: () => void = () => undefined): Promise<void> => {
     let lease = store.get(leaseId);
     if (!lease) return void res.status(404).json({ error: 'not_found' });
     // A job only runs once tick 0 is paid, so a done lease always has its ticks: nothing more is owed.
@@ -207,6 +207,9 @@ export function tickHandler(deps: HostDeps): express.RequestHandler {
     const answer = { paidIntervals: r.lease.paidIntervals, paidThrough: r.lease.paidThrough, duplicate: r.duplicate };
     // Written before the start, so a repeat of tick 0 meanwhile is a duplicate, not a second start.
     store.put(r.lease);
+    // While on, the turn ends here: the rest (the box told its time, the start, the publish) may wait on docker as long as it
+    // does with the setting off, and a resend meanwhile reads the stored lease and is a duplicate at once.
+    release();
     // The lease as it was, for undoTick: the tick is only good once its payment settles, after this answer.
     // Set now, so a refusal below (start failure, no longer running) is also taken back: the gate
     // settles only a 2xx answer, so a 409 tick was never paid.
@@ -252,17 +255,24 @@ export function tickHandler(deps: HostDeps): express.RequestHandler {
       return void res.status(400).json({ error: 'bad_request' });
     }
     if (deps.paid?.mode(PAID) !== 'on') return accept(req, res, leaseId, index);
-    // In charge: this tick waits for the lease's last one to answer, and the next one waits for this one.
+    // In charge: this tick waits until the lease's last one has written the lease (or answered), and the next one waits for this one.
     const before = turns.get(leaseId) ?? Promise.resolve();
     let done!: () => void;
     const mine = new Promise<void>((r) => (done = r));
     turns.set(leaseId, mine);
     await before;
-    try {
-      await accept(req, res, leaseId, index);
-    } finally {
+    let released = false;
+    /** Ends this tick's turn. Safe to call twice: right after the lease is written, and in `finally` on every path. */
+    const release = (): void => {
+      if (released) return;
+      released = true;
       done();
       if (turns.get(leaseId) === mine) turns.delete(leaseId);
+    };
+    try {
+      await accept(req, res, leaseId, index, release);
+    } finally {
+      release();
     }
   };
 }
