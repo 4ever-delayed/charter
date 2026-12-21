@@ -170,8 +170,8 @@ export function buildFactSheet(input: { event?: SocialEvent; src: Sources; offer
 }
 
 /**
- * The offers the door lists, from the free GET route only. A Rattle host's is left out: its price is many times a home's,
- * and a post must not state it as what a home costs.
+ * The offers the door lists, from the free GET route only. One that takes Rattle proofs (`prove`) is left out: its price
+ * is many times a home's, and a post must not state it as what a home costs. `run` alone is an ordinary home.
  */
 export async function fetchOffers(doorUrl: string, fetchFn: typeof fetch = fetch): Promise<OfferLite[]> {
   const res = await fetchFn(`${doorUrl.replace(/\/+$/, '')}/v1/offers`);
@@ -180,7 +180,7 @@ export async function fetchOffers(doorUrl: string, fetchFn: typeof fetch = fetch
   if (!Array.isArray(body)) throw new Error('/v1/offers is not a list');
   const out: OfferLite[] = [];
   for (const o of body as Record<string, unknown>[]) {
-    if (!o || typeof o.offerId !== 'string' || typeof o.tickPrice !== 'string' || typeof o.intervalSeconds !== 'number' || o.rattle !== undefined) continue;
+    if (!o || typeof o.offerId !== 'string' || typeof o.tickPrice !== 'string' || typeof o.intervalSeconds !== 'number' || (Array.isArray(o.rattle) && o.rattle.includes('prove'))) continue;
     const lite: OfferLite = { offerId: o.offerId, tickPrice: o.tickPrice, intervalSeconds: o.intervalSeconds, images: Array.isArray(o.images) ? o.images.filter((i): i is string => typeof i === 'string') : [] };
     const h = o.home as Record<string, unknown> | undefined;
     if (h && typeof h.diskGiB === 'number' && typeof h.slots === 'number') {

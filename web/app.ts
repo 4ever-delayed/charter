@@ -357,6 +357,7 @@ function offerRow(o: PublicOffer, now: number): HTMLElement {
   if (o.hiddenEgress) chips.append(chip('hidden egress'));
   for (const i of o.images) if (JOB_NAME[i]) chips.append(chip(JOB_NAME[i]!));
   if (takesRattle(o)) chips.append(chip('Rattle · build and prove'));
+  else if (o.rattle?.includes('run')) chips.append(chip('homes run Rattle programs'));
   if (o.job) chips.append(chip(`jobs get ${sizeLabel(o.job.cpu, o.job.memoryMiB)}`));
   if (o.home && o.home.tested === false) chips.append(chip('home untested'));
   if (o.home?.sleep) chips.append(chip('homes can sleep'));
