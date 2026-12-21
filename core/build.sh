@@ -38,10 +38,10 @@ prove again "$work/crate"
 cmp "$work/good/program" "$work/again/program" || die "two builds differ"
 echo "two builds are the same"
 
-# swap <name> <old> <new>: src/main.rt with one piece of text replaced, which must be there exactly once.
+# swap <name> <file> <old> <new>: that file with one piece of text replaced, which must be there exactly once.
 swap() {
   copy "$work/$1-crate"
-  python3 - "$work/$1-crate/src/main.rt" "$2" "$3" <<'PY'
+  python3 - "$work/$1-crate/$2" "$3" "$4" <<'PY'
 import sys
 path, old, new = sys.argv[1:]
 text = open(path, encoding='utf-8').read()
@@ -51,29 +51,35 @@ open(path, 'w', encoding='utf-8').write(text.replace(old, new))
 PY
 }
 
-# refused <name> <function> <old> <new>: the change must leave a goal of that function open, and give no program.
+# refused <name> <what the report must say> <file> <old> <new>: the change must fail for that reason, and give no program.
 refused() {
-  swap "$1" "$3" "$4"
+  swap "$1" "$3" "$4" "$5"
   if prove "$1" "$work/$1-crate"; then die "$1 was proved"; fi
   [ ! -e "$work/$1/program" ] || die "$1 left a program"
-  grep -q "^error: \`$2\` has goals that its tactic doesn't prove" "$work/$1.log" || { cat "$work/$1.log"; die "$1 was refused, but not for $2"; }
+  grep -qF -- "$2" "$work/$1.log" || { cat "$work/$1.log"; die "$1 was refused, but its report does not say: $2"; }
   echo "refused: $1"
 }
 
+goals() { echo "error: \`$1\` has goals that its tactic doesn't prove"; }
+
 # An edit that changes nothing still proves, so the ones below are refused for what they change.
-swap harmless 'if ask.charged > booked {' 'if booked < ask.charged {'
+swap harmless src/main.rt 'if ask.charged > booked {' 'if booked < ask.charged {'
 prove harmless "$work/harmless-crate" || { cat "$work/harmless.log"; die "a harmless edit was refused"; }
 echo "proved: a harmless edit"
 
-refused theft-2026-12-15 decide 'if ask.charged > booked {' 'if ask.charged > booked && false {'
-refused one-over-the-price decide 'ask.amount > ask.price' 'ask.amount - 1 > ask.price'
-refused signs-the-unreadable answer 'out.extend_from_slice(b"1 0 no unreadable\n");' 'out.extend_from_slice(b"1 0 sign 1\n");'
-refused another-voucher decide 'Verdict::Sign(ask.charged + ask.amount)' 'Verdict::Sign(ask.charged)'
-refused leading-zeros scan 'if n == 0 || n > ' 'if n > '
+refused theft-2026-12-15 "$(goals decide)" src/main.rt 'if ask.charged > booked {' 'if ask.charged > booked && false {'
+refused one-over-the-price "$(goals decide)" src/main.rt 'ask.amount > ask.price' 'ask.amount - 1 > ask.price'
+refused signs-the-unreadable "$(goals answer)" src/main.rt 'out.extend_from_slice(b"1 0 no unreadable\n");' 'out.extend_from_slice(b"1 0 sign 1\n");'
+refused another-voucher "$(goals decide)" src/main.rt 'Verdict::Sign(ask.charged + ask.amount)' 'Verdict::Sign(ask.charged)'
+refused leading-zeros "$(goals scan)" src/main.rt 'if n == 0 || n > ' 'if n > '
+refused hides-a-failure proofs/Lib.antt src/main.rt 'Err(_) => 1,' 'Err(_) => 0,'
+refused answers-what-it-did-not-read proofs/Lib.antt src/main.rt 'buffer.split_at(count).0' 'buffer.split_at(count).1'
+# The worked examples and the written-out claim are checked too.
+refused a-false-example proofs/Guarantee.antt proofs/Guarantee.antt 'bytes "1 7 sign 55000\n"' 'bytes "1 7 sign 55001\n"'
 
 mkdir -p bin
 install -m 755 "$work/good/program" bin/charter-core
-# src/door/core-program.test.ts checks this file against the source and the program.
+# src/door/core-shadow.test.ts checks this file against the source and the program.
 cat >bin/built.json <<JSON
 {
   "rattle": "$RATTLE",

@@ -18,13 +18,14 @@ without an answer. The second line is the theft of 2026-12-15. It runs on x86-64
 | `specs/` | What the contracts mean. **To know what is promised, read these two.** `specs/Rule.antt` is the rule. |
 | `proofs/` | Why it holds. Rattle checks these, so you need not. `Guarantee.antt` has worked examples. |
 | `bin/` | The proved program, and what it was built from |
-| `build.sh` | Proves it, checks that five broken versions are refused, and writes `bin/` |
+| `build.sh` | Proves it, checks that broken versions are refused, and writes `bin/` |
 
 **What Rattle checked:** whatever it is sent, every byte that this program writes is part of the right answer to a line that
-it read, in order; it asks for no more input while it owes an answer; it makes no system call but reading its input and
-writing its output; and no voucher it allows is over `max(start, unanswered) + price`.
+it read, in order; it asks for no more input while it owes an answer; its own code does nothing but read its input and
+write its output; and no voucher it allows is over `max(start, unanswered) + price`.
 
-**What that does not say:** that the door sends true numbers, or obeys; that the program is fast, or answers at all; or that
+**What that does not say:** that the process makes only those system calls, since Rattle's runtime makes its own to start, to get
+memory and to exit; that the door sends true numbers, or obeys; that the program is fast, or answers at all; or that
 Rattle, a research preview, has no bugs. See `docs/superpowers/specs/2026-12-21-charter-core-design.md`.
 
 ## Changing it

@@ -407,6 +407,7 @@ async function main(): Promise<void> {
       stopProbes();
       stopReaper();
       void claims.stop();
+      void core?.stop();
       server.close();
       resolve();
     };

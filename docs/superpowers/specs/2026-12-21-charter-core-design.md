@@ -1,6 +1,6 @@
 # charter-core, first rule: one tick signs at most one tick's price
 
-Status: agreed by Drew, 2026-12-21. Plan and gates: `docs/superpowers/plans/2026-12-20-rattle.md`, Part 2.
+Status: agreed by Drew and built, 2026-12-21. Not deployed. Plan and gates: `docs/superpowers/plans/2026-12-20-rattle.md`, Part 2.
 
 ## Why
 
@@ -60,7 +60,8 @@ Covered, for the source we ship:
 - Any set of `sign` answers with the same `price`, `start` and `unanswered` stays within `max(start, unanswered) + price`.
 - No overflow, no memory fault, no panic.
 - The same for the whole program: all it ever writes is the answers to the lines it read, in order, and it asks for no more input
-  while it owes an answer. It makes no other system call. (This was a goal when the design was agreed. It proved.)
+  while it owes an answer. Its own code makes no other system call; Rattle's runtime makes some to start, get
+  memory and exit. (This was a goal when the design was agreed. It proved.)
 
 Not covered:
 

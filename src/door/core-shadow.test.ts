@@ -111,7 +111,7 @@ test('shadow: writes each question with both answers, and says when the program 
   core.ask('h', q, ours);
   core.signed('h', ours, 55_001n);
   await core.settled();
-  assert.deepEqual(core.counts, { asked: 2, same: 1, different: 1, otherVoucher: 1, unanswered: 0 });
+  assert.deepEqual(core.counts, { asked: 2, same: 1, different: 1, otherVoucher: 1, unanswered: 0, lost: 0 });
   assert.equal(said.filter((m) => /DIFFERS/.test(m)).length, 1);
   assert.equal(said.filter((m) => /signed voucher 55001/.test(m)).length, 1);
   await core.stop();
@@ -141,4 +141,27 @@ test('shadow: a program that stopped is started again, but not at once', async (
   const kinds = readFileSync(join(dir, 'core.jsonl'), 'utf8').trim().split('\n').map((l) => JSON.parse(l) as { kind: string; why?: string }).filter((l) => l.kind !== 'summary');
   assert.deepEqual(kinds.map((l) => l.why ?? l.kind), ['start', kinds[1]!.why, 'down', 'start', kinds[4]!.why]);
   for (const i of [1, 4]) assert.ok(['exited', 'closed'].includes(kinds[i]!.why!), kinds[i]!.why);
+});
+
+test('shadow: a burst is dropped and counted, not queued without end, and what the file misses is counted', async () => {
+  const file = join(mkdtempSync(join(tmpdir(), 'core-burst-')), 'core.jsonl');
+  const core = new CoreShadow({ file, program: process.execPath, args: ['-e', "process.stdin.on('data', () => {})"], answerMs: 50, log: () => undefined });
+  const q = { price: 1n, amount: 1n, start: 0n, charged: 0n, unanswered: 0n };
+  for (let i = 0; i < 1000; i++) core.ask('h', q, tickVoucher(q));
+  assert.equal(core.counts.unanswered, 1000 - 256, 'all but 256 are given up at once');
+  await core.settled();
+  assert.equal(core.counts.unanswered, 1000);
+  assert.ok(core.counts.lost > 0);
+  await core.stop();
+  const lines = readFileSync(file, 'utf8').trim().split('\n').map((l) => JSON.parse(l) as { kind: string });
+  assert.equal(lines.filter((l) => l.kind === 'no_answer').length, 1000 - core.counts.lost);
+});
+
+test('shadow: a silent program does not keep the door from exiting', () => {
+  const script = `
+    import { CoreShadow } from ${JSON.stringify(new URL('./core-shadow.ts', import.meta.url).href)};
+    const core = new CoreShadow({ file: '/dev/null', program: process.execPath, args: ['-e', "process.stdin.on('data', () => {})"], log: () => {} });
+    core.ask('h', { price: 1n, amount: 1n, start: 0n, charged: 0n, unanswered: 0n }, { sign: 1n });`;
+  const r = spawnSync(process.execPath, ['--import', 'tsx', '--input-type=module', '-e', script], { timeout: 20_000, encoding: 'utf8' });
+  assert.equal(r.status, 0, `${r.signal} ${r.stderr}`);
 });

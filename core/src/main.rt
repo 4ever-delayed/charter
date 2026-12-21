@@ -1,5 +1,6 @@
 //! charter-core: says what the door may sign for one tick. It reads questions from its input, a line each, and
-//! writes the answers to its output. It makes no other system call and remembers nothing between lines.
+//! writes the answers to its output. It does nothing else, apart from
+//! the calls that Rattle's runtime makes to start, get memory and exit, and remembers nothing between lines.
 //!
 //! The promises are the contracts below and what they cite in specs/.
 

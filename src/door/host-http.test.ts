@@ -1065,7 +1065,7 @@ test('the same hostile hosts against charter-core: it decides every voucher as t
     await core.settled();
     assert.deepEqual(beside, without, 'every payment and every tick came out the same');
     const { asked, same, ...wrong } = core.counts;
-    assert.deepEqual(wrong, { different: 0, otherVoucher: 0, unanswered: 0 });
+    assert.deepEqual(wrong, { different: 0, otherVoucher: 0, unanswered: 0, lost: 0 });
     assert.equal(same, asked);
     const said = readFileSync(join(dir, 'core.jsonl'), 'utf8').trim().split('\n').map((l) => JSON.parse(l) as { kind: string; core?: string }).filter((l) => l.kind === 'answer');
     const refusals = said.filter((l) => l.core === 'no charged').length;
@@ -1095,8 +1095,13 @@ test('charter-core missing, dying, silent or writing nonsense: every payment com
   const alone = await run();
   assert.ok(alone.out.includes('unexpected_payment') && alone.out.includes('lost'), alone.out.join(' '));
   const node = (script: string) => ({ program: process.execPath, args: ['-e', script] });
+  const textFile = join(dir, 'text');
+  writeFileSync(textFile, 'not a program', { mode: 0o600 });
   const broken: Record<string, { program: string; args?: string[] }> = {
     missing: { program: join(dir, 'nothing-here') },
+    'not a program': { program: textFile },
+    'no disk': node('process.exit(3)'),
+    'stops listening': node("process.stdin.once('data', () => { require('fs').closeSync(0); setInterval(() => {}, 1000) })"),
     dies: node('process.exit(3)'),
     'dies when asked': node("process.stdin.once('data', () => process.exit(3))"),
     silent: node("process.stdin.on('data', () => {})"),
@@ -1106,17 +1111,47 @@ test('charter-core missing, dying, silent or writing nonsense: every payment com
   };
   for (const [name, how] of Object.entries(broken)) {
     const said: string[] = [];
-    const core = new CoreShadow({ file: join(dir, 'no', 'such', 'folder', 'core.jsonl'), answerMs: name === 'refuses everything' ? 10_000 : 20, restartMs: 0, log: (m) => said.push(m), ...how });
+    const core = new CoreShadow({ file: join(dir, name === 'no disk' ? 'no-such-folder' : '.', 'core.jsonl'), answerMs: name === 'refuses everything' ? 10_000 : 20, restartMs: 0, log: (m) => said.push(m), ...how });
     try {
       assert.deepEqual(await run(core), alone, name);
       await core.settled();
       assert.equal(core.counts.same, 0, name);
       assert.equal(core.counts.otherVoucher, 0, name);
       assert.equal(core.counts.different + core.counts.unanswered, core.counts.asked, name);
-      assert.ok(core.counts.asked >= 6 && said.length > 0, name);
+      assert.ok(core.counts.asked >= 6 && said.some((m) => (name === 'missing' ? /ENOENT/ : name === 'refuses everything' ? /DIFFERS/ : /charter-core stopped/).test(m)), `${name}: ${said.join('; ')}`);
+      assert.equal(core.counts.lost > 0, name === 'no disk', name);
       if (name === 'refuses everything') assert.equal(core.counts.different, core.counts.asked, name);
     } finally {
       await core.stop();
     }
+  }
+});
+
+test('charter-core is told each voucher that was signed, also one the rule did not give', async () => {
+  const told: Array<{ said: unknown; voucher: bigint }> = [];
+  const core = { ask: () => undefined, signed: (_h: string, said: unknown, voucher: bigint) => void told.push({ said, voucher }) } as unknown as CoreShadow;
+  const g = ledgerGate(() => ({ do: 'settle' }));
+  const t = await funded(g.gate);
+  try {
+    const api = t.apiFor({ payer: t.payerFor({ core, readContract: fakeChain(new Map([[askChannelId(), [500_000n, 0n]]])).readContract }) });
+    const { leaseId } = await api.open(JOB);
+    await api.tick(leaseId, 0);
+    await api.tick(leaseId, 1);
+    assert.deepEqual(told, [{ said: { sign: 55_000n }, voucher: 55_000n }, { said: { sign: 60_000n }, voucher: 60_000n }]);
+    assert.deepEqual(told.map((x) => String(x.voucher)), g.vouchers.map((v) => v.maxClaimableAmount));
+  } finally {
+    t.done();
+  }
+  // No saved record: the x402 client reads the chain after the rule has answered, and builds on what it finds there.
+  // To be settled before charter-core is in charge (the design, "One case to settle").
+  told.length = 0;
+  const u = await setup(ledgerGate(() => ({ do: 'settle' })).gate);
+  try {
+    const api = u.apiFor({ payer: u.payerFor({ core, readContract: fakeChain(new Map([[askChannelId(), [500_000n, 20_000n]]])).readContract }) });
+    const { leaseId } = await api.open(JOB);
+    await api.tick(leaseId, 0);
+    assert.deepEqual(told, [{ said: { sign: PRICE }, voucher: 20_000n + PRICE }]);
+  } finally {
+    u.done();
   }
 });

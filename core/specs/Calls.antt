@@ -2,7 +2,8 @@
 -- SPDX-License-Identifier: Apache-2.0
 -- Modified for Charter: adapted from Rattle's tests/programs/cat.
 
--- What the whole program claims of its system calls.
+-- What the whole program claims of its system calls. `Own` in `main`'s contract leaves out those that Rattle's runtime makes
+-- to start, to get memory and to exit.
 
 from Rattle.job.specs.Text use answers
 from Rattle.std.specs.System.Io use Exchange, bytes_in, bytes_out, is_transfer
@@ -10,7 +11,7 @@ from RattleGenerated.Prelude use Bool, List, [], false, pos, true, ℕ, ◌++◌
 from RattleIntegers.Integer use negsuc
 from RattleLanguage.Options use all
 
--- It reads its input and writes its output, and makes no other system call.
+-- It reads its input and writes its output, and makes no other call of its own.
 abbrev pub is_answering : Exchange → Bool
 is_answering call = is_transfer "read" 0 call || is_transfer "write" 1 call
 

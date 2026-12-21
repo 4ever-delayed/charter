@@ -35,6 +35,8 @@ export interface CoreCounts {
   otherVoucher: number;
   /** No answer: the program was down, late, or wrote something unreadable. */
   unanswered: number;
+  /** Lines that did not reach the file: the disk failed or was too slow. */
+  lost: number;
 }
 
 interface Waiting {
@@ -51,7 +53,7 @@ interface Waiting {
  * awaited by a payment, throws into one, or changes one.
  */
 export class CoreShadow {
-  readonly counts: CoreCounts = { asked: 0, same: 0, different: 0, otherVoucher: 0, unanswered: 0 };
+  readonly counts: CoreCounts = { asked: 0, same: 0, different: 0, otherVoucher: 0, unanswered: 0, lost: 0 };
   private child: ChildProcess | undefined;
   private startedAt = -Infinity;
   private nextId = 1n;
@@ -110,19 +112,20 @@ export class CoreShadow {
     }
   }
 
-  /** Every question asked so far is answered or given up, and written down. For tests and a clean stop. */
+  /** Every question asked so far is answered or given up, and written down. For tests. */
   async settled(): Promise<void> {
     while (this.waiting.length > 0) await new Promise((r) => setTimeout(r, 2));
     await this.disk;
   }
 
-  async stop(): Promise<void> {
+  /** Writes the totals and ends the program. Waits for the disk at most `ms`. */
+  async stop(ms = 1000): Promise<void> {
     clearInterval(this.hourly);
     this.summary();
     this.startedAt = Infinity;
     this.child?.kill('SIGKILL');
     this.stopped('stopped');
-    await this.disk;
+    await Promise.race([this.disk, new Promise<void>((r) => setTimeout(r, ms).unref())]);
   }
 
   private now(): number {
@@ -215,12 +218,15 @@ export class CoreShadow {
 
   private summary(): void {
     const c = this.counts;
-    this.say(`charter-door: charter-core shadow since start: ${c.asked} asked, ${c.same} the same, ${c.different} different, ${c.otherVoucher} other vouchers, ${c.unanswered} unanswered`);
+    this.say(`charter-door: charter-core shadow since start: ${c.asked} asked, ${c.same} the same, ${c.different} different, ${c.otherVoucher} other vouchers, ${c.unanswered} unanswered, ${c.lost} lines not written`);
     this.record({ kind: 'summary', ...c });
   }
 
   private record(o: Record<string, unknown>): void {
-    if (this.lines >= MAX_WAITING) return;
+    if (this.lines >= MAX_WAITING) {
+      this.counts.lost++;
+      return;
+    }
     this.lines++;
     const line = `${JSON.stringify({ at: new Date(this.now()).toISOString(), ...o })}\n`;
     this.disk = this.disk
@@ -230,6 +236,7 @@ export class CoreShadow {
           this.diskFailed = false;
         },
         (e: unknown) => {
+          this.counts.lost++;
           // Said once, not for every line, until it works again.
           if (!this.diskFailed) this.broke(e);
           this.diskFailed = true;

@@ -1165,15 +1165,16 @@ every voucher, does not wait, and uses its own answer. Not deployed yet.
 **On.** Deploy a door image that has `/app/core/bin/charter-core`, add `CHARTER_CORE=shadow` to `door.env`, recreate `charter-door`. The
 first line of `data/core-shadow.jsonl` says `"kind":"start"` with the program's sha256: compare it with `core/bin/built.json`.
 
-**Reading it.** One JSON line for each question, and hourly totals here and in the door's log. This must print nothing but
-`answer`s that are the same, `start`s and `summary`s:
+**Reading it.** One JSON line for each question, and hourly totals here and in the door's log. Good is only `start`s,
+`answer same=true`, and summaries with nothing wrong:
 
 ```sh
-jq -r 'if .kind == "answer" then "answer same=\(.same)" elif .kind == "no_answer" then "no_answer \(.why)" else .kind end' data/core-shadow.jsonl | sort | uniq -c
+jq -r 'if .kind == "answer" then "answer same=\(.same)" elif .kind == "no_answer" then "no_answer \(.why)" elif .kind == "summary" then "summary wrong=\(.different + .otherVoucher + .unanswered + .lost > 0)" else .kind end' data/core-shadow.jsonl | sort | uniq -c
 ```
 
 - `same=false`: the two disagree. `other_voucher`: the door signed a number other than its own rule gave. Stop the count of seven days
   until each is explained.
+- `summary wrong=true`: one of the hour's totals is not 0. `lost` counts lines that did not reach this file: look in the door's log.
 - `no_answer`: the program was down, late (250 ms) or unreadable. No payment changed, but once it is in charge each of these is a tick
   that is not signed.
 
