@@ -3,7 +3,27 @@ import { createPublicClient, createWalletClient, http, parseAbi } from 'viem';
 import { privateKeyToAccount } from 'viem/accounts';
 import { base } from 'viem/chains';
 import { BASE_USDC } from '../x402/seller.js';
+import type { SweepCore } from './core-shadow.js';
 import { errorReason } from './redact.js';
+
+/** The largest number a line may carry. */
+const TOP = (1n << 64n) - 1n;
+
+/**
+ * Kind 9 of charter-core (core/src/rules/sweep.rt, core/specs/Sweep.antt). `send`: the amount to sweep, this number and no
+ * other. `nothing`: the balance is at or under the float and the reserve. `too_big`: the float and the reserve together, or
+ * a number, past what a line can carry.
+ */
+export type SweepAnswer = { send: bigint } | { no: 'nothing' | 'too_big' };
+
+/** The rule: the balance less the float (`keep`) and what is owed (`reserve`), when that is more than 0. Every number in micro-USDC. */
+export function sweepAmount(balance: bigint, keep: bigint, reserve: bigint): SweepAnswer {
+  if (![balance, keep, reserve].every((n) => n >= 0n && n <= TOP) || keep + reserve > TOP) return { no: 'too_big' };
+  return balance > keep + reserve ? { send: balance - keep - reserve } : { no: 'nothing' };
+}
+
+/** The answer as charter-core writes it, after its kind and id: `send 25000000`, `no nothing`. */
+export const sweepAnswerText = (a: SweepAnswer): string => ('send' in a ? `send ${a.send}` : `no ${a.no}`);
 
 export interface SweepDeps {
   /** The wallet's free USDC (channel deposits are already out of it). */
@@ -18,9 +38,19 @@ export interface SweepDeps {
   before?: () => Promise<void>;
   /** Added to `keep` each time: money owed that must stay in the wallet. */
   reserve?: () => bigint;
+  /**
+   * CHARTER_CORE_SWEEP, kind 9 of charter-core. Unset: the amount is the door's own rule (`sweepAmount`) as before. In shadow
+   * the program is also told each decision. In charge the sweep is sent only on the program's yes to the door's own `send`;
+   * with none nothing is sent, it alerts, and the next sweep asks again.
+   */
+  core?: SweepCore;
 }
 
-/** Sends `balance - keep` when that is positive. Returns the transaction hash, or null when nothing was sent or the sweep failed (after an alert). */
+/**
+ * Sends `balance - keep - reserve` when that is positive (`sweepAmount`). Returns the transaction hash, or null when nothing was
+ * sent or the sweep failed (after an alert). In charge (kind 9) the program's yes comes between the amount and the transfer,
+ * for that amount and the balance read once just before it.
+ */
 export async function sweepOnce(d: SweepDeps): Promise<`0x${string}` | null> {
   if (d.before) {
     try {
@@ -30,8 +60,18 @@ export async function sweepOnce(d: SweepDeps): Promise<`0x${string}` | null> {
     }
   }
   try {
-    const amount = (await d.balance()) - d.keep - (d.reserve?.() ?? 0n);
-    if (amount <= 0n) return null;
+    const balance = await d.balance();
+    const reserve = d.reserve?.() ?? 0n;
+    const ours = sweepAmount(balance, d.keep, reserve);
+    // In shadow the program is told; in charge a sweep of nothing needs no yes.
+    if (!d.core?.inCharge) d.core?.ask(d.to, balance, d.keep, reserve, ours);
+    // Nothing above the float and the reserve, as before; past 64 bits too, which no balance a line carries is over.
+    if (!('send' in ours)) return null;
+    const amount = ours.send;
+    if (d.core?.inCharge && !(await d.core.decide(d.to, balance, d.keep, reserve, ours))) {
+      await d.alert(`sweep held: charter-core gave no yes to ${amount} micro-USDC to ${d.to}; tried again at the next sweep`).catch(() => undefined);
+      return null;
+    }
     const hash = await d.transfer(d.to, amount);
     d.log(`sweep: ${amount} micro-USDC to ${d.to}, tx ${hash}`);
     return hash;

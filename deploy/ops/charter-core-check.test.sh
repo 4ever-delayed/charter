@@ -48,7 +48,11 @@ rm "$T/data/core-state.json"; expect 0 'not in charge' ok 'and recovers'
 put "{\"at\":$(ago 1),\"answeredAt\":$(ago 1),\"blocked\":1,\"blockedAt\":$(ago 2),\"why\":\"charter-core gave no yes to pay 200000 to 0xaa\",\"what\":\"a referral payout was not sent\"}"
 out="$(run)"; if grep -q "FAIL: a referral payout was not sent (1 held back since the door started; the last: charter-core gave no yes to pay 200000 to 0xaa)" <<<"$out" && ! grep -q 'payment was not signed' <<<"$out"; then echo "PASS kind 8 has its own headline"; else echo "FAIL kind 8 headline: $out"; fails=1; fi
 rm "$T/data/core-state.json"; expect 0 'not in charge' ok 'and recovers'
-downs core 5
+# Kind 9 too: the sweep.
+put "{\"at\":$(ago 1),\"answeredAt\":$(ago 1),\"blocked\":1,\"blockedAt\":$(ago 2),\"why\":\"charter-core gave no yes to send 22000000 to 0xaa\",\"what\":\"the sweep was not sent\"}"
+out="$(run)"; if grep -q "FAIL: the sweep was not sent (1 held back since the door started; the last: charter-core gave no yes to send 22000000 to 0xaa)" <<<"$out" && ! grep -q 'payment was not signed' <<<"$out"; then echo "PASS kind 9 has its own headline"; else echo "FAIL kind 9 headline: $out"; fails=1; fi
+rm "$T/data/core-state.json"; expect 0 'not in charge' ok 'and recovers'
+downs core 6
 
 # Shadow differences, of any kind, under their own key.
 differ 2 1 'host ab: no many'
@@ -61,14 +65,14 @@ downs core-shadow 2
 # Already alerted in shadow, then something is held back in charge: that alerts too, at once, under core.
 put "{\"at\":$(ago 1),\"answeredAt\":$(ago 1),\"blocked\":1,\"blockedAt\":$(ago 2),\"why\":\"no yes to a deposit of give 100000\"}"
 expect 1 'a payment was not signed (1 held back since the door started; the last: no yes to a deposit' fail 'a shadow alert does not mute a payment held back' fail
-downs core 6
+downs core 7
 grep -q 'in shadow differs' <<<"$out" || { echo "FAIL both are said: $out"; fails=1; }
 # And each recovers on its own.
 differ 700 2 'host cd'
 expect 1 'a payment was not signed' fail 'shadow recovers while charge is still down' ok
 put "{\"at\":$(ago 1),\"answeredAt\":$(ago 1),\"blocked\":1,\"blockedAt\":$(ago 700)}"
 expect 0 'answered' ok 'all well again' ok
-downs core 6; downs core-shadow 2
+downs core 7; downs core-shadow 2
 
 # The grant fund and the allowance biller: their own folder, their own keys, their own words. The door's keys are not touched.
 for svc in fund:'the grant fund':'a grant payment was not made':CHARTER_CORE_GRANT allow:'the allowance biller':'an allowance pull was not made':CHARTER_CORE_PULL; do

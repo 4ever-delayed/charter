@@ -157,7 +157,9 @@ every USDC above `CHARTER_SWEEP_KEEP` (micro-USDC, default 15000000) to `CHARTER
 Channel deposits are already out of the wallet, so only the free balance is swept. The transfer is a Base USDC
 `transfer` from the payer key, so the payer wallet must keep a little ETH for gas. A failed sweep logs at error
 level with the prefix `charter-door sweep failed:`; the ops check can grep for it. A success logs the amount and
-the transaction hash, never the key. With referrals on, the payouts run just before the sweep and the sweep keeps
+the transaction hash, never the key. With `CHARTER_CORE_SWEEP=on` (kind 9, "charter-core in charge" below) a sweep the
+program gives no yes to is not sent and logs `charter-door sweep held: charter-core gave no yes to <amount> micro-USDC to
+<address>; tried again at the next sweep`. With referrals on, the payouts run just before the sweep and the sweep keeps
 what referrers are owed (see Referrals).
 
 ## Referrals

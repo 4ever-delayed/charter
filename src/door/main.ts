@@ -17,7 +17,7 @@ import { checkReferralFund, doorFunding, referralConfig, parseSweepKeep, parseCd
 import { fetchHostOffer, listedOffers } from './host-offers.js';
 import { DEPOSIT_TICK_TIMEOUT_MS, doorPayer, httpHostApi, type DoorPayer, type ReadContract } from './host-http.js';
 import { HostQueue } from './host-queue.js';
-import { CORE_DIFFERS_FILE, CORE_SHADOW_FILE, CORE_STATE_FILE, coreMode, CoreShadow, DEPOSIT, RANGES, REFERRAL, TIMEOUT } from './core-shadow.js';
+import { CORE_DIFFERS_FILE, CORE_SHADOW_FILE, CORE_STATE_FILE, coreMode, CoreShadow, DEPOSIT, RANGES, REFERRAL, SWEEP, TIMEOUT } from './core-shadow.js';
 import { requireRules } from '../core/client.js';
 import { modeOf } from '../core/rules.js';
 import { capitalAllocator, hostFundingWaiting, HOSTS_FILE, HostRegistry, leasesTicking, startChannelReaper } from './hosts.js';
@@ -223,15 +223,17 @@ async function main(): Promise<void> {
   const timeoutMode = modeOf(TIMEOUT, env);
   // By CHARTER_CORE_REFERRAL, what one referral payout may send: kind 8.
   const referralMode = modeOf(REFERRAL, env);
-  const modes = [mode, rangesMode, depositMode, timeoutMode, referralMode];
+  // By CHARTER_CORE_SWEEP, the daily sweep to the operator's address: kind 9.
+  const sweepMode = modeOf(SWEEP, env);
+  const modes = [mode, rangesMode, depositMode, timeoutMode, referralMode, sweepMode];
   const coreState = join(dataDir, CORE_STATE_FILE);
   // The ops check watches this file, so it is there only while charter-core is in charge.
   if (!modes.includes('on')) rmSync(coreState, { force: true });
   const core = modes.every((m) => m === 'off') ? undefined
-    : new CoreShadow({ file: join(dataDir, CORE_SHADOW_FILE), inCharge: mode === 'on', tick: mode, ranges: rangesMode, deposit: depositMode, timeout: timeoutMode, referral: referralMode, stateFile: coreState, differsFile: join(dataDir, CORE_DIFFERS_FILE) });
+    : new CoreShadow({ file: join(dataDir, CORE_SHADOW_FILE), inCharge: mode === 'on', tick: mode, ranges: rangesMode, deposit: depositMode, timeout: timeoutMode, referral: referralMode, sweep: sweepMode, stateFile: coreState, differsFile: join(dataDir, CORE_DIFFERS_FILE) });
   // A setting ahead of the installed program stops the door here, before anything is paid. Kind 1 is not checked so:
   // every program has it, and in shadow a missing one changes nothing, as before.
-  if (core) await requireRules(core, env, [RANGES, DEPOSIT, TIMEOUT, REFERRAL]).catch(async (e: unknown) => (await core.stop(), Promise.reject(e)));
+  if (core) await requireRules(core, env, [RANGES, DEPOSIT, TIMEOUT, REFERRAL, SWEEP]).catch(async (e: unknown) => (await core.stop(), Promise.reject(e)));
   const payer = doorPayer({
     key,
     ...(core && mode !== 'off' ? { core } : {}),
@@ -375,6 +377,7 @@ async function main(): Promise<void> {
     alert: async (m) => console.error(`charter-door ${m}`),
     reserve: () => referralStore.totalOwed(),
     ...(referralCfg.bps > 0 ? { before: payouts.run } : {}),
+    ...(core?.sweeps ? { core: core.sweeps } : {}),
   });
   // An operator's bind, release or resolve takes effect within a minute, not at the next daily run, and never
   // while a payout run is in flight (the run applies them itself at its start; the first tick after it, the rest).

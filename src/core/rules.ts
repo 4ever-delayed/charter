@@ -34,6 +34,8 @@ export const RULES: readonly CoreRule[] = [
   { kind: 7, name: 'pull', setting: 'CHARTER_CORE_PULL', check: { fields: [0n, 5000n, 1_000_000n], answer: 'pull 120000' } },
   // A first referral payout of the day at the door's defaults (src/door/payout-rule.test.ts): owed, left, min, balance, keep.
   { kind: 8, name: 'referral', setting: 'CHARTER_CORE_REFERRAL', check: { fields: [200_000n, 5_000_000n, 100_000n, 100_000_000n, 5_000_000n], answer: 'pay 200000' } },
+  // A first sweep at the door's default float, nothing owed (src/door/sweep-rule.test.ts): balance, keep, reserve.
+  { kind: 9, name: 'sweep', setting: 'CHARTER_CORE_SWEEP', check: { fields: [40_000_000n, 15_000_000n, 0n], answer: 'send 25000000' } },
 ];
 
 /** The longest line the program reads, without its line feed. */
