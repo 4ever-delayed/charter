@@ -1,6 +1,6 @@
 # charter-core, first rule: one tick signs at most one tick's price
 
-Status: agreed by Drew and built, 2026-12-21. Not deployed. Plan and gates: `docs/superpowers/plans/2026-12-20-rattle.md`, Part 2.
+Status: agreed by Drew and built, 2026-12-21. In shadow on the door since 2026-12-21 11:00Z. Plan and gates: `docs/superpowers/plans/2026-12-20-rattle.md`, Part 2.
 
 ## Why
 

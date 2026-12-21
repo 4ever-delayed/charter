@@ -1160,9 +1160,10 @@ for such a home: check a claim like that by hand.
 ## charter-core in shadow
 
 `charter-core` (`core/README.md`) says what the door may sign for one tick. With `CHARTER_CORE=shadow` the door asks it before
-every voucher, does not wait, and uses its own answer. Not deployed yet.
+every voucher, does not wait, and uses its own answer.
+**On since 2026-12-21 11:00Z**; the seven days end 2026-12-28 11:00Z at the earliest. Rollback image: `charter-door:pre-20261221-precore`.
 
-**On.** Deploy a door image that has `/app/core/bin/charter-core`, add `CHARTER_CORE=shadow` to `door.env`, recreate `charter-door`. The
+**Turning it on.** Deploy a door image that has `/app/core/bin/charter-core`, add `CHARTER_CORE=shadow` to `door.env`, recreate `charter-door`. The
 first line of `data/core-shadow.jsonl` says `"kind":"start"` with the program's sha256: compare it with `core/bin/built.json`.
 
 **Reading it.** One JSON line for each question, and hourly totals here and in the door's log. Good is only `start`s,
