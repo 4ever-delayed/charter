@@ -865,7 +865,7 @@ const voucherOf = (p: { payload: Record<string, unknown> }): SentVoucher => p.pa
  * the n-th paid request: 'settle' charges it, 'mismatch' answers the corrective 402 claiming `claim()` was
  * charged under that voucher, 'reset' drops the connection, 'fail' answers 500 with no settlement.
  */
-function ledgerGate(act: (n: number, v: SentVoucher) => { do: 'settle' | 'reset' | 'fail' } | { do: 'mismatch'; under: SentVoucher }) {
+function ledgerGate(act: (n: number, v: SentVoucher) => { do: 'settle' | 'reset' | 'fail' } | { do: 'mismatch'; under: SentVoucher; charged?: bigint }) {
   const vouchers: SentVoucher[] = [];
   let charged = 0n;
   const gate: Gate = async (req, res, next) => {
@@ -882,9 +882,10 @@ function ledgerGate(act: (n: number, v: SentVoucher) => { do: 'settle' | 'reset'
     if (a.do === 'reset') return void req.socket.destroy();
     if (a.do === 'fail') return void res.status(500).json({ error: 'boom' });
     if (a.do === 'mismatch') {
-      charged = BigInt(a.under.maxClaimableAmount);
+      // `charged`: the host says it charged less than the voucher it names (and keeps that voucher all the same).
+      charged = a.charged ?? BigInt(a.under.maxClaimableAmount);
       return ask(MISMATCH, {
-        channelState: { chargedCumulativeAmount: a.under.maxClaimableAmount },
+        channelState: { chargedCumulativeAmount: String(charged) },
         voucherState: { signedMaxClaimable: a.under.maxClaimableAmount, signature: a.under.signature },
       });
     }
@@ -940,6 +941,71 @@ test('a host that fails a tick, then claims its voucher on the next one, is paid
     await assert.rejects(t.api.tick(leaseId, 0), (e: unknown) => e instanceof HostError && e.error === 'unexpected_payment');
     assert.equal(signedMax(g.vouchers), 50_000n + PRICE);
     assert.equal(t.api.spent(), PRICE);
+  } finally {
+    t.done();
+  }
+});
+
+test('a host that keeps a deposit tick\'s voucher and says it charged nothing: the pending deposit that stops a second payment is not "no capacity"', async () => {
+  const g = ledgerGate((n, v) => (n === 1 ? { do: 'mismatch', under: v, charged: 0n } : { do: 'settle' }));
+  const t = await setup(g.gate);
+  try {
+    const deposits: bigint[] = [];
+    // The chain shows nothing yet: the deposit the door signed has not landed.
+    const payer = t.payerFor({ readContract: fakeChain(new Map()).readContract, onDeposit: (_h, _c, amount) => void deposits.push(amount) });
+    const api = t.apiFor({ payer });
+    const { leaseId } = await api.open(JOB);
+    // The voucher left with the deposit. The second payment of the same call needs another deposit, which is refused.
+    await assert.rejects(api.tick(leaseId, 0), (e: unknown) => e instanceof HostError && e.status === 402 && e.error === 'unexpected_payment');
+    assert.equal(g.vouchers.length, 1, 'one payment sent');
+    assert.equal(signedMax(g.vouchers), PRICE);
+    assert.deepEqual(deposits, [500_000n], 'one deposit signed');
+    assert.equal(api.spent(), PRICE, 'the host holds a voucher for one price: booked, as the host\'s loss');
+    await assert.rejects(api.tick(leaseId, 0), (e: unknown) => e instanceof HostError && e.error === 'duplicate');
+    assert.equal(api.spent(), PRICE, 'booked once');
+
+    // Unchanged: the same refusal before any voucher is sent is the door's own, and books nothing.
+    await assert.rejects(api.tick(leaseId, 1), (e: unknown) => e instanceof DepositPendingError);
+    assert.equal(g.vouchers.length, 1, 'nothing more was sent');
+    assert.equal(api.spent(), PRICE);
+  } finally {
+    t.done();
+  }
+});
+
+test('the same when the door\'s capital refuses the second payment: once a voucher has left, it is booked and the host\'s', async () => {
+  const g = ledgerGate((n, v) => (n === 1 ? { do: 'mismatch', under: v, charged: 50_000n } : { do: 'settle' }));
+  const t = await setup(g.gate);
+  try {
+    const channelId = askChannelId();
+    const storage = new FileClientChannelStorage({ directory: join(t.channelDir, HOST_ID) });
+    // The record has room for one more tick. The chain, read when the host answers "mismatch", has none: a top-up is needed.
+    await storage.set(channelId, { chargedCumulativeAmount: '50000', balance: '55000', totalClaimed: '0' });
+    const payer = t.payerFor({ depositFor: () => 'over_cap', readContract: fakeChain(new Map([[channelId, [50_000n, 0n]]])).readContract });
+    const api = t.apiFor({ payer });
+    const { leaseId } = await api.open(JOB);
+    await assert.rejects(api.tick(leaseId, 0), (e: unknown) => e instanceof HostError && e.status === 402 && e.error === 'unexpected_payment');
+    assert.equal(g.vouchers.length, 1, 'one payment sent');
+    assert.equal(signedMax(g.vouchers), 50_000n + PRICE);
+    assert.equal(api.spent(), PRICE);
+
+    // Unchanged: with nothing sent in the call, no capital is the door's own "no capacity", and books nothing.
+    await assert.rejects(api.tick(leaseId, 1), (e: unknown) => e instanceof CapitalCapError);
+    assert.equal(g.vouchers.length, 1, 'nothing more was sent');
+    assert.equal(api.spent(), PRICE);
+  } finally {
+    t.done();
+  }
+});
+
+test('a host that keeps the tick\'s voucher and says it charged 1 is booked the whole price, not 1', async () => {
+  const g = ledgerGate((n, v) => (n === 1 ? { do: 'mismatch', under: v, charged: 50_001n } : { do: 'settle' }));
+  const t = await funded(g.gate);
+  try {
+    const { leaseId } = await t.api.open(JOB);
+    await assert.rejects(t.api.tick(leaseId, 0), (e: unknown) => e instanceof HostError && e.status === 402 && e.error === 'unexpected_payment');
+    assert.equal(g.vouchers.length, 1);
+    assert.equal(t.api.spent(), PRICE, 'the voucher it holds is good for the whole price');
   } finally {
     t.done();
   }
@@ -2181,6 +2247,26 @@ test('in charge: with a voucher out, a yes that leaves under 5 s does not end th
     assert.equal(api.spent(), PRICE * 2n);
   } finally {
     t.done();
+  }
+});
+
+test('in charge: a voucher kept from a deposit tick is booked when the door\'s own pending deposit stops the second payment', async () => {
+  const ranges: RangesCore = { inCharge: true, ask: () => undefined, held: () => undefined, differs: () => undefined, decide: async () => true };
+  for (const [name, kinds] of [['kind 1', { core: kind1() }], ['kinds 1 and 2', { core: kind1(), ranges }]] as const) {
+    const g = ledgerGate((n, v) => (n === 1 ? { do: 'mismatch', under: v, charged: 0n } : { do: 'settle' }));
+    const t = await setup(g.gate);
+    try {
+      const api = t.apiFor({ payer: t.payerFor({ readContract: fakeChain(new Map()).readContract, ...kinds }) });
+      const leaseId = await opened(api);
+      await assert.rejects(api.tick(leaseId, 0), (e: unknown) => e instanceof HostError && e.status === 402 && e.error === 'unexpected_payment', name);
+      assert.equal(g.vouchers.length, 1, `${name}: one payment sent`);
+      assert.equal(api.spent(), PRICE, `${name}: booked, once`);
+      // Before any voucher has left, the same refusal is still the door's own and books nothing.
+      await assert.rejects(api.tick(leaseId, 1), DepositPendingError, name);
+      assert.equal(api.spent(), PRICE, name);
+    } finally {
+      t.done();
+    }
   }
 });
 

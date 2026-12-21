@@ -72,6 +72,17 @@ export class UnexpectedPaymentError extends Error {
 }
 
 /**
+ * The host answered a voucher of this call by asking for payment again, and the door would not pay twice: the host
+ * may still claim the voucher it was sent, so the tick is booked at its whole price and is the host's failure.
+ */
+export class VoucherKeptError extends UnexpectedPaymentError {
+  constructor() {
+    super();
+    this.name = 'VoucherKeptError';
+  }
+}
+
+/**
  * A tick that carried a deposit got no answer in time. It may have been paid, like any SendTimeoutError, but the
  * wait was the deposit landing on chain: the door does not count it against the host.
  */
@@ -594,7 +605,7 @@ export function doorPayer(o: {
         let chargedAtStart: bigint | undefined;
         /** The voucher sent and not answered yet. */
         let unanswered: { channelId: string; max: bigint } | undefined;
-        /** The last voucher this call sent, answered or not. */
+        /** The last voucher this call sent, answered or not: the host holds it, whatever it answered. */
         let sent: { channelId: string; max: bigint } | undefined;
         /** What the rule last said, for `core` to compare with the voucher that is then signed. */
         let ruled: TickAnswer | undefined;
@@ -891,14 +902,16 @@ export function doorPayer(o: {
             noteUnanswered(dir, lost.channelId, lost.max);
             onUnanswered?.();
           }
+          const out = sent as { channelId: string; max: bigint } | undefined;
           if (refused.notChecked) {
             // Not when a voucher went out before the check: that one is booked. With nothing in charge, as it always was.
-            const out = sent as { channelId: string; max: bigint } | undefined;
             if (!out || !(inCharge || o.ranges?.inCharge || o.deposits?.inCharge)) throw new NotCheckedError();
             noteUnanswered(dir, out.channelId, out.max);
             throw new SentUncheckedError();
           }
           if (refused.spent) throw new TickAlreadyPaidError();
+          // A refusal after a voucher left is not "nothing was sent": not the door's lack of capital, and not a free no.
+          if (out && (refused.pending || refused.capped || refused.unexpected)) throw new VoucherKeptError();
           if (refused.pending) throw new DepositPendingError(offer.hostId);
           if (refused.capped) throw new CapitalCapError(offer.hostId);
           if (refused.unexpected) throw new UnexpectedPaymentError();
@@ -1012,7 +1025,8 @@ const ok = (a: Answer): boolean => a.status >= 200 && a.status < 300;
  * `spent()` is measured from the door's channel record, not the status: a tick costs what the record's
  * charged amount moved during it (a host may settle and answer non-2xx), or its full price when it times out
  * (it may have been paid). A tick index that cost anything is never sent again. Non-2xx throws HostError; a 402 the door will not pay throws
- * HostError(402, 'unexpected_payment'). A tick that carries a deposit may run `depositTimeoutMs` (default
+ * HostError(402, 'unexpected_payment'), which costs the tick's whole price when the host had already been sent a
+ * voucher in that call (VoucherKeptError). A tick that carries a deposit may run `depositTimeoutMs` (default
  * DEPOSIT_TICK_TIMEOUT_MS) instead of `timeoutMs`, and times out as DepositTimeoutError. NotCheckedError: the door
  * could not check the voucher, so signed none; the same index may be sent again.
  */
@@ -1135,8 +1149,9 @@ export function httpHostApi(
               spent += price;
               counted.add(key);
             }
-            // Paid by an earlier attempt, as this one found out, or by a voucher of this one before a check failed: booked now, once, in full.
-            if (e instanceof TickAlreadyPaidError || e instanceof SentUncheckedError) {
+            // Paid by an earlier attempt, as this one found out: booked now, once, in full. The same for a voucher the host
+            // was sent in this call and may still claim, whatever it says it charged, or when a check then gave no yes.
+            if (e instanceof TickAlreadyPaidError || e instanceof VoucherKeptError || e instanceof SentUncheckedError) {
               if (spent < was + price) spent = was + price;
               counted.add(key);
             }
