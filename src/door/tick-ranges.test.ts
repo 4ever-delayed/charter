@@ -39,6 +39,16 @@ test('a range booked as spent stays with its tick, so the tick after a lost answ
   assert.equal(r.take('ch', lost, at(60_000n, 55_000n)), false);
 });
 
+test('a tick has one price over all of a host\'s channels: a host that drains one and names another gets no second', () => {
+  const file = fresh();
+  const a = { lease: 'a', index: 0 };
+  assert.ok(new TickRanges(file).take('one', a, at(45_000n)));
+  assert.equal(new TickRanges(file).take('two', a, at(0n)), false);
+  assert.ok(new TickRanges(file).take('two', { lease: 'a', index: 1 }, at(0n)), 'its next tick');
+  assert.equal(new TickRanges(file).take('one', a, at(45_000n)), false, 'and the one before is over on every channel');
+  assert.ok(new TickRanges(file).take('two', { lease: 'b', index: 0 }, at(5_000n)));
+});
+
 test('may() answers as take() would and changes nothing; a file that does not parse signs nothing', () => {
   const file = fresh();
   const r = new TickRanges(file);
@@ -55,23 +65,23 @@ test('any order of signing, claiming and restarting: no more is signed than one 
   let refused = 0;
   for (let run = 0; run < 400; run++) {
     const file = fresh();
-    let max = 50_000n;
-    let record = 50_000n;
-    let unanswered = 0n;
+    const channels = [0, 1].map(() => ({ max: 50_000n, record: 50_000n, unanswered: 0n }));
     const ticks = new Set<string>();
     for (let i = 0; i < 60; i++) {
       const tick = { lease: String(below(4)), index: Math.floor(i / 20) };
+      const c = channels[below(2)]!;
       const amount = BigInt(1 + below(Number(P)));
-      const q = at(record, unanswered, below(3) ? P : amount);
-      if (new TickRanges(file).take('ch', tick, q)) {
+      const q = at(c.record, c.unanswered, below(3) ? P : amount);
+      if (new TickRanges(file).take(c === channels[0] ? 'one' : 'two', tick, q)) {
         ticks.add(`${tick.lease}:${tick.index}`);
-        if (q.voucher > max) max = q.voucher;
-        if (below(6) === 0 && q.voucher > unanswered) unanswered = q.voucher;
+        if (q.voucher > c.max) c.max = q.voucher;
+        if (below(6) === 0 && q.voucher > c.unanswered) c.unanswered = q.voucher;
       } else refused++;
       // The host claims anything it was signed for, or shows the door an old number.
-      record = below(3) ? record : BigInt(below(Number(max) + 1));
-      if (below(4) === 0) record = max;
-      assert.ok(max - 50_000n <= P * BigInt(ticks.size), `run ${run}, step ${i}: ${max - 50_000n} for ${ticks.size} ticks`);
+      c.record = below(3) ? c.record : BigInt(below(Number(c.max) + 1));
+      if (below(4) === 0) c.record = c.max;
+      const signed = channels.reduce((sum, x) => sum + x.max - 50_000n, 0n);
+      assert.ok(signed <= P * BigInt(ticks.size), `run ${run}, step ${i}: ${signed} for ${ticks.size} ticks`);
     }
   }
   assert.ok(refused > 1000, String(refused));

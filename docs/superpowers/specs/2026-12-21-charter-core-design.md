@@ -121,8 +121,9 @@ its voucher, claims it on chain, and the door restarts (or finds a first deposit
 The next attempt at that tick starts from the higher number, and both rules allow another full price, once per restart.
 
 So the door also writes down, before each voucher is signed, which tick each part of a channel's total is for
-(`src/door/tick-ranges.ts`, `ticks.json` beside the channel records). No tick ever owns more than its price, so all that is
-signed on a channel is at most one price for each tick it was asked for, whatever the record is moved to, and across restarts.
+(`src/door/tick-ranges.ts`, `ticks.json` beside the channel records). No tick ever owns more than its price over all of a host's
+channels, so all that is signed for a host is at most one price for each tick it was asked for, whatever a record is moved to, and
+across restarts and new channels.
 A tick found to have had its price is booked as the host's loss and its lease is stopped. This holds in every mode.
 
 This part is TypeScript, held by tests and **not proved**. What it does not do: when a host claims for a tick it failed and

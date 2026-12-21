@@ -1345,7 +1345,7 @@ test('in charge: a call that times out while it waits for the answer signs nothi
   const g = ledgerGate(() => ({ do: 'settle' }));
   const t = await funded(g.gate);
   let answer!: (yes: boolean) => void;
-  const core = { inCharge: true, ask: () => undefined, signed: () => undefined, decide: () => new Promise<boolean>((r) => (answer = r)) } as unknown as CoreShadow;
+  const core = { inCharge: true, ask: () => undefined, signed: () => undefined, held: () => undefined, decide: () => new Promise<boolean>((r) => (answer = r)) } as unknown as CoreShadow;
   try {
     const api = t.apiFor({ timeoutMs: 300, payer: t.payerFor({ readContract: fakeChain(new Map([[askChannelId(), [500_000n, 0n]]])).readContract, core }) });
     const leaseId = await opened(api);
@@ -1365,12 +1365,82 @@ test('in charge: a voucher other than the one allowed is not signed, also when t
   const t = await funded(g.gate);
   const storage = new FileClientChannelStorage({ directory: join(t.channelDir, HOST_ID) });
   const core = {
-    inCharge: true, ask: () => undefined, signed: () => undefined,
+    inCharge: true, ask: () => undefined, signed: () => undefined, held: () => undefined,
     decide: async () => (await storage.set(askChannelId(), { chargedCumulativeAmount: '52000', balance: '500000', totalClaimed: '0' }), true),
   } as unknown as CoreShadow;
   try {
     const api = t.apiFor({ payer: t.payerFor({ readContract: fakeChain(new Map([[askChannelId(), [500_000n, 0n]]])).readContract, core }) });
     await assert.rejects(api.tick(await opened(api), 0), NotCheckedError);
+    assert.deepEqual(g.vouchers, []);
+  } finally {
+    t.done();
+  }
+});
+
+test('attempts: a host that drains its channel and then names a new one gets no second price for the tick', async () => {
+  let authorizer = AUTHORIZER;
+  const vouchers: Array<{ channelId: string; maxClaimableAmount: string }> = [];
+  const gate: Gate = async (req, res) => {
+    const header = req.get('payment-signature');
+    if (header !== undefined) {
+      vouchers.push(voucherOf(decodePaymentSignatureHeader(header) as unknown as { payload: Record<string, unknown> }) as unknown as (typeof vouchers)[0]);
+      return void res.status(500).json({ error: 'boom' });
+    }
+    res.setHeader('PAYMENT-REQUIRED', encodePaymentRequiredHeader({ x402Version: 2, resource: { url: req.originalUrl }, accepts: [{ ...ASK, extra: { ...ASK.extra, receiverAuthorizer: authorizer } }] }));
+    res.status(402).json({});
+  };
+  const t = await funded(gate);
+  const chain = new Map<string, [bigint, bigint]>([[askChannelId(), [500_000n, 0n]]]);
+  const boot = async () => {
+    const payer = t.payerFor({ readContract: fakeChain(chain).readContract });
+    await payer.resyncAll();
+    return t.apiFor({ payer });
+  };
+  try {
+    let api = await boot();
+    const leaseId = await opened(api);
+    await assert.rejects(api.tick(leaseId, 0), /boom/);
+    chain.set(askChannelId(), [500_000n, BigInt(vouchers[0]!.maxClaimableAmount)]);
+    authorizer = '0x' + '5'.repeat(40);
+    api = await boot();
+    await assert.rejects(api.tick(leaseId, 0), /already_paid/);
+    assert.equal(vouchers.length, 1);
+    assert.equal(api.spent(), PRICE);
+  } finally {
+    t.done();
+  }
+});
+
+test('in charge: a payment held back for the door\'s own records is told to charter-core\'s state, so it alerts too', async () => {
+  const g = ledgerGate(() => ({ do: 'settle' }));
+  const t = await funded(g.gate);
+  const core = chargeCore(nodeProgram(FAKE_CORE));
+  try {
+    writeFileSync(join(t.channelDir, HOST_ID, 'ticks.json'), '');
+    const api = t.apiFor({ payer: t.payerFor({ readContract: fakeChain(new Map([[askChannelId(), [500_000n, 0n]]])).readContract, core }) });
+    await assert.rejects(api.tick(await opened(api), 0), NotCheckedError);
+    assert.equal(blockedOf(core), 1);
+    assert.deepEqual(g.vouchers, []);
+  } finally {
+    await core.stop();
+    t.done();
+  }
+});
+
+test('in charge: what is left of a call that timed out says nothing about the next one', async () => {
+  const g = ledgerGate(() => ({ do: 'settle' }));
+  const t = await funded(g.gate);
+  const answers: Array<(yes: boolean) => void> = [];
+  const core = { inCharge: true, ask: () => undefined, signed: () => undefined, held: () => undefined, decide: () => new Promise<boolean>((r) => answers.push(r)) } as unknown as CoreShadow;
+  try {
+    const api = t.apiFor({ timeoutMs: 300, payer: t.payerFor({ readContract: fakeChain(new Map([[askChannelId(), [500_000n, 0n]]])).readContract, core }) });
+    const leaseId = await opened(api);
+    await assert.rejects(api.tick(leaseId, 0), NotCheckedError);
+    const next = assert.rejects(api.tick(leaseId, 0), NotCheckedError);
+    while (answers.length < 2) await new Promise((r) => setTimeout(r, 2));
+    answers[0]!(true);
+    await next;
+    assert.equal(api.spent(), 0n);
     assert.deepEqual(g.vouchers, []);
   } finally {
     t.done();

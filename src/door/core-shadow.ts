@@ -40,7 +40,7 @@ export interface CoreState {
   at: number;
   /** When it last answered both known questions rightly. */
   answeredAt?: number;
-  /** Payments not signed since the door started because it gave no answer, or not the door's. */
+  /** Payments not signed since the door started because one could not be checked: no answer, not the door's, or a record the door could not read. */
   blocked: number;
   blockedAt?: number;
   /** The last one, in words. */
@@ -147,16 +147,23 @@ export class CoreShadow {
       }
       const want = answerText(ours);
       if (said === want && !this.unfit) return 'sign' in ours;
-      this.state.blocked++;
-      this.state.blockedAt = Date.now();
-      this.state.why = said === undefined ? `no answer for host ${host}` : this.unfit ? 'charter-core answers a known question wrongly' : `the door said ${want} for host ${host}, charter-core said ${said}`;
-      this.say(`charter-door: charter-core in charge: a voucher was not signed: ${this.state.why}`);
+      const why = said === undefined ? `no answer for host ${host}` : this.unfit ? 'charter-core answers a known question wrongly' : `the door said ${want} for host ${host}, charter-core said ${said}`;
+      this.say(`charter-door: charter-core in charge: a voucher was not signed: ${why}`);
       this.record({ kind: 'blocked', host, ...numbers(q), door: want, ...(said === undefined ? {} : { core: said }) });
-      this.writeState();
+      this.held(why);
     } catch (e) {
       this.broke(e);
     }
     return false;
+  }
+
+  /** In charge: a voucher was not signed for want of a check, here or in the door's own records. The state file says so. */
+  held(why: string): void {
+    if (!this.inCharge) return;
+    this.state.blocked++;
+    this.state.blockedAt = Date.now();
+    this.state.why = why;
+    this.writeState();
   }
 
   /** Asks the known questions, and writes down how it stands. */

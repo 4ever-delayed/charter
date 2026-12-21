@@ -104,8 +104,8 @@ export class NotCheckedError extends Error {
 export interface TickCall {
   /** Which tick a call pays. Unset: every call is a tick of its own. */
   tick?: () => TickId;
-  /** `charter-core` in charge is being waited for (true), or no longer (false). */
-  onChecking?: (checking: boolean) => void;
+  /** `charter-core` in charge is being waited for on this tick (true), or no longer (false). */
+  onChecking?: (tick: TickId, checking: boolean) => void;
 }
 
 export interface DoorPayer {
@@ -372,7 +372,7 @@ export function doorPayer(o: {
   /** Epoch ms. */
   now?: () => number;
   /** CHARTER_CORE. `inCharge` false: is told each decision on a voucher, and never changes one. True: a voucher is signed only when it gives the same number. */
-  core?: Pick<CoreShadow, 'ask' | 'signed'> & Partial<Pick<CoreShadow, 'inCharge' | 'decide'>>;
+  core?: Pick<CoreShadow, 'ask' | 'signed'> & Partial<Pick<CoreShadow, 'inCharge' | 'decide' | 'held'>>;
 }): DoorPayer {
   const account = privateKeyToAccount(o.key);
   const now = o.now ?? Date.now;
@@ -607,6 +607,12 @@ export function doorPayer(o: {
           approved = { id, voucher: ruled.sign };
           return true;
         };
+        /** A voucher held back for a reason of the door's own, which `core.decide` does not know of. */
+        const held = (e: unknown): void => {
+          const why = `host ${offer.hostId}: ${e instanceof Error ? e.message : String(e)}`;
+          console.error(`charter-door: a voucher was not checked, so not signed: ${why}`);
+          o.core?.held?.(why);
+        };
         /** The last step before the key: a voucher is written down as its tick's first, and in charge it must be the one allowed, once. */
         const guarded: ClientEvmSigner = {
           ...signer,
@@ -615,6 +621,7 @@ export function doorPayer(o: {
             if (inCharge) {
               if (gone() || !approved || (voucher && (voucher.id !== approved.id || voucher.max !== approved.voucher))) {
                 refused.notChecked = true;
+                held(gone() ? 'the call ran out of time' : 'the number to sign was not the one allowed');
                 throw new NotCheckedError();
               }
               if (voucher) approved = undefined;
@@ -625,6 +632,7 @@ export function doorPayer(o: {
                 first = asked !== undefined && ranges.take(voucher.id, tick, { price: tickPrice, charged: voucher.max - asked.amount, unanswered: asked.unanswered, voucher: voucher.max });
               } catch (e) {
                 refused.notChecked = true;
+                held(e);
                 throw e;
               }
               if (!first) {
@@ -666,14 +674,14 @@ export function doorPayer(o: {
           // And once one is chosen, check it again before anything is signed.
           .onBeforePaymentCreation(async ({ selectedRequirements }) => {
             if (pays(selectedRequirements)) {
-              call.onChecking?.(inCharge);
+              call.onChecking?.(tick, inCharge);
               try {
                 if (await mayPay(selectedRequirements)) return undefined;
               } catch (e) {
                 refused.notChecked = true;
-                console.error(`charter-door: a voucher for host ${offer.hostId} was not checked, so not signed: ${e instanceof Error ? e.message : String(e)}`);
+                held(e);
               } finally {
-                call.onChecking?.(false);
+                call.onChecking?.(tick, false);
               }
               if (!refused.spent && !refused.notChecked) refused.unexpected = true;
               return { abort: true, reason: refused.notChecked ? 'not_checked' : 'host_overcharged' };
@@ -819,14 +827,18 @@ export function httpHostApi(
   let depositing = false;
   let extend: (() => void) | undefined;
   let unanswered = false;
-  let checking = false;
+  /** The tick whose voucher is being checked. A call that timed out may still end after the next one began: it speaks for its own tick only. */
+  let checking: TickId | undefined;
   let current: TickId = { lease: '', index: 0 };
   const paid = d.payer.paidFetch(o, price, () => {
     depositing = true;
     extend?.();
   }, () => {
     unanswered = true;
-  }, { tick: () => current, onChecking: (on) => (checking = on) });
+  }, { tick: () => current, onChecking: (tick, on) => {
+    if (on && tick === current) checking = tick;
+    if (!on && tick === checking) checking = undefined;
+  } });
   let spent: Micro = 0n;
   const counted = new Set<string>();
 
@@ -891,7 +903,7 @@ export function httpHostApi(
         let a: Answer;
         depositing = false;
         unanswered = false;
-        checking = false;
+        checking = undefined;
         current = { lease: leaseId, index };
         try {
           a = await send('POST', `/v1/leases/${leaseId}/ticks`, { index }, paid, deadline, (x) => (extend = x));

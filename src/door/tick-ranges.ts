@@ -39,10 +39,10 @@ function without(rs: Range[], from: bigint, to: bigint): Range[] {
 }
 
 /**
- * Which tick each part of a channel's signed total was signed for, on disk. `tickVoucher` holds one attempt at a tick
+ * Which tick each part of each of a host's channels was signed for, on disk. `tickVoucher` holds one attempt at a tick
  * to one price; this holds all of them together, across door restarts and whatever the channel record is moved to
- * in between: no tick ever owns more than its price, and everything signed is owned by one tick. So a channel is
- * never signed for more than one price for each tick it was asked for.
+ * in between: no tick ever owns more than its price over all the host's channels, and everything signed is owned by one
+ * tick. So a host is never signed for more than one price for each tick it was asked for.
  *
  * A part signed for a tick and not charged moves to the next tick signed for it: only one of them can be charged.
  */
@@ -63,13 +63,18 @@ export class TickRanges {
     const all = this.read();
     const ch = Object.hasOwn(all, channelId) ? all[channelId]! : { charged: '0', leases: {} };
     const last = Object.hasOwn(ch.leases, tick.lease) ? ch.leases[tick.lease] : undefined;
-    // The door pays a lease's ticks in order, so an earlier one is over.
-    if (last && tick.index < last.index) return false;
+    let elsewhere = 0n;
+    for (const other of Object.values(all)) {
+      const l = Object.hasOwn(other.leases, tick.lease) ? other.leases[tick.lease]! : undefined;
+      // The door pays a lease's ticks in order, so an earlier one is over.
+      if (l && tick.index < l.index) return false;
+      if (l && l !== last && l.index === tick.index) elsewhere += size(l.ranges);
+    }
     let floor = BigInt(ch.charged);
     for (const n of [v.charged, v.unanswered]) if (n > floor) floor = n;
     const mine = last && last.index === tick.index ? last.ranges : [];
     const next = v.voucher > floor ? [...without(mine, floor, v.voucher), [String(floor), String(v.voucher)] as Range] : mine;
-    if (size(next) > v.price) return false;
+    if (elsewhere + size(next) > v.price) return false;
     if (!write) return true;
     if (v.voucher > floor) for (const l of Object.values(ch.leases)) l.ranges = without(l.ranges, floor, v.voucher);
     ch.leases[tick.lease] = { index: tick.index, ranges: next };

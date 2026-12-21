@@ -1209,6 +1209,8 @@ docker compose -f /opt/charter/deploy/door/docker-compose.yml up -d --no-build c
 minute when the program stays down. One recovery message follows, ten minutes after the last payment held back.
 
 - `no answer`, or `no right answer`: the program does not run or is too slow. `docker logs --since 10m charter-door | grep charter-core`.
+- A host id and an error of the disk or the chain (`ticks.json`, an RPC): the door's own record could not be read, so nothing is signed for
+  that host. Going back to shadow does not help with `ticks.json`: mend the file from the backup, never delete it.
 - `the door said ..., charter-core said ...`: the two rules differ. Go back to shadow and find out why; the line is in
   `data/core-shadow.jsonl` as `"kind":"blocked"`.
 
