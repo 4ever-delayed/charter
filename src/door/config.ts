@@ -151,3 +151,6 @@ export function checkReferralFund(cfg: ReferralConfig, fundOn: boolean, fundAddr
     throw new Error('CHARTER_FUND_ADDRESS is required when CHARTER_REFERRAL_BPS is above 0 and the grant fund is on (CHARTER_FUND_TOKEN_FILE)');
   }
 }
+
+/** CHARTER_RATTLE_PAGE: the page /rattle and its rows at /v1/rattle-checks are served only when this is `on`. */
+export const rattlePageOn = (env: NodeJS.ProcessEnv): boolean => env.CHARTER_RATTLE_PAGE?.trim() === 'on';

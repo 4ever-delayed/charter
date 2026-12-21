@@ -219,7 +219,9 @@ test('deploy/host/env.example loads as it stands once its placeholders are fille
   assert.ok(c.offer.tickPrice <= 20_000n, 'priced within the probe cap');
   const named = new Set([...text.matchAll(/^#? ?([A-Z][A-Z0-9_]+)=/gm)].map((m) => m[1]!));
   const src = readFileSync(new URL('./config.ts', import.meta.url), 'utf8');
-  for (const n of named) assert.ok(src.includes(`'${n}'`) || src.includes(`.${n}`), `${n} is read by loadConfig`);
+  // CHARTER_CORE_PAID is read by paidCore (src/host/paid-rule.ts), through its rule's setting.
+  const { PAID } = await import('./paid-rule.js');
+  for (const n of named) assert.ok(src.includes(`'${n}'`) || src.includes(`.${n}`) || n === PAID.setting, `${n} is read by loadConfig`);
   for (const gone of ['CHARTER_RELAY_URL', 'TOON_PASSPHRASE_FILE', 'CHARTER_ILP_BASE', 'CHARTER_SEAL_KEY', 'CHARTER_HOST_PUBKEY']) assert.ok(!named.has(gone), gone);
 });
 

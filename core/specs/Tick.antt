@@ -1,4 +1,4 @@
--- One tick signs at most one tick's price.
+-- Kind 1: one tick signs at most one tick's price.
 
 from RattleGenerated.Prelude use cond, eqb, ltb, max, ℕ, ◌+◌, ◌<◌, ◌^◌, ◌||◌, ◌≡◌, ◌≤◌
 from Rattle.job.types use Amount, Ask, Charged, Sign, TooBig, Verdict

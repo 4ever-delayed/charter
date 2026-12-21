@@ -13,6 +13,8 @@ import type { Lease, Micro, Offer } from '../types.js';
 import { DoorLedger, offerOfSnapshot, snapshotOffer } from './ledger.js';
 import { OPTIN_CODES_FILE, OptinCodes, optinCodeOf, optinHash, optinKey } from './optin-codes.js';
 import { DAILY_UNPAID_CAP, RENTER_TERMS, doorApp, readBudget, type DoorDeps } from './server.js';
+import type { TimeoutCore } from './core-shadow.js';
+import type { TimeoutAnswer } from './deposit-rule.js';
 import type { RequestEntry } from './reqlog.js';
 import { SendTimeoutError } from '../errors.js';
 import { hostHttpApp } from '../host/http.js';
@@ -1607,6 +1609,116 @@ test('I5: past the door-wide deposit_timeout sub-cap, another host\'s first depo
     assert.equal(d.ledger.hostLossToday(OFFER.hostId, d.clock.t), 5000n);
     assert.equal(d.ledger.unpaidToday(d.clock.t), 5000n, 'only the other host\'s door spend');
     assert.equal(d.registry.get(OFFER.hostId)!.state, 'hidden');
+  } finally {
+    d.close();
+  }
+});
+
+/** A kind 4 for the door's deps: `said` answers each question (true: the program gives the same), and every one is noted. */
+function timeoutCore(inCharge: boolean, said: (ours: TimeoutAnswer) => boolean | Promise<boolean> = (ours) => ours === 'ok') {
+  const asked: string[] = [];
+  const core: TimeoutCore = {
+    inCharge,
+    ask: (host, spent, lost, cap, ours) => void asked.push(`ask ${host.slice(0, 4)} ${spent} ${lost} ${cap} ${ours}`),
+    decide: async (host, spent, lost, cap, ours) => (asked.push(`decide ${host.slice(0, 4)} ${spent} ${lost} ${cap} ${ours}`), ours === 'ok' && (await said(ours))),
+  };
+  return { core, asked };
+}
+
+test('kind 4 in shadow: a deposit timeout is booked as before, and the program is told', async () => {
+  const host = fakeHost({ open: counterOpen() }, () => new DepositTimeoutError());
+  const k = timeoutCore(false, () => false);
+  const d = await start(host, { timeouts: k.core });
+  try {
+    await d.post('/v1/leases', { offerId: OFFER_ID, urls: URLS });
+    await d.post('/v1/leases', { offerId: OFFER_ID, urls: URLS });
+    assert.equal((await d.post(`/v1/leases/${LEASE_1}/ticks`, { index: 0 }, { 'x-test-payer': '0xabc' })).status, 502);
+    assert.equal(d.ledger.get(LEASE_1)!.lossKind, 'deposit_timeout', 'the door\'s own rule decides');
+    assert.equal((await d.post(`/v1/leases/${LEASE_2}/ticks`, { index: 0 }, { 'x-test-payer': '0xabc' })).status, 502);
+    assert.equal(d.ledger.get(LEASE_2)!.lossKind, 'host_refused', 'a second of the day is the host\'s, and asks nothing');
+    assert.deepEqual(k.asked, [`ask ${OFFER.hostId.slice(0, 4)} 0 5000 100000 ok`]);
+  } finally {
+    d.close();
+  }
+});
+
+test('kind 4 in charge: on the program\'s yes a deposit timeout is the door\'s own wait, as before', async () => {
+  const host = fakeHost({ tick: async () => { throw new DepositTimeoutError(); } });
+  const k = timeoutCore(true);
+  const d = await start(host, { timeouts: k.core });
+  try {
+    await d.post('/v1/leases', { offerId: OFFER_ID, urls: URLS });
+    const r = await d.post(`/v1/leases/${LEASE}/ticks`, { index: 0 }, { 'x-test-payer': '0xabc' });
+    assert.deepEqual([r.status, await r.json()], [502, { error: 'host_timeout' }]);
+    const rec = d.ledger.get(LEASE)!;
+    assert.deepEqual([rec.losses, rec.lossKind, rec.stopped], [5000n, 'deposit_timeout', true]);
+    assert.equal(d.ledger.depositTimeoutSpendToday(d.clock.t), 5000n);
+    assert.deepEqual(k.asked, [`decide ${OFFER.hostId.slice(0, 4)} 0 5000 100000 ok`]);
+  } finally {
+    d.close();
+  }
+});
+
+test('kind 4 in charge, no yes: not booked as lost, neither the door\'s wait nor the host\'s fault; door spend, and an alert', async () => {
+  const host = fakeHost({ tick: async () => { throw new DepositTimeoutError(); } });
+  const held: string[] = [];
+  const k = timeoutCore(true, () => (held.push('no'), false));
+  const d = await start(host, { timeouts: k.core, hostDailyLoss: 5000n });
+  try {
+    await d.post('/v1/leases', { offerId: OFFER_ID, urls: URLS });
+    const r = await d.post(`/v1/leases/${LEASE}/ticks`, { index: 0 }, { 'x-test-payer': '0xabc' });
+    assert.deepEqual([r.status, await r.json()], [502, { error: 'host_timeout' }], 'the renter sees what it saw before');
+    const rec = d.ledger.get(LEASE)!;
+    assert.deepEqual([rec.losses, rec.lossKind, rec.stopped, rec.outcome], [0n, undefined, true, undefined], 'no loss booked; the lease stops as before');
+    assert.equal(d.ledger.depositTimeoutSpendToday(d.clock.t), 0n, 'nothing against the day\'s deposit timeout cap');
+    assert.equal(d.ledger.hostLossToday(OFFER.hostId, d.clock.t), 0n, 'nothing against the host');
+    assert.equal(d.registry.get(OFFER.hostId)!.state, 'listed');
+    assert.equal(d.registry.get(OFFER.hostId)!.leases.hostFailed, 0);
+    assert.equal(d.ledger.unpaidToday(d.clock.t), 5000n, 'the money it may have cost counts as the door\'s own spend, under the door\'s daily cap');
+    assert.deepEqual(held, ['no']);
+  } finally {
+    d.close();
+  }
+});
+
+test('kind 4 in charge: past the cap a deposit timeout is the host\'s, as before, and nothing is asked', async () => {
+  const host = fakeHost({ tick: async () => { throw new DepositTimeoutError(); } });
+  const k = timeoutCore(true);
+  const d = await start(host, { timeouts: k.core, depositTimeoutDailyCap: 4999n });
+  try {
+    await d.post('/v1/leases', { offerId: OFFER_ID, urls: URLS });
+    assert.equal((await d.post(`/v1/leases/${LEASE}/ticks`, { index: 0 }, { 'x-test-payer': '0xabc' })).status, 502);
+    assert.equal(d.ledger.get(LEASE)!.lossKind, 'host_refused');
+    assert.deepEqual(k.asked, []);
+  } finally {
+    d.close();
+  }
+});
+
+test('kind 4 in charge: two hosts\' deposit timeouts at once cannot both pass the day\'s cap while the program is waited for', async () => {
+  const second = { ...OFFER, hostId: 'cd'.repeat(32) };
+  let opened = 0;
+  const leases = ['1', '2'].map((n) => n.padStart(32, '0'));
+  const ticks: Array<() => void> = [];
+  const host = fakeHost({
+    open: async (): Promise<OpenResult> => ({ leaseId: leases[opened++]!, state: 'awaiting_first_tick' }),
+    // Both ticks fail together, once both are in flight.
+    tick: () => new Promise<TickResult>((_, reject) => {
+      ticks.push(() => reject(new DepositTimeoutError()));
+      if (ticks.length === 2) for (const t of ticks) t();
+    }),
+  });
+  const k = timeoutCore(true, () => new Promise((r) => setTimeout(() => r(true), 100)));
+  const dir = mkdtempSync(join(tmpdir(), 'door-two-'));
+  const d = await start(host, { timeouts: k.core, depositTimeoutDailyCap: 5000n, offers: async () => [OFFER, second], registry: listedRegistry(dir, [OFFER.hostId, second.hostId]) });
+  try {
+    await d.post('/v1/leases', { offerId: OFFER_ID, urls: URLS });
+    await d.post('/v1/leases', { offerId: `${second.hostId}:${second.id}`, urls: URLS });
+    const both = await Promise.all(leases.map((l) => d.post(`/v1/leases/${l}/ticks`, { index: 0 }, { 'x-test-payer': '0xabc' })));
+    assert.deepEqual(both.map((r) => r.status), [502, 502]);
+    assert.deepEqual(leases.map((l) => d.ledger.get(l)!.lossKind).sort(), ['deposit_timeout', 'host_refused']);
+    assert.equal(d.ledger.depositTimeoutSpendToday(d.clock.t), 5000n, 'at the cap, not over it');
+    assert.equal(k.asked.filter((a) => a.startsWith('decide')).length, 1, 'the second saw the first\'s booking: no cap, nothing asked');
   } finally {
     d.close();
   }

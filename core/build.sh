@@ -63,17 +63,47 @@ refused() {
 goals() { echo "error: \`$1\` has goals that its tactic doesn't prove"; }
 
 # An edit that changes nothing still proves, so the ones below are refused for what they change.
-swap harmless src/main.rt 'if ask.charged > booked {' 'if booked < ask.charged {'
+swap harmless src/rules/tick.rt 'if ask.charged > booked {' 'if booked < ask.charged {'
 prove harmless "$work/harmless-crate" || { cat "$work/harmless.log"; die "a harmless edit was refused"; }
 echo "proved: a harmless edit"
 
-refused theft-2026-12-15 "$(goals decide)" src/main.rt 'if ask.charged > booked {' 'if ask.charged > booked && false {'
-refused one-over-the-price "$(goals decide)" src/main.rt 'ask.amount > ask.price' 'ask.amount - 1 > ask.price'
-refused signs-the-unreadable "$(goals answer)" src/main.rt 'out.extend_from_slice(b"1 0 no unreadable\n");' 'out.extend_from_slice(b"1 0 sign 1\n");'
-refused another-voucher "$(goals decide)" src/main.rt 'Verdict::Sign(ask.charged + ask.amount)' 'Verdict::Sign(ask.charged)'
-refused leading-zeros "$(goals scan)" src/main.rt 'if n == 0 || n > ' 'if n > '
+refused theft-2026-12-15 "$(goals rules-tick-decide)" src/rules/tick.rt 'if ask.charged > booked {' 'if ask.charged > booked && false {'
+refused one-over-the-price "$(goals rules-tick-decide)" src/rules/tick.rt 'ask.amount > ask.price' 'ask.amount - 1 > ask.price'
+refused signs-the-unreadable "$(goals unreadable)" src/main.rt 'out.extend_from_slice(b"1 0 no unreadable\n");' 'out.extend_from_slice(b"1 0 sign 1\n");'
+refused another-voucher "$(goals rules-tick-decide)" src/rules/tick.rt 'Verdict::Sign(ask.charged + ask.amount)' 'Verdict::Sign(ask.charged)'
+refused leading-zeros "$(goals longer)" src/main.rt 'if n == 0 || n > ' 'if n > '
 refused hides-a-failure proofs/Lib.antt src/main.rt 'Err(_) => 1,' 'Err(_) => 0,'
+# A kind 1 answer that says it is of kind 2.
+refused answers-another-kind "$(goals answer_tick)" src/main.rt 'out.extend_from_slice(b"1 ");' 'out.extend_from_slice(b"2 ");'
 refused answers-what-it-did-not-read proofs/Lib.antt src/main.rt 'buffer.split_at(count).0' 'buffer.split_at(count).1'
+# Kind 2: a second price for one tick, from another channel; a part signed again counted twice; a tick after a later one.
+refused two-prices-one-tick "$(goals rules-ranges-decide)" src/rules/ranges.rt 'if elsewhere + owned > price {' 'if owned > price {'
+refused forgets-the-overlap "$(goals rules-ranges-left_of)" src/rules/ranges.rt 'let kept = size - overlap;' 'let kept = size;'
+refused takes-a-late-tick "$(goals rules-ranges-decide)" src/rules/ranges.rt 'if late != 0 {' 'if late != 0 && false {'
+# Kind 3: a deposit that leaves itself out of its standing's total; a second deposit to a host that holds exactly one.
+refused over-the-tier-cap "$(goals rules-deposit-decide)" src/rules/deposit.rt 'if tier + deposit > cap {' 'if tier > cap {'
+refused second-deposit-one-host "$(goals rules-deposit-decide)" src/rules/deposit.rt 'if locked >= deposit {' 'if locked > deposit {'
+# Kind 4: a loss to a timeout weighed against the cap without what the day has spent already.
+refused forgets-the-days-spend "$(goals rules-timeout-decide)" src/rules/timeout.rt 'if spent + lost > cap {' 'if lost > cap {'
+# Kind 5: a grant's day weighed without what it would pay now; a day cap that wraps past 64 bits.
+refused forgets-the-cost "$(goals rules-grant-day_cap)" src/rules/grant.rt 'let Some(twice) = (spent + cost).checked_mul(2)' 'let Some(twice) = spent.checked_mul(2)'
+refused wraps-the-day "$(goals rules-grant-day_cap)" src/rules/grant.rt 'let Some(day) = price.checked_mul(3) else { return Granted::GrantBig; };' 'let day = price.wrapping_mul(3);'
+# Kind 6: a balance weighed against the hours without the tenth more.
+refused forgets-the-margin "$(goals rules-grant-commitment)" src/rules/grant.rt 'let Some(owe) = cost.checked_mul(11)' 'let Some(owe) = cost.checked_mul(10)'
+# Kind 7: a pull past what the permission has left; a pull that does not make the tick.
+refused pulls-past-the-permission "$(goals rules-pull-decide)" src/rules/pull.rt 'if remaining < want {' 'if remaining < want && false {'
+refused pulls-short-of-a-tick "$(goals rules-pull-decide)" src/rules/pull.rt 'if remaining < tick - credit {' 'if remaining < tick - credit && false {'
+# Kind 8: a payout past the day's cap; one under the minimum; one that leaves the wallet less than its float.
+refused pays-past-the-cap "$(goals rules-payout-decide)" src/rules/payout.rt 'let amount = if owed < left { owed } else { left };' 'let amount = owed;'
+refused pays-under-the-minimum "$(goals rules-payout-decide)" src/rules/payout.rt 'if amount == 0 || amount < min {' 'if amount == 0 {'
+refused spends-the-float "$(goals rules-payout-decide)" src/rules/payout.rt 'if balance < keep || balance - keep < amount {' 'if balance < amount {'
+# Kind 9: a sweep that takes the float; one that takes what referrers are owed; one of nothing.
+refused sweeps-the-float "$(goals rules-sweep-decide)" src/rules/sweep.rt 'let held = keep + reserve;' 'let held = reserve;'
+refused sweeps-what-is-owed "$(goals rules-sweep-decide)" src/rules/sweep.rt 'let held = keep + reserve;' 'let held = keep;'
+refused sweeps-nothing "$(goals rules-sweep-decide)" src/rules/sweep.rt 'if balance <= held {' 'if balance < held {'
+# Kind 10: a tick credited twice over; a sleeping home's tick credited at the awake rate.
+refused credits-two-intervals "$(goals rules-paid-decide)" src/rules/paid.rt 'let Some(add) = interval.checked_mul(rate) else { return Credited::UntilBig; };' 'let Some(once) = interval.checked_mul(rate) else { return Credited::UntilBig; }; let Some(add) = once.checked_mul(2) else { return Credited::UntilBig; };'
+refused sleeps-at-the-awake-rate "$(goals rules-paid-decide)" src/rules/paid.rt 'let Some(add) = interval.checked_mul(rate) else { return Credited::UntilBig; };' 'let Some(add) = interval.checked_mul(1) else { return Credited::UntilBig; };'
 # The worked examples and the written-out claim are checked too.
 refused a-false-example proofs/Guarantee.antt proofs/Guarantee.antt 'bytes "1 7 sign 55000\n"' 'bytes "1 7 sign 55001\n"'
 

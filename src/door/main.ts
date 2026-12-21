@@ -13,11 +13,13 @@ import type { Offer } from '../types.js';
 import { CAPITAL_FILE, CapitalBook, capitalAtRisk } from './capital.js';
 import { baseChannelChain } from './channel-chain.js';
 import { OPTIN_CODES_FILE, OptinCodes, optinKey, parseXHandle } from './optin-codes.js';
-import { checkReferralFund, doorFunding, referralConfig, parseSweepKeep, parseCdpKey, parsePayerKey, parseTrustProxy } from './config.js';
+import { checkReferralFund, doorFunding, referralConfig, parseSweepKeep, parseCdpKey, parsePayerKey, parseTrustProxy, rattlePageOn } from './config.js';
 import { fetchHostOffer, listedOffers } from './host-offers.js';
 import { DEPOSIT_TICK_TIMEOUT_MS, doorPayer, httpHostApi, type DoorPayer, type ReadContract } from './host-http.js';
 import { HostQueue } from './host-queue.js';
-import { CORE_SHADOW_FILE, CORE_STATE_FILE, coreMode, CoreShadow } from './core-shadow.js';
+import { CORE_DIFFERS_FILE, CORE_SHADOW_FILE, CORE_STATE_FILE, coreMode, CoreShadow, DEPOSIT, RANGES, REFERRAL, SWEEP, TIMEOUT } from './core-shadow.js';
+import { requireRules } from '../core/client.js';
+import { modeOf } from '../core/rules.js';
 import { capitalAllocator, hostFundingWaiting, HOSTS_FILE, HostRegistry, leasesTicking, startChannelReaper } from './hosts.js';
 import { DoorLedger, LEDGER_FILE, offerOfSnapshot } from './ledger.js';
 import { guardedPass } from './pass-guard.js';
@@ -213,13 +215,30 @@ async function main(): Promise<void> {
   const socialHandle = parseXHandle(env.CHARTER_SOCIAL_X_HANDLE, 'CHARTER_SOCIAL_X_HANDLE');
   // charter-core is asked what the door may sign: in shadow its answer is only written down, on, nothing is signed without its yes (docs/ops.md).
   const mode = coreMode(env.CHARTER_CORE);
+  // And, by CHARTER_CORE_RANGES, whether a tick keeps one price across attempts: the same program, asked kind 2.
+  const rangesMode = modeOf(RANGES, env);
+  // By CHARTER_CORE_DEPOSIT, how much the door deposits into a host's channel: kind 3.
+  const depositMode = modeOf(DEPOSIT, env);
+  // By CHARTER_CORE_TIMEOUT, whether a deposit lost to a timeout is the door's own wait, inside the day's cap: kind 4.
+  const timeoutMode = modeOf(TIMEOUT, env);
+  // By CHARTER_CORE_REFERRAL, what one referral payout may send: kind 8.
+  const referralMode = modeOf(REFERRAL, env);
+  // By CHARTER_CORE_SWEEP, the daily sweep to the operator's address: kind 9.
+  const sweepMode = modeOf(SWEEP, env);
+  const modes = [mode, rangesMode, depositMode, timeoutMode, referralMode, sweepMode];
   const coreState = join(dataDir, CORE_STATE_FILE);
   // The ops check watches this file, so it is there only while charter-core is in charge.
-  if (mode !== 'on') rmSync(coreState, { force: true });
-  const core = mode === 'off' ? undefined : new CoreShadow({ file: join(dataDir, CORE_SHADOW_FILE), inCharge: mode === 'on', stateFile: coreState });
+  if (!modes.includes('on')) rmSync(coreState, { force: true });
+  const core = modes.every((m) => m === 'off') ? undefined
+    : new CoreShadow({ file: join(dataDir, CORE_SHADOW_FILE), inCharge: mode === 'on', tick: mode, ranges: rangesMode, deposit: depositMode, timeout: timeoutMode, referral: referralMode, sweep: sweepMode, stateFile: coreState, differsFile: join(dataDir, CORE_DIFFERS_FILE) });
+  // A setting that is `on` ahead of the installed program stops the door here, before anything is paid; one in shadow is
+  // alerted on and the door goes on. Kind 1 is not checked so: every program has it.
+  if (core) await requireRules(core, env, [RANGES, DEPOSIT, TIMEOUT, REFERRAL, SWEEP]).catch(async (e: unknown) => (await core.stop(), Promise.reject(e)));
   const payer = doorPayer({
     key,
-    ...(core ? { core } : {}),
+    ...(core && mode !== 'off' ? { core } : {}),
+    ...(core?.ranges ? { ranges: core.ranges } : {}),
+    ...(core?.deposits ? { deposits: core.deposits } : {}),
     channelDir: env.CHARTER_HOST_CHANNEL_DIR?.trim() || join(dataDir, 'host-channels'),
     depositFor,
     atRisk: locked,
@@ -265,6 +284,7 @@ async function main(): Promise<void> {
 
   const fundingWaiting = hostFundingWaiting({ registry, locked, depositFor });
   const app = doorApp({
+    rattlePage: rattlePageOn(env),
     offers: listedOffers({ registry, fetchOffer, now: Date.now }),
     api: apiOf,
     payer: payer.address,
@@ -274,6 +294,7 @@ async function main(): Promise<void> {
     largeHosts,
     hostDailyLoss: funding.hostDailyLoss,
     depositTimeoutDailyCap: funding.depositTimeoutDailyCap,
+    ...(core?.timeouts ? { timeouts: core.timeouts } : {}),
     fundingWaiting,
     ledger,
     dataDir,
@@ -344,6 +365,7 @@ async function main(): Promise<void> {
         send: baseReferralSend(baseRpcUrl(env), key),
         info: (m) => console.log(`charter-door: ${m}`),
         alert: referralAlert,
+        ...(core?.referrals ? { core: core.referrals } : {}),
       }),
     applyOpsLogged,
   );
@@ -356,6 +378,7 @@ async function main(): Promise<void> {
     alert: async (m) => console.error(`charter-door ${m}`),
     reserve: () => referralStore.totalOwed(),
     ...(referralCfg.bps > 0 ? { before: payouts.run } : {}),
+    ...(core?.sweeps ? { core: core.sweeps } : {}),
   });
   // An operator's bind, release or resolve takes effect within a minute, not at the next daily run, and never
   // while a payout run is in flight (the run applies them itself at its start; the first tick after it, the rest).

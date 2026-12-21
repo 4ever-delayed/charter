@@ -18,6 +18,7 @@ import { fixTickPrices, LeaseStore, leasePrices } from './store.js';
 import { dockerSiteCopy, siteReader } from './site.js';
 import { homeWebHandler, homeWebLookup, runningLease } from './web.js';
 import { hostTickGate } from './x402.js';
+import { PAID, paidCore } from './paid-rule.js';
 
 /** How often the host checks whether its free home slots changed, to register again. */
 const OFFER_FREE_CHECK_MS = 60_000;
@@ -153,9 +154,13 @@ async function main(argv: string[]): Promise<number> {
     const base = { ...cfg.offer, expiresAt: now() + OFFER_LIFETIME_MS };
     return cfg.offer.home && free !== undefined ? { ...base, home: { ...cfg.offer.home, free } } : base;
   };
+  // Kind 10 of charter-core, by CHARTER_CORE_PAID. A machine that cannot run the program stays off, its offer unchanged.
+  const paid = await paidCore(process.env, cfg.dataDir, log);
+  if (paid) console.log(`charter-host: charter-core kind 10 (paid time) is ${paid.mode(PAID)}`);
   const origin = new URL(cfg.hostUrl).origin;
   const app = hostHttpApp({
     store, runner, offer: cfg.offer, now, maxLeases: cfg.maxLeases, maxHomes: cfg.maxHomes, maxSleepers: cfg.maxSleepers, log, homes, published: deps.published,
+    ...(paid ? { paid } : {}),
     door: watch.door,
     origin: () => origin,
     tickGate: hostTickGate(x402, leasePrices(store, () => cfg.offer.tickPrice), schemes, watch.door),
@@ -201,6 +206,7 @@ async function main(argv: string[]): Promise<number> {
       watch.stop();
       registrar.stop();
       void claims.stop();
+      paid?.stop();
       server.close();
       web?.close();
       resolve();

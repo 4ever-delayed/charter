@@ -38,7 +38,7 @@ take_in-loop-byte-preserved known before starts =
     elim known.if-byte-eq10.branch [
       | inl way ↦ ([], grind_qf, grind_qf, grind (append_assoc, clipped))
       | inr way ↦ (so_far ++ [ byte ],
-          elim way.if-len-le160.branch [
+          elim way.if-len-le512.branch [
             | inl short ↦ grind_qf (clip_more so_far byte)
             | inr long ↦ grind_qf (clip_full so_far byte)
           ],
@@ -110,9 +110,9 @@ serve = record {
           rw known.in_ok-write_all.is at known.write_all.ensures.io in
         (wrote.0, wrote.1, known.read-count.ensures.plain.same_length ∙ known.loop-count.invariant.2,
           taken.0
-          ∙ ap (λ bytes. take 161 (held_after (held_at known.loop-count.io) bytes)) (sym chunk)
-          ∙ ap (take 161) (sym (held_append [] (bytes_in 0 known.loop-count.io) (take count known.borrow-read.new)))
-          ∙ ap (λ input. take 161 (held_after [] input)) (sym (wrote.2 ∙ it.2)))
+          ∙ ap (λ bytes. take 513 (held_after (held_at known.loop-count.io) bytes)) (sym chunk)
+          ∙ ap (take 513) (sym (held_append [] (bytes_in 0 known.loop-count.io) (take count known.borrow-read.new)))
+          ∙ ap (λ input. take 513 (held_after [] input)) (sym (wrote.2 ∙ it.2)))
     | inr (_, is, _) ↦ absurd cc
   ];
 }

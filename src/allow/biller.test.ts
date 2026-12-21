@@ -1,6 +1,10 @@
 import assert from 'node:assert/strict';
 import { randomBytes } from 'node:crypto';
-import { mkdtempSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import { CORE_PROGRAM } from '../core/client.js';
+import { ServiceCore } from '../core/service.js';
+import { coreRunsHere, FAKE_CORE, nodeProgram } from '../door/test-core.js';
+import { PULL } from './pull-rule.js';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
@@ -1389,4 +1393,183 @@ test('settling an unanswered tick restores a short allowance to active, unless a
   await r2.run();
   assert.equal(r2.door.stateOf(two.id), 'ended');
   assert.ok(!r2.door.posts.some((p) => p.json.state === 'active'));
+});
+
+// ---- charter-core: kind 7 (CHARTER_CORE_PULL)
+
+/** charter-core for the biller, by CHARTER_CORE_PULL, run by `program` (the fake by default) in a fresh folder. */
+function pullCore(mode: 'shadow' | 'on', o: { program?: string; args?: string[]; waitMs?: number } = {}) {
+  const dataDir = mkdtempSync(join(tmpdir(), 'allow-core-'));
+  const core = ServiceCore.create({
+    service: 'charter-allow', dataDir, rules: [PULL], env: { CHARTER_CORE_PULL: mode }, held: 'an allowance pull was not made',
+    answerMs: 10_000, waitMs: o.waitMs ?? 10_000, log: () => undefined, ...nodeProgram(FAKE_CORE), ...o,
+  })!;
+  return { core, dataDir, state: () => JSON.parse(readFileSync(join(dataDir, 'core-state.json'), 'utf8')) };
+}
+
+test('the program cannot start: nothing is pulled, the allowance is not ended, problem "core" is raised', async () => {
+  const r = rig();
+  const { id, leaseId } = r.door.home();
+  const down = pullCore('on', { program: '/no/such/charter-core', args: [], waitMs: 200 });
+  try {
+    await cycle({ ...rigDeps(r), core: down.core });
+    assert.deepEqual(r.chain.sends(), [], 'nothing pulled');
+    assert.ok(!r.chain.calls.some((c) => c.startsWith('canPull')), 'not even checked on chain');
+    assert.equal(r.door.pays.length, 0, 'no tick paid');
+    assert.equal(r.door.stateOf(id), 'active', 'the allowance is not ended, nor marked spent');
+    assert.equal(r.credit(id), '0');
+    assert.equal(r.state.entries[id]!.ending, undefined);
+    assert.equal(r.state.entries[id]!.nextReadAt, undefined, 'no backoff: the next cycle asks again');
+    assert.ok(r.problems.some((p) => p.key === 'core' && /no yes to pull 168000; nothing pulled, nothing ended/.test(p.msg)), JSON.stringify(r.problems));
+    const st = down.state() as { blocked: number; what: string; why: string };
+    assert.equal(st.blocked, 1);
+    assert.equal(st.what, 'an allowance pull was not made');
+    // Its lease closes while the program is down: not re-opened, not ended.
+    r.door.leases.get(leaseId)!.state = 'closed';
+    r.clock.t += 60_000;
+    await cycle({ ...rigDeps(r), core: down.core });
+    assert.deepEqual(r.chain.sends(), []);
+    assert.equal(r.door.pays.length, 0);
+    assert.equal(r.door.stateOf(id), 'active');
+    r.door.leases.get(leaseId)!.state = 'running';
+  } finally {
+    down.core.stop();
+  }
+  // The program answers again: the next cycle pulls and pays.
+  const up = pullCore('on');
+  try {
+    r.clock.t += 60_000;
+    await cycle({ ...rigDeps(r), core: up.core });
+    assert.deepEqual(r.chain.sends(), ['pull:168000']);
+    assert.equal(r.door.tickPays().length, 1);
+  } finally {
+    up.core.stop();
+  }
+});
+
+test('kind 7 in charge: another amount is no yes, and a pull of 0 is asked too before the allowance is marked spent', async () => {
+  // Another amount for this one question only: its known question it answers rightly.
+  const other = nodeProgram(FAKE_CORE.replace("' pull ' + pull + '", "' pull ' + (pull === 168000n ? pull + 1n : pull) + '"));
+  const r = rig();
+  const { id } = r.door.home();
+  const c = pullCore('on', other);
+  try {
+    await cycle({ ...rigDeps(r), core: c.core });
+    assert.deepEqual(r.chain.sends(), []);
+    assert.ok(r.problems.some((p) => p.key === 'core'));
+    // Nothing left to pull: `pull 0`, the program agrees, and the allowance is spent for the period.
+    r.chain.allowance = 0n;
+    await cycle({ ...rigDeps(r), core: c.core });
+    assert.equal(r.door.stateOf(id), 'spent_for_period');
+    assert.ok(c.core.counts.asked >= 2);
+  } finally {
+    c.core.stop();
+  }
+});
+
+test('kind 7 in shadow: the biller pulls as its own rule says, and a difference is written to core-differs.json', async () => {
+  const other = nodeProgram(FAKE_CORE.replace("' pull ' + pull + '", "' pull ' + (pull + 1n) + '"));
+  const r = rig();
+  const { id } = r.door.home();
+  const c = pullCore('shadow', other);
+  try {
+    await cycle({ ...rigDeps(r), core: c.core });
+    assert.deepEqual(r.chain.sends(), ['pull:168000']);
+    assert.equal(r.credit(id), '161000');
+    await c.core.settled();
+    const differ = JSON.parse(readFileSync(join(c.dataDir, 'core-differs.json'), 'utf8')) as { count: number; why: string };
+    assert.equal(differ.count, 1);
+    assert.match(differ.why, /^allowance [0-9a-f]{8}: kind 7 \(pull\) says pull 168001 where charter-allow says pull 168000$/);
+    assert.ok(!existsSync(join(c.dataDir, 'core-state.json')));
+  } finally {
+    c.core.stop();
+  }
+});
+
+/** The rig's deps, for a cycle with charter-core. */
+function rigDeps(r: ReturnType<typeof rig>): BillerDeps {
+  return {
+    door: r.door, chain: r.chain, state: r.state, save: () => void (r.saved.s = JSON.stringify(r.state)), now: () => r.clock.t,
+    problem: (key, msg) => void r.problems.push({ key, msg }), stops: r.stops,
+  };
+}
+
+/**
+ * Random runs of the biller: allowances with a running home, the clock moves, ticks come due, the permission's allowance,
+ * spend and period move, accounts are short, credit is held. Gives what each cycle came to, without ids.
+ * CHARTER_PULL_SEEDS=1-100 runs those.
+ */
+async function pullRuns(core?: Pick<ServiceCore, 'ruled'>): Promise<string[]> {
+  const story: string[] = [];
+  const [from, to] = (process.env.CHARTER_PULL_SEEDS ?? '1-10').split('-').map(Number) as [number, number?];
+  for (let seed = from; seed <= (to ?? from); seed++) {
+    let s = seed * 104_729;
+    const below = (n: number): number => ((s = (Math.imul(s, 1_103_515_245) + 12_345) >>> 0) >>> 8) % n;
+    const r = rig();
+    const ids: string[] = [];
+    const log: string[] = [];
+    for (let step = 0; step < 20; step++) {
+      if (ids.length < 3 && below(3) === 0) ids.push(r.door.home({ tickMicro: ['7000', '20000', '1'][below(3)] }, { paidThrough: r.clock.t + below(60) * 60_000 }).id);
+      r.clock.t += below(90) * 60_000;
+      if (below(3) === 0) r.door.offer.tickPrice = ['7000', '1', '20000', '5000'][below(4)]!;
+      // The permission: what it allows a period, what was spent, and sometimes a period that just reset.
+      if (below(4) === 0) r.chain.allowance = [5_208_000n, 168_000n, 6999n, 1n << 100n, 0n][below(5)]!;
+      if (below(6) === 0) r.chain.spent = r.chain.allowance > 7000n ? r.chain.allowance - BigInt(below(20_000)) : 0n;
+      r.chain.canPullAnswer = below(8) === 0 ? { ok: false, why: 'short', detail: 'x' } : undefined;
+      for (const id of ids) {
+        const e = r.state.entries[id];
+        if (e && below(5) === 0) e.creditMicro = String(below(30_000));
+        if (e?.nextTryAt !== undefined && below(2) === 0) delete e.nextTryAt;
+      }
+      await cycle({ ...rigDeps(r), ...(core ? { core } : {}) });
+      const states = ids.map((id) => `${r.door.stateOf(id)}:${r.credit(id) ?? '-'}`).join(',');
+      log.push(`${r.chain.sends().join('+')} ${r.door.pays.filter((p) => p.status === 200).length} ${states} [${[...new Set(r.problems.map((p) => p.key))].sort().join(' ')}]`);
+      r.problems.length = 0;
+    }
+    story.push(`seed ${seed}: ${log.join('; ')}`);
+  }
+  return story;
+}
+
+let billerAlone: Promise<string[]> | undefined;
+const pullsAlone = (): Promise<string[]> => (billerAlone ??= pullRuns());
+
+test('pull runs: pulls, ticks, short accounts and spent periods all happen', async () => {
+  const all = (await pullsAlone()).join(' ');
+  for (const k of ['pull:', 'spent_for_period', 'short']) assert.ok(all.includes(k), k);
+});
+
+test('pull runs with kind 7 in charge: the same as the biller alone, every pull asked', async () => {
+  const c = pullCore('on');
+  try {
+    assert.deepEqual(await pullRuns(c.core), await pullsAlone());
+    assert.ok(c.core.counts.asked > 10, String(c.core.counts.asked));
+    assert.deepEqual({ ...c.core.counts, asked: 0, same: 0, lost: 0 }, { asked: 0, same: 0, different: 0, unanswered: 0, lost: 0 });
+  } finally {
+    c.core.stop();
+  }
+});
+
+test('pull runs with kind 7 in shadow: the same as the biller alone, and no difference', async () => {
+  const c = pullCore('shadow');
+  try {
+    assert.deepEqual(await pullRuns(c.core), await pullsAlone());
+    await c.core.settled();
+    assert.equal(c.core.counts.different, 0);
+    assert.ok(!existsSync(join(c.dataDir, 'core-differs.json')));
+  } finally {
+    c.core.stop();
+  }
+});
+
+test('pull runs, the real charter-core in charge: the same as the biller alone, every answer the same', { skip: coreRunsHere(), timeout: 600_000 }, async () => {
+  const c = pullCore('on', { program: CORE_PROGRAM, args: [] });
+  try {
+    const without = await pullsAlone();
+    assert.deepEqual(await pullRuns(c.core), without);
+    assert.deepEqual({ ...c.core.counts, asked: 0, same: 0, lost: 0 }, { asked: 0, same: 0, different: 0, unanswered: 0, lost: 0 });
+    console.log(`${CORE_PROGRAM}, CHARTER_CORE_PULL on: ${without.length} runs of 20 cycles, ${c.core.counts.asked} pulls asked, all as the biller alone`);
+  } finally {
+    c.core.stop();
+  }
 });

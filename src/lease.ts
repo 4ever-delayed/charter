@@ -89,6 +89,24 @@ export function onBootFailed(l: Lease): Lease {
 }
 
 /**
+ * The paid time after one more paid interval: `from` plus the interval times the hours one paid hour lasts at the rate in
+ * force (1 awake, SLEEP_HOURS_PER_PAID_HOUR asleep). charter-core kind 10 answers the same (src/host/paid-rule.ts).
+ */
+export function paidThroughAfter(from: bigint, intervalMs: bigint, hoursPerPaidHour: bigint): bigint {
+  return from + intervalMs * hoursPerPaidHour;
+}
+
+/**
+ * paidThroughAfter for a lease's numbers. Whole numbers whose result is a safe integer, which is every input a host
+ * meets, go through it; anything else keeps the plain arithmetic, so no answer changes for any input.
+ */
+export function nextPaidThrough(from: number, intervalMs: number, rate: number): number {
+  const plain = from + intervalMs * rate;
+  if (![from, intervalMs, rate, intervalMs * rate, plain].every(Number.isSafeInteger)) return plain;
+  return Number(paidThroughAfter(BigInt(from), BigInt(intervalMs), BigInt(rate)));
+}
+
+/**
  * Apply tick `index` (0-based). A tick already applied is a duplicate and changes
  * nothing. A tick ahead of the next expected one is out of order. Each new tick
  * extends the paid time by one interval, from the current paidThrough (or from
@@ -107,7 +125,7 @@ export function onTick(
   if (index > l.paidIntervals) throw new LeaseError('out_of_order');
   const from = l.paidThrough ?? now;
   return {
-    lease: { ...l, state: 'running', paidIntervals: l.paidIntervals + 1, paidThrough: from + intervalMs * hoursPerPaidHour(l) },
+    lease: { ...l, state: 'running', paidIntervals: l.paidIntervals + 1, paidThrough: nextPaidThrough(from, intervalMs, hoursPerPaidHour(l)) },
     duplicate: false,
   };
 }
