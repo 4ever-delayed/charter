@@ -39,5 +39,14 @@ echo "{\"at\":$(ago 2),\"count\":1,\"why\":\"host ab: no many\"}" > "$T/data/cor
 expect 1 'kind 2 refuses a tick the door.s book allowed (1 since the door started): host ab: no many' fail 'ranges in shadow: a difference alerts at once'
 echo "{\"at\":$(ago 700),\"count\":1,\"why\":\"host ab: no many\"}" > "$T/data/core-ranges.json"
 expect 0 'not in charge' ok 'ten minutes later it is over'
-grep -c DOWN "$T/state/alerts.log" | grep -qx 4 || { echo "FAIL alerts sent: $(cat "$T/state/alerts.log")"; fails=1; }
+# A ranges difference does not hide what core-state.json says: both are said, in one alert.
+echo "{\"at\":$(ago 2),\"count\":3,\"why\":\"host ab: no many\"}" > "$T/data/core-ranges.json"
+put "{\"at\":$(ago 1),\"answeredAt\":$(ago 1),\"blocked\":1,\"blockedAt\":$(ago 2),\"why\":\"no yes to a deposit of give 100000\"}"
+expect 1 'kind 2 refuses a tick.*(3 since the door started).*; a payment was not signed (1 since the door started): no yes to a deposit' fail 'ranges and a payment not signed: both said'
+put "{\"at\":$(ago 90),\"answeredAt\":$(ago 90),\"blocked\":0}"
+out="$(run)"; grep -q 'kind 2 refuses' <<<"$out" && grep -q 'is the door up' <<<"$out" && echo "PASS ranges and the door not writing: both said" || { echo "FAIL ranges and the door not writing: $out"; fails=1; }
+echo "{\"at\":$(ago 700),\"count\":3,\"why\":\"host ab: no many\"}" > "$T/data/core-ranges.json"
+put "{\"at\":$(ago 1),\"answeredAt\":$(ago 1),\"blocked\":0}"
+expect 0 'answered' ok 'all well again'
+grep -c DOWN "$T/state/alerts.log" | grep -qx 5 || { echo "FAIL alerts sent: $(cat "$T/state/alerts.log")"; fails=1; }
 if [ "$fails" = 0 ]; then echo ok; else echo FAILED; exit 1; fi
