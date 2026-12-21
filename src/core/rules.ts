@@ -20,6 +20,8 @@ export interface CoreRule {
 export const RULES: readonly CoreRule[] = [
   // The first example in core/README.md.
   { kind: 1, name: 'tick', setting: 'CHARTER_CORE', check: { fields: [5000n, 5000n, 50_000n, 50_000n, 0n], answer: 'sign 55000' } },
+  // The first voucher of a tick (src/door/tick-range-rule.test.ts): price, elsewhere, floor, voucher, late, no parts yet.
+  { kind: 2, name: 'ranges', setting: 'CHARTER_CORE_RANGES', check: { fields: [5000n, 0n, 50_000n, 55_000n, 0n, 0n], answer: 'take 5000' } },
 ];
 
 /** The longest line the program reads, without its line feed. */

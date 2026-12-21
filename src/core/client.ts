@@ -4,7 +4,7 @@ import { readFileSync } from 'node:fs';
 import { appendFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { askLine, LONGEST_LINE, type CoreRule } from './rules.js';
+import { askLine, LONGEST_LINE, modeOf, RULES, type CoreRule } from './rules.js';
 
 /** The proved program, beside src/ and dist/ alike. */
 export const CORE_PROGRAM = fileURLToPath(new URL('../../core/bin/charter-core', import.meta.url));
@@ -114,6 +114,9 @@ export class CoreClient {
   /**
    * In charge: true only when the program's answer equals `ours` within `waitMs` (CORE_WAIT_MS), asking again as the
    * program comes back. Its first answer is final. Never throws.
+   *
+   * True means "the program said the same as the service", not "allowed": when `ours` is a refusal, true is the program
+   * refusing too. A caller treats it as permission only when `ours` itself allows.
    */
   async decide(rule: CoreRule, who: string, fields: readonly bigint[], ours: string): Promise<boolean> {
     try {
@@ -347,5 +350,15 @@ export class CoreClient {
       w.told(said);
     }
     if (this.partial.length > 1024) this.stopped('unreadable');
+  }
+}
+
+/**
+ * At start: every rule whose setting is `shadow` or `on` must be one the running program has, else the service stops,
+ * naming the setting. A binary older than a rule would otherwise answer it `no unreadable` for ever.
+ */
+export async function requireRules(core: Pick<CoreClient, 'supports'>, env: NodeJS.ProcessEnv, rules: readonly CoreRule[] = RULES): Promise<void> {
+  for (const rule of rules) {
+    if (modeOf(rule, env) !== 'off' && !(await core.supports(rule))) throw new Error(`${rule.setting} needs a newer charter-core`);
   }
 }

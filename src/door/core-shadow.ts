@@ -1,7 +1,8 @@
 import { renameSync, writeFileSync } from 'node:fs';
 import { basename, dirname } from 'node:path';
 import { CORE_CHECK_MS, CORE_PROGRAM, CORE_WAIT_MS, CoreClient } from '../core/client.js';
-import { modeOf, RULES } from '../core/rules.js';
+import { modeOf, RULES, type CoreMode, type CoreRule } from '../core/rules.js';
+import { rangeAnswerText, rangeFields, type RangeAnswer, type RangeQuestion } from './tick-range-rule.js';
 import { answerText, type TickAnswer, type TickQuestion } from './tick-voucher.js';
 
 export { CORE_ANSWER_MS, CORE_CHECK_MS, CORE_PROGRAM, CORE_RESTART_MS, CORE_SHADOW_FILE, CORE_WAIT_MS } from '../core/client.js';
@@ -10,6 +11,21 @@ export const CORE_STATE_FILE = 'core-state.json';
 const HOUR_MS = 3_600_000;
 /** Kind 1: what the door may sign for one tick. */
 const TICK = RULES[0]!;
+/** Kind 2: one price per tick across attempts, restarts and channels. */
+export const RANGES = RULES[1]!;
+
+/**
+ * Kind 2 (CHARTER_CORE_RANGES), asked of the same program as kind 1. In shadow (`ask`) nothing waits for it. In charge
+ * (`decide`) a voucher is written down as its tick's, and signed, only on its yes to the door's own `take`.
+ */
+export interface RangesCore {
+  inCharge: boolean;
+  ask(host: string, q: RangeQuestion, ours: RangeAnswer): void;
+  /** True only when `ours` is a `take` and the program says the same. Never throws. */
+  decide(host: string, q: RangeQuestion, ours: RangeAnswer): Promise<boolean>;
+  /** A voucher was not signed for want of a check: in charge, the state file says so. */
+  held(why: string): void;
+}
 
 /** CHARTER_CORE: unset or `off` (nothing runs), `shadow` (asked, and only logged), or `on` (in charge: no voucher without its yes). */
 export function coreMode(v: string | undefined): 'off' | 'shadow' | 'on' {
@@ -66,6 +82,10 @@ export class CoreShadow {
   private checks: NodeJS.Timeout | undefined;
   /** It answered a known question wrongly, and not rightly since: nothing it says is a yes. */
   private unfit = false;
+  /** Some rule is in charge: the program is started again by itself, and the state file is kept. */
+  private readonly charge: boolean;
+  /** Kind 2, on this program; undefined while CHARTER_CORE_RANGES is off. */
+  readonly ranges: RangesCore | undefined;
 
   constructor(
     private readonly o: {
@@ -75,6 +95,8 @@ export class CoreShadow {
       answerMs?: number;
       restartMs?: number;
       inCharge?: boolean;
+      /** CHARTER_CORE_RANGES. */
+      ranges?: CoreMode;
       stateFile?: string;
       waitMs?: number;
       checkMs?: number;
@@ -83,6 +105,7 @@ export class CoreShadow {
     },
   ) {
     this.inCharge = o.inCharge === true;
+    this.charge = this.inCharge || o.ranges === 'on';
     this.client = new CoreClient({
       program: o.program ?? CORE_PROGRAM,
       args: o.args,
@@ -92,17 +115,33 @@ export class CoreShadow {
       now: o.now,
       answerMs: o.answerMs,
       restartMs: o.restartMs,
-      inCharge: this.inCharge,
+      inCharge: this.charge,
     });
+    const ranges = o.ranges ?? 'off';
+    this.ranges = ranges === 'off' ? undefined : {
+      inCharge: ranges === 'on',
+      ask: (host, q, ours) => this.client.ask(RANGES, host, rangeFields(q), rangeAnswerText(ours)),
+      decide: async (host, q, ours) => {
+        if ('take' in ours && (await this.client.decide(RANGES, host, rangeFields(q), rangeAnswerText(ours))) && !this.unfit) return true;
+        this.held(`charter-core gave no yes to the tick's ranges for host ${host}`);
+        return false;
+      },
+      held: (why) => this.held(why),
+    };
     this.hourly = setInterval(() => this.summary(), HOUR_MS);
     this.hourly.unref();
-    if (this.inCharge) {
+    if (this.charge) {
       this.writeState();
       const check = () => void this.check().catch((e: unknown) => this.client.broke(e));
       this.checks = setInterval(check, o.checkMs ?? CORE_CHECK_MS);
       this.checks.unref();
       check();
     }
+  }
+
+  /** Whether the running program has `rule` (CoreClient.supports). */
+  supports(rule: CoreRule): Promise<boolean> {
+    return this.client.supports(rule);
   }
 
   get counts(): CoreCounts {
@@ -136,7 +175,7 @@ export class CoreShadow {
 
   /** In charge: a voucher was not signed for want of a check, here or in the door's own records. The state file says so. */
   held(why: string): void {
-    if (!this.inCharge) return;
+    if (!this.charge) return;
     this.state.blocked++;
     this.state.blockedAt = Date.now();
     this.state.why = why;
@@ -157,7 +196,7 @@ export class CoreShadow {
   }
 
   private writeState(): void {
-    if (!this.inCharge || !this.o.stateFile) return;
+    if (!this.charge || !this.o.stateFile) return;
     try {
       this.state.at = Date.now();
       writeFileSync(`${this.o.stateFile}.tmp`, JSON.stringify(this.state), { mode: 0o600 });
@@ -228,8 +267,8 @@ export class CoreShadow {
 
   private summary(): void {
     const c = this.counts;
-    this.say(`charter-door: charter-core ${this.inCharge ? 'in charge' : 'shadow'} since start: ${c.asked} asked, ${c.same} the same, ${c.different} different, ${c.otherVoucher} other vouchers, ${c.unanswered} unanswered, ${c.lost} lines not written${this.inCharge ? `, ${this.state.blocked} payments not signed` : ''}`);
-    this.client.record({ kind: 'summary', ...c, ...(this.inCharge ? { blocked: this.state.blocked } : {}) });
+    this.say(`charter-door: charter-core ${this.inCharge ? 'in charge' : 'shadow'} since start: ${c.asked} asked, ${c.same} the same, ${c.different} different, ${c.otherVoucher} other vouchers, ${c.unanswered} unanswered, ${c.lost} lines not written${this.charge ? `, ${this.state.blocked} payments not signed` : ''}`);
+    this.client.record({ kind: 'summary', ...c, ...(this.charge ? { blocked: this.state.blocked } : {}) });
   }
 }
 

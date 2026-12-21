@@ -17,7 +17,9 @@ import { checkReferralFund, doorFunding, referralConfig, parseSweepKeep, parseCd
 import { fetchHostOffer, listedOffers } from './host-offers.js';
 import { DEPOSIT_TICK_TIMEOUT_MS, doorPayer, httpHostApi, type DoorPayer, type ReadContract } from './host-http.js';
 import { HostQueue } from './host-queue.js';
-import { CORE_SHADOW_FILE, CORE_STATE_FILE, coreMode, CoreShadow } from './core-shadow.js';
+import { CORE_SHADOW_FILE, CORE_STATE_FILE, coreMode, CoreShadow, RANGES } from './core-shadow.js';
+import { requireRules } from '../core/client.js';
+import { modeOf } from '../core/rules.js';
 import { capitalAllocator, hostFundingWaiting, HOSTS_FILE, HostRegistry, leasesTicking, startChannelReaper } from './hosts.js';
 import { DoorLedger, LEDGER_FILE, offerOfSnapshot } from './ledger.js';
 import { guardedPass } from './pass-guard.js';
@@ -213,13 +215,19 @@ async function main(): Promise<void> {
   const socialHandle = parseXHandle(env.CHARTER_SOCIAL_X_HANDLE, 'CHARTER_SOCIAL_X_HANDLE');
   // charter-core is asked what the door may sign: in shadow its answer is only written down, on, nothing is signed without its yes (docs/ops.md).
   const mode = coreMode(env.CHARTER_CORE);
+  // And, by CHARTER_CORE_RANGES, whether a tick keeps one price across attempts: the same program, asked kind 2.
+  const rangesMode = modeOf(RANGES, env);
   const coreState = join(dataDir, CORE_STATE_FILE);
   // The ops check watches this file, so it is there only while charter-core is in charge.
-  if (mode !== 'on') rmSync(coreState, { force: true });
-  const core = mode === 'off' ? undefined : new CoreShadow({ file: join(dataDir, CORE_SHADOW_FILE), inCharge: mode === 'on', stateFile: coreState });
+  if (mode !== 'on' && rangesMode !== 'on') rmSync(coreState, { force: true });
+  const core = mode === 'off' && rangesMode === 'off' ? undefined
+    : new CoreShadow({ file: join(dataDir, CORE_SHADOW_FILE), inCharge: mode === 'on', ranges: rangesMode, stateFile: coreState });
+  // A setting ahead of the installed program stops the door here, before anything is paid.
+  if (core) await requireRules(core, env).catch(async (e: unknown) => (await core.stop(), Promise.reject(e)));
   const payer = doorPayer({
     key,
-    ...(core ? { core } : {}),
+    ...(core && mode !== 'off' ? { core } : {}),
+    ...(core?.ranges ? { ranges: core.ranges } : {}),
     channelDir: env.CHARTER_HOST_CHANNEL_DIR?.trim() || join(dataDir, 'host-channels'),
     depositFor,
     atRisk: locked,

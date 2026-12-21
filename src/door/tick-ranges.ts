@@ -1,5 +1,6 @@
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { dirname } from 'node:path';
+import { rangeFields, rangeVerdict, type RangeAnswer, type RangeQuestion } from './tick-range-rule.js';
 
 /** One tick a host may be paid for. */
 export interface TickId {
@@ -38,6 +39,27 @@ function without(rs: Range[], from: bigint, to: bigint): Range[] {
   });
 }
 
+/** A tick's parts by where they start. The rule wants them in order; a book written before it was a function may not have them so. */
+const sorted = (rs: Range[]): Range[] => [...rs].sort(([a], [b]) => (BigInt(a) < BigInt(b) ? -1 : BigInt(a) > BigInt(b) ? 1 : 0));
+
+/** What the book says about one more voucher for `tick` on `channelId`, as `rangeVerdict` is asked it. */
+function questionOf(all: Record<string, Channel>, channelId: string, tick: TickId, v: TickVoucher): RangeQuestion {
+  const ch = Object.hasOwn(all, channelId) ? all[channelId]! : { charged: '0', leases: {} };
+  const last = Object.hasOwn(ch.leases, tick.lease) ? ch.leases[tick.lease] : undefined;
+  let elsewhere = 0n;
+  let late: 0n | 1n = 0n;
+  for (const other of Object.values(all)) {
+    const l = Object.hasOwn(other.leases, tick.lease) ? other.leases[tick.lease]! : undefined;
+    // The door pays a lease's ticks in order, so an earlier one is over.
+    if (l && tick.index < l.index) late = 1n;
+    if (l && l !== last && l.index === tick.index) elsewhere += size(l.ranges);
+  }
+  let floor = BigInt(ch.charged);
+  for (const n of [v.charged, v.unanswered]) if (n > floor) floor = n;
+  const mine = last && last.index === tick.index ? sorted(last.ranges).map(([a, b]) => [BigInt(a), BigInt(b)] as const) : [];
+  return { price: v.price, elsewhere, floor, voucher: v.voucher, late, mine };
+}
+
 /**
  * Which tick each part of each of a host's channels was signed for, on disk. `tickVoucher` holds one attempt at a tick
  * to one price; this holds all of them together, across door restarts and whatever the channel record is moved to
@@ -45,45 +67,51 @@ function without(rs: Range[], from: bigint, to: bigint): Range[] {
  * tick. So a host is never signed for more than one price for each tick it was asked for.
  *
  * A part signed for a tick and not charged moves to the next tick signed for it: only one of them can be charged.
+ *
+ * The decision itself is `rangeVerdict` (kind 2 of charter-core); this builds its question from the file and writes down
+ * what it allows.
  */
 export class TickRanges {
   constructor(private readonly file: string) {}
 
   /** Whether `take` would allow it. Changes nothing. */
   may(channelId: string, tick: TickId, v: TickVoucher): boolean {
-    return this.with(channelId, tick, v, false);
+    return 'take' in this.check(channelId, tick, v).answer;
   }
 
   /** Writes down that `v` is signed for `tick`, or returns false: the tick has had its price. Throws when the disk fails: sign nothing then. */
   take(channelId: string, tick: TickId, v: TickVoucher): boolean {
-    return this.with(channelId, tick, v, true);
+    return 'take' in this.record(channelId, tick, v);
   }
 
-  private with(channelId: string, tick: TickId, v: TickVoucher, write: boolean): boolean {
+  /** The question `rangeVerdict` is asked for `v`, from the file, and its answer. Changes nothing. */
+  check(channelId: string, tick: TickId, v: TickVoucher): { question: RangeQuestion; answer: RangeAnswer } {
+    const question = questionOf(this.read(), channelId, tick, v);
+    return { question, answer: rangeVerdict(question) };
+  }
+
+  /**
+   * As `take`, with the answer itself. With `agreed`, the question asked first (of charter-core in charge): a file that
+   * says otherwise now throws, and nothing is written.
+   */
+  record(channelId: string, tick: TickId, v: TickVoucher, agreed?: RangeQuestion): RangeAnswer {
     const all = this.read();
+    const question = questionOf(all, channelId, tick, v);
+    if (agreed && rangeFields(agreed).join(' ') !== rangeFields(question).join(' ')) throw new Error(`the tick records of channel ${channelId} changed while the voucher was checked`);
+    const answer = rangeVerdict(question);
+    if (!('take' in answer)) return answer;
     const ch = Object.hasOwn(all, channelId) ? all[channelId]! : { charged: '0', leases: {} };
-    const last = Object.hasOwn(ch.leases, tick.lease) ? ch.leases[tick.lease] : undefined;
-    let elsewhere = 0n;
-    for (const other of Object.values(all)) {
-      const l = Object.hasOwn(other.leases, tick.lease) ? other.leases[tick.lease]! : undefined;
-      // The door pays a lease's ticks in order, so an earlier one is over.
-      if (l && tick.index < l.index) return false;
-      if (l && l !== last && l.index === tick.index) elsewhere += size(l.ranges);
-    }
-    let floor = BigInt(ch.charged);
-    for (const n of [v.charged, v.unanswered]) if (n > floor) floor = n;
-    const mine = last && last.index === tick.index ? last.ranges : [];
-    const next = v.voucher > floor ? [...without(mine, floor, v.voucher), [String(floor), String(v.voucher)] as Range] : mine;
-    if (elsewhere + size(next) > v.price) return false;
-    if (!write) return true;
-    if (v.voucher > floor) for (const l of Object.values(ch.leases)) l.ranges = without(l.ranges, floor, v.voucher);
+    const { floor, voucher } = question;
+    const mine: Range[] = question.mine.map(([a, b]) => [String(a), String(b)]);
+    const next = voucher > floor ? sorted([...without(mine, floor, voucher), [String(floor), String(voucher)]]) : mine;
+    if (voucher > floor) for (const l of Object.values(ch.leases)) l.ranges = without(l.ranges, floor, voucher);
     ch.leases[tick.lease] = { index: tick.index, ranges: next };
     if (v.charged > BigInt(ch.charged)) ch.charged = String(v.charged);
     all[channelId] = ch;
     mkdirSync(dirname(this.file), { recursive: true, mode: 0o700 });
     writeFileSync(`${this.file}.tmp`, JSON.stringify(all), { mode: 0o600 });
     renameSync(`${this.file}.tmp`, this.file);
-    return true;
+    return answer;
   }
 
   private read(): Record<string, Channel> {

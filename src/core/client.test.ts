@@ -3,13 +3,16 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { CORE_PROGRAM, CoreClient } from './client.js';
+import { CORE_PROGRAM, CoreClient, requireRules } from './client.js';
 import { askLine, modeOf, RULES, type CoreRule } from './rules.js';
 import { coreRunsHere, FAKE_CORE, nodeProgram } from '../door/test-core.js';
 
 const TICK = RULES[0]!;
+const RANGES = RULES[1]!;
 /** A kind that no program answers yet. */
-const RANGES: CoreRule = { kind: 2, name: 'ranges', setting: 'CHARTER_CORE_RANGES', check: { fields: [1n], answer: 'yes' } };
+const LATER: CoreRule = { kind: 10, name: 'later', setting: 'CHARTER_CORE_LATER', check: { fields: [1n], answer: 'yes' } };
+/** A program from before kind 2: it answers kind 1 alone. */
+const KIND_1_ONLY = FAKE_CORE.replace("if (l.startsWith('2 '))", 'if (false)');
 
 const client = (o: Partial<ConstructorParameters<typeof CoreClient>[0]> = {}) => {
   const dataDir = mkdtempSync(join(tmpdir(), 'core-client-'));
@@ -25,11 +28,12 @@ test('askLine: the kind, the id and the fields, single spaces, no line feed', ()
 
 test('RULES: kind 1 is the tick rule under CHARTER_CORE, with the first example of core/README.md as its known answer', () => {
   assert.deepEqual(TICK, { kind: 1, name: 'tick', setting: 'CHARTER_CORE', check: { fields: [5000n, 5000n, 50_000n, 50_000n, 0n], answer: 'sign 55000' } });
+  assert.deepEqual(RANGES, { kind: 2, name: 'ranges', setting: 'CHARTER_CORE_RANGES', check: { fields: [5000n, 0n, 50_000n, 55_000n, 0n, 0n], answer: 'take 5000' } });
   assert.deepEqual(RULES.map((r) => r.kind), RULES.map((_, i) => i + 1), 'kinds count up from 1');
 });
 
 test('modeOf: off when unset, and any other value than off, shadow or on is refused by name', () => {
-  assert.equal(modeOf(RANGES, {}), 'off');
+  assert.equal(modeOf(LATER, {}), 'off');
   assert.equal(modeOf(RANGES, { CHARTER_CORE_RANGES: ' ' }), 'off');
   assert.equal(modeOf(RANGES, { CHARTER_CORE_RANGES: ' shadow ' }), 'shadow');
   assert.equal(modeOf(RANGES, { CHARTER_CORE_RANGES: 'on', CHARTER_CORE: 'off' }), 'on');
@@ -97,7 +101,8 @@ test('supports: true when the known question gets its known answer', async () =>
 test('supports is false for a kind the program answers "1 0 no unreadable" to', async () => {
   const { core, said } = client();
   try {
-    assert.equal(await core.supports(RANGES), false);
+    assert.equal(await core.supports(LATER), false);
+    assert.equal(await core.supports(RANGES), true);
     // That answer is the program's answer to that line, in order: it is not stopped for it.
     assert.equal(await core.supports(TICK), true);
     assert.ok(!said.some((m) => /stopped/.test(m)), said.join('; '));
@@ -135,11 +140,29 @@ test('a 513-byte line is not sent and counts as lost', async () => {
   }
 });
 
-test('the real program answers kind 1 as before, and refuses kind 2', { skip: coreRunsHere() }, async () => {
+test('a setting ahead of the binary stops the process', async () => {
+  const { core } = client(nodeProgram(KIND_1_ONLY));
+  try {
+    await requireRules(core, { CHARTER_CORE: 'on' });
+    await requireRules(core, { CHARTER_CORE_RANGES: 'off' });
+    for (const mode of ['shadow', 'on']) await assert.rejects(requireRules(core, { CHARTER_CORE_RANGES: mode }), /^Error: CHARTER_CORE_RANGES needs a newer charter-core$/);
+  } finally {
+    core.stop();
+  }
+  const now = client();
+  try {
+    await requireRules(now.core, { CHARTER_CORE: 'on', CHARTER_CORE_RANGES: 'on' });
+  } finally {
+    now.core.stop();
+  }
+});
+
+test('the real program answers kind 1 as before, and kind 2', { skip: coreRunsHere() }, async () => {
   const { core } = client({ program: CORE_PROGRAM, args: [] });
   try {
     assert.equal(await core.supports(TICK), true);
-    assert.equal(await core.supports(RANGES), false);
+    assert.equal(await core.supports(RANGES), true);
+    assert.equal(await core.supports(LATER), false);
     assert.equal(await core.decide(TICK, 'h', [5000n, 5000n, 50_000n, 55_000n, 0n], 'no charged'), true);
   } finally {
     core.stop();
