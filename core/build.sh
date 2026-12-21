@@ -80,6 +80,9 @@ refused answers-what-it-did-not-read proofs/Lib.antt src/main.rt 'buffer.split_a
 refused two-prices-one-tick "$(goals rules-ranges-decide)" src/rules/ranges.rt 'if elsewhere + owned > price {' 'if owned > price {'
 refused forgets-the-overlap "$(goals rules-ranges-left_of)" src/rules/ranges.rt 'let kept = size - overlap;' 'let kept = size;'
 refused takes-a-late-tick "$(goals rules-ranges-decide)" src/rules/ranges.rt 'if late != 0 {' 'if late != 0 && false {'
+# Kind 3: a deposit that leaves itself out of its standing's total; a second deposit to a host that holds exactly one.
+refused over-the-tier-cap "$(goals rules-deposit-decide)" src/rules/deposit.rt 'if tier + deposit > cap {' 'if tier > cap {'
+refused second-deposit-one-host "$(goals rules-deposit-decide)" src/rules/deposit.rt 'if locked >= deposit {' 'if locked > deposit {'
 # The worked examples and the written-out claim are checked too.
 refused a-false-example proofs/Guarantee.antt proofs/Guarantee.antt 'bytes "1 7 sign 55000\n"' 'bytes "1 7 sign 55001\n"'
 

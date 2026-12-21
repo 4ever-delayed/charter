@@ -5,3 +5,6 @@ pub mod tick;
 
 /// Kind 2: whether one more voucher keeps a tick at one price over all of a host's channels.
 pub mod ranges;
+
+/// Kind 3: how much the door deposits into a host's channel.
+pub mod deposit;

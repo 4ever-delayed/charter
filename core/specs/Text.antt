@@ -3,8 +3,12 @@
 from Rattle.core.specs.Numbers.Decimal use digit, of_natural
 from Rattle.job.specs.Ranges use Question, question
 from Rattle.job.specs.Ranges use decide as decide_ranges
+from Rattle.job.specs.Deposit use decide as decide_deposit
+from Rattle.job.specs.Deposit use question as deposit_question
 from Rattle.job.specs.Tick use decide
-from Rattle.job.types use Amount, Ask, Big, Charged, Late, Many, Order, Price, Ranged, Sign, Take, TooBig, Verdict
+from Rattle.job.types use
+    Amount, Ask, Big, Charged, DepositBig, Deposited, Give, Holds, Late, Many, Order, PastCap, Price, Ranged, Sign, Take,
+    TooBig, Verdict
 from RattleGenerated.Prelude use
     Bool, List, None, Option, Some, [], cond, drop, eqb, leb, length, ltb, ℕ,
     ◌&&◌, ◌*◌, ◌++◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌∷◌, ◌≡◌
@@ -121,6 +125,27 @@ reply_ranges (Some numbers) =
       (bytes "2 " ++ of_natural (field numbers 1) ++ 32 ∷ ranged_text (decide_ranges (ranges_question numbers)) ++ [ 10 ])
       unread
 
+-- ---- Kind 3: `3 <id> <deposit> <cap> <tier> <locked>`
+
+abbrev pub is_deposit : List ℕ → Bool
+is_deposit numbers = eqb (length numbers) 6 && eqb (field numbers 0) 3
+
+abbrev pub deposited_text : Deposited → List ℕ
+deposited_text (Give amount) = bytes "give " ++ of_natural amount
+deposited_text Holds = bytes "no host"
+deposited_text PastCap = bytes "no cap"
+deposited_text DepositBig = bytes "no too_big"
+
+abbrev pub reply_deposit : Option (List ℕ) → List ℕ
+reply_deposit None = unread
+reply_deposit (Some numbers) =
+    cond (is_deposit numbers)
+      (bytes "3 " ++ of_natural (field numbers 1) ++ 32
+        ∷ deposited_text
+            (decide_deposit (deposit_question (field numbers 2) (field numbers 3) (field numbers 4) (field numbers 5)))
+        ++ [ 10 ])
+      unread
+
 -- ---- Which kind of question a line is
 
 -- Its first number, which ends at the first space. A line with no space has none.
@@ -135,12 +160,14 @@ kind_from kind (byte ∷ rest) =
 abbrev pub kind_of : List ℕ → Option ℕ
 kind_of line = kind_from None line
 
--- Each kind has its own answer. Kind 1 is the tick (specs/Tick.antt), kind 2 its ranges (specs/Ranges.antt); any other
--- kind is unreadable.
+-- Each kind has its own answer. Kind 1 is the tick (specs/Tick.antt), kind 2 its ranges (specs/Ranges.antt), kind 3 a
+-- deposit (specs/Deposit.antt); any other kind is unreadable.
 abbrev pub dispatch : List ℕ → List ℕ
 dispatch line = elim (kind_of line) [
   | None ↦ unread
-  | Some kind ↦ cond (eqb kind 1) (reply (read_ask line)) (cond (eqb kind 2) (reply_ranges (numbers line)) unread)
+  | Some kind ↦
+      cond (eqb kind 1) (reply (read_ask line))
+        (cond (eqb kind 2) (reply_ranges (numbers line)) (cond (eqb kind 3) (reply_deposit (numbers line)) unread))
 ]
 
 -- A line without its line feed.

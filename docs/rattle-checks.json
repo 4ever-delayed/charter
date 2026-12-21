@@ -24,12 +24,13 @@
   {
     "id": "host-deposit",
     "rule": "A deposit stays inside its tier's cap, one deposit per host.",
-    "state": "typescript",
+    "state": "proved",
     "kind": 3,
     "setting": "CHARTER_CORE_DEPOSIT",
-    "source": "src/door/hosts.ts",
-    "says": "The door picks a deposit by the host's tier and refuses one that would pass the tier's cap or when the host already has that deposit locked.",
-    "doesNotSay": "Rattle has not checked this rule; the TypeScript beside it decides, and its tests are the only check."
+    "spec": "core/specs/Deposit.antt",
+    "source": "src/door/deposit-rule.ts",
+    "says": "Rattle checked this rule: given the numbers it is sent (the deposit for the host's standing, that standing's cap, what the door has at risk with all hosts of that standing, and what it has at risk with this host), it allows a deposit only when this host has less than one deposit at risk, the standing's total with the deposit is at most the cap, and the amount is that deposit.",
+    "doesNotSay": "It does not say that the totals it is sent are true: they are sums TypeScript computes from the door's own records (the capital book, what hosts have charged, which hosts have passed a probe), tested and not proved. Nor that the door obeys the answer, that the program is fast or answers at all, or that Rattle, a research preview, has no bugs. The rule decides only with CHARTER_CORE_DEPOSIT on; off or in shadow the door's own rule decides as before, and in shadow a difference is only recorded."
   },
   {
     "id": "timeout-losses",

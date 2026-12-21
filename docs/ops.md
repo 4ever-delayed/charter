@@ -1252,6 +1252,34 @@ with the door alone, and every one of 134,695 questions in shadow and 125,383 in
 The full 100,000 hostile runs and the replay of the live door's records (`ticks.json` history and `core-shadow.jsonl`) through both
 sides are still to do before `CHARTER_CORE_RANGES` may be set to `on`.
 
+### Kind 3: how much the door deposits (`CHARTER_CORE_DEPOSIT`)
+
+`capitalAllocator` (`src/door/hosts.ts`) adds up what the door has at risk with every host of the same standing (passed a probe,
+or not) and asks `depositVerdict` (`src/door/deposit-rule.ts`): `give <deposit>` only when this host has less than one deposit at
+risk and the standing's total with the deposit stays at or under its cap; else `no host` or `no cap`. `charter-core` answers
+the same question as kind 3. An unknown or dropped host gets nothing and is not asked about.
+
+- **Off (unset) or `shadow`:** the door's own rule sizes each deposit, exactly as before. In `shadow` the door also asks
+  `charter-core` before each deposit and writes both answers to `core-shadow.jsonl` as `"rule":"deposit"`; a difference is
+  logged as `charter-core DIFFERS on deposit`. Do not set `on` until each such line is understood.
+- **`on`:** a deposit is signed only on the program's yes to the door's own `give`. No answer within 3 s, a refusal or another
+  number signs nothing (no deposit, no voucher), books nothing, blames no host, and the renter gets 503 `retry_later`; the
+  lease is not stopped and the same tick may be paid again. The wait counts as the door's own: a call that runs out of time
+  while it waits is not the host's fault. It alerts through `core-state.json` ("a payment was not signed"). A probe that
+  needs the deposit is not paid either, and is tried at a later round.
+
+A program without kind 3 stops the door at start with `CHARTER_CORE_DEPOSIT needs a newer charter-core`. The undo is the
+setting: remove it, or set `shadow`, and recreate the door.
+
+**Checked so far (2026-12-21, x86-64 Linux, the real program).** 200,000 random questions of kind 3 answered as
+`depositVerdict` answers them, and 2,000 random runs of the allocator (seeds 1 to 2000,
+`CHARTER_DEPOSIT_SEEDS=1-2000 node --import tsx --test --test-name-pattern='deposit runs' src/door/deposit-rule.test.ts`): hosts
+register, pass and fail probes, are funded, charged and withdrawn. With kind 3 in charge every one of 13,144 deposits asked was
+answered as the door answered it, and every run came out as with the door alone.
+
+The full 100,000 random runs and the replay of the live door's records (`core-shadow.jsonl` and the capital book) through both
+sides are still to do before `CHARTER_CORE_DEPOSIT` may be set to `on`.
+
 ## The Rattle host
 
 `charter-rattle-hel1`, 2.30.148.119: 12 shared CPUs, 24 GB of memory, 40 GB of swap, 451 GB of disk, Ubuntu 24.04. Log in

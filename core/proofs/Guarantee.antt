@@ -9,12 +9,13 @@ mod Guarantee ⦃this_target : ThisTarget⦄ where
 
 from Rattle.job.contracts use main-guarantee
 from Rattle.job.specs.Calls use Answering, Exits
+from Rattle.job.specs.Deposit use Gives, Question
 from Rattle.job.specs.Tick use Bounded, decide
 from Rattle.job.specs.Text use answer, answers
 from Rattle.job.types use Ask, Sign
 from Rattle.std.specs.Lemmas.Claims use AlwaysOfCalls, EndsOfCalls
 from RattleGenerated.Logic.Special use Both
-from RattleGenerated.Prelude use [], cond, false, ltb, max, refl, true, ℕ, ◌+◌, ◌≡◌, ◌≤◌
+from RattleGenerated.Prelude use [], cond, false, ltb, max, refl, true, ℕ, ◌+◌, ◌<◌, ◌≡◌, ◌≤◌
 from std.Option use none
 from std.Path use ap, sym, ◌∙◌
 from text.TextBytes use bytes
@@ -115,3 +116,33 @@ ranges_too_big = refl
 
 a_part_missing : answer (bytes "2 15 5000 0 50000 55000 0 2 1 2") ≡ bytes "1 0 no unreadable\n"
 a_part_missing = refl
+
+-- ---- Kind 3: `3 <id> <deposit> <cap> <tier> <locked>`
+
+-- A deposit it gives keeps the standing's total at or under its cap, and goes only to a host that holds less than one.
+inside_the_cap : (q : Question) (amount : ℕ) → Gives q amount → (q.tier + amount ≤ q.cap) × (q.locked < amount)
+inside_the_cap q amount (holds, under, same) = (grind only (under, same), grind only (holds, same))
+
+a_first_deposit : answer (bytes "3 7 100000 1000000 0 0") ≡ bytes "3 7 give 100000\n"
+a_first_deposit = refl
+
+-- The last deposit that fits: the standing's total is then its cap.
+the_cap_filled : answer (bytes "3 8 100000 1000000 900000 0") ≡ bytes "3 8 give 100000\n"
+the_cap_filled = refl
+
+over_the_cap : answer (bytes "3 9 100000 1000000 900001 0") ≡ bytes "3 9 no cap\n"
+over_the_cap = refl
+
+-- The host holds one deposit already: no second, however much room the standing has.
+a_second_deposit : answer (bytes "3 10 100000 1000000 100000 100000") ≡ bytes "3 10 no host\n"
+a_second_deposit = refl
+
+-- Less than one deposit at risk with it: a top-up.
+a_top_up : answer (bytes "3 11 100000 1000000 99999 99999") ≡ bytes "3 11 give 100000\n"
+a_top_up = refl
+
+deposit_too_big : answer (bytes "3 12 1 18446744073709551615 18446744073709551615 0") ≡ bytes "3 12 no too_big\n"
+deposit_too_big = refl
+
+a_deposit_field_missing : answer (bytes "3 13 100000 1000000 0") ≡ bytes "1 0 no unreadable\n"
+a_deposit_field_missing = refl
