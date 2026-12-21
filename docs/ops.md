@@ -223,6 +223,11 @@ mid-flight; if the run is still going after that, it stops anyway and the open i
   a crash, without the reason: `referral payout unresolved: <payoutId>, <amount> micro-USDC to <address>;
   address held`. Grep for the common prefix `referral payout unresolved: <payoutId>`. Resolve it by hand
   (below). Until then the amount counts against the day's cap.
+- `referral payout held: charter-core gave no yes to <amount> micro-USDC to <address>; still owed, tried again next run`:
+  only with `CHARTER_CORE_REFERRAL=on` (kind 8 in charge, "charter-core in charge" below). Nothing was sent and nothing was
+  written to the payout log; the amount stays owed and the run stopped there. `core-state.json` alerts too.
+- `referral payout skipped: a number for <address> is past 64 bits`: a number of its question is negative or over
+  2^64 - 1, which no real balance or setting reaches. Nothing was written for it. Read the log.
 - `referral payout run failed: <reason>`: an unexpected error stopped the run. Read the log.
 - `charter-door referral accrual failed: <reason>`: a store write failed on a renter's request. The request
   went through; the hour was not counted. Check the data dir (disk, permissions).
