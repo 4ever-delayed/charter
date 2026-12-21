@@ -1,15 +1,16 @@
-// Bundles the storefront into web/dist: app.js, grants.js, allow.js, residents.js, rattle.js and bounties.js (esbuild); index.html, home.html, home.css, agents.html, grants.html, residents.html, bounties.html, rattle.html, rattle-checks.json, allow.html, privacy.html, llms.txt, style.css, fonts/, openhuman/SKILL.md, well-known/x402list.txt, well-known/sealkeeper-claim.txt and well-known/agent-registration.json (copied).
-import { copyFileSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
+// Bundles the storefront into web/dist: app.js, grants.js, allow.js, residents.js and bounties.js (esbuild); index.html, home.html, home.css, agents.html, grants.html, residents.html, bounties.html, rattle.html, rattle-checks.json, allow.html, privacy.html, llms.txt, style.css, fonts/, openhuman/SKILL.md, well-known/x402list.txt, well-known/sealkeeper-claim.txt and well-known/agent-registration.json (copied).
+import { copyFileSync, mkdirSync, readdirSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { build } from 'esbuild';
+import { buildRattlePage } from './rattle-page.mjs';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 const out = join(root, 'web', 'dist');
 mkdirSync(out, { recursive: true });
 
 await build({
-  entryPoints: { app: join(root, 'web', 'app.ts'), grants: join(root, 'web', 'grants.ts'), allow: join(root, 'web', 'allow.ts'), residents: join(root, 'web', 'residents.ts'), rattle: join(root, 'web', 'rattle.ts'), bounties: join(root, 'web', 'bounties.ts') },
+  entryPoints: { app: join(root, 'web', 'app.ts'), grants: join(root, 'web', 'grants.ts'), allow: join(root, 'web', 'allow.ts'), residents: join(root, 'web', 'residents.ts'), bounties: join(root, 'web', 'bounties.ts') },
   outdir: out,
   bundle: true,
   format: 'esm',
@@ -21,11 +22,8 @@ await build({
 });
 
 for (const f of ['index.html', 'home.html', 'home.css', 'agents.html', 'grants.html', 'residents.html', 'bounties.html', 'allow.html', 'privacy.html', 'llms.txt', 'style.css', 'favicon.svg']) copyFileSync(join(root, 'web', f), join(out, f));
-// The /rattle page: its binary's commit comes from core/bin/built.json, and the rows it renders are served at /v1/rattle-checks.
-const built = JSON.parse(readFileSync(join(root, 'core', 'bin', 'built.json'), 'utf8'));
-if (!/^[0-9a-f]{40}$/.test(built.rattle)) throw new Error('core/bin/built.json: rattle is not a commit hash');
-writeFileSync(join(out, 'rattle.html'), readFileSync(join(root, 'web', 'rattle.html'), 'utf8').replace('__BUILT_COMMIT__', built.rattle));
-copyFileSync(join(root, 'docs', 'rattle-checks.json'), join(out, 'rattle-checks.json'));
+// The /rattle page, its list written into the HTML, and the rows served at /v1/rattle-checks.
+await buildRattlePage(root, out);
 // The skill an OpenHuman agent in a home installs: served at /openhuman/SKILL.md.
 mkdirSync(join(out, 'openhuman'), { recursive: true });
 copyFileSync(join(root, 'web', 'openhuman', 'SKILL.md'), join(out, 'openhuman', 'SKILL.md'));

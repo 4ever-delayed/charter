@@ -8,6 +8,9 @@ COPY tsconfig.json ./
 COPY src ./src
 COPY web ./web
 COPY scripts ./scripts
+# The /rattle page is built from these two (scripts/rattle-page.mjs).
+COPY docs/rattle-checks.json ./docs/
+COPY core/bin/built.json ./core/bin/
 RUN npm run build && npm prune --omit=dev
 
 FROM node:22-bookworm-slim

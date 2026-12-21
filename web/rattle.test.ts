@@ -1,7 +1,11 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { renderChecks, type Check, CLOSING } from './rattle.js';
+import { buildRattlePage } from '../scripts/rattle-page.mjs';
 
 const read = (f: string) => readFileSync(new URL(f, import.meta.url), 'utf8');
 const rows: Check[] = JSON.parse(read('../docs/rattle-checks.json'));
@@ -14,6 +18,7 @@ const proved = (over: Partial<Check> = {}): Check =>
   row({ id: 'p', rule: 'Proved rule.', state: 'proved', kind: 1, setting: 'CHARTER_CORE', spec: 'core/specs/Tick.antt', says: 'Rattle checked this rule.', doesNotSay: 'It does not say more.', ...over });
 
 const HEADINGS = ['Rules Rattle has checked', 'Rattle, with no proof', 'Still TypeScript', 'Done by hand'];
+const STATES: Check['state'][] = ['proved', 'rattle', 'typescript', 'by_hand'];
 
 test('the four headings appear in order', () => {
   const html = renderChecks([row({ state: 'by_hand' }), row({ state: 'typescript' }), row({ state: 'rattle' }), proved()], COMMIT);
@@ -82,4 +87,38 @@ test('page shell: title, door CSP, one link from the index, one line in llms.txt
   const llms = read('./llms.txt');
   const after = llms.slice(llms.indexOf('## Rattle'));
   assert.match(after, /\/rattle\b/);
+});
+
+const text = (html: string) => html.replaceAll('&#39;', "'").replaceAll('&quot;', '"').replaceAll('&lt;', '<').replaceAll('&gt;', '>').replaceAll('&amp;', '&');
+
+test('the built page carries the whole list in its HTML, with no script to run', async () => {
+  const out = mkdtempSync(join(tmpdir(), 'rattle-page-'));
+  await buildRattlePage(fileURLToPath(new URL('../', import.meta.url)), out);
+  const html = readFileSync(join(out, 'rattle.html'), 'utf8');
+  const at = HEADINGS.filter((_, i) => rows.some((r) => r.state === STATES[i])).map((h) => html.indexOf(`<h2>${h}</h2>`));
+  assert.ok(at.length > 0 && at.every((i) => i >= 0), String(at));
+  assert.deepEqual([...at].sort((a, b) => a - b), at);
+  const first = rows.find((r) => r.state === 'proved')!;
+  assert.ok(text(html).includes(first.rule));
+  assert.ok(text(html).includes(first.says));
+  assert.ok(text(html).includes(CLOSING));
+  assert.ok(html.includes(`<code>${COMMIT}</code>`));
+  assert.doesNotMatch(html, /<script|<!--checks-->|Loading/i);
+  const visible = html.replaceAll(COMMIT, '');
+  assert.doesNotMatch(visible, /\u2014/);
+  assert.doesNotMatch(visible, /\b\d+\s+(of\s+\w+\s+)?(rules?|checks?|rows?|proofs?)\b/i);
+  assert.doesNotMatch(visible, /\b(one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen)\s+(rules?|checks?|proofs?)\b/i);
+  assert.doesNotMatch(visible, /\b(20\d\d|updated|as of|last checked)\b/i);
+  assert.doesNotMatch(visible, /\b(January|February|March|April|May|June|July|August|September|October|November|December)\b/);
+  assert.equal(readFileSync(join(out, 'rattle-checks.json'), 'utf8'), read('../docs/rattle-checks.json'));
+});
+
+// deploy/door/Dockerfile builds the web from what it copies in, and .dockerignore decides what it may copy.
+test('the door image has the files the page is built from', () => {
+  const dockerfile = read('../deploy/door/Dockerfile');
+  const buildStage = dockerfile.slice(0, dockerfile.indexOf('RUN npm run build'));
+  for (const f of ['docs/rattle-checks.json', 'core/bin/built.json']) assert.ok(buildStage.includes(`COPY ${f} `), f);
+  const ignore = read('../.dockerignore').split('\n');
+  assert.ok(!ignore.includes('docs'));
+  assert.ok(ignore.indexOf('!docs/rattle-checks.json') > ignore.indexOf('docs/*'));
 });

@@ -1,5 +1,6 @@
 // The /rattle page: which of Charter's rules Rattle has checked, and which are still plain TypeScript.
-// The rows are docs/rattle-checks.json, served at /v1/rattle-checks. Every value is escaped here.
+// The rows are docs/rattle-checks.json. scripts/rattle-page.mjs renders them into the page at build time, so it
+// needs no script in the browser. Every value is escaped here.
 import { esc } from './format.js';
 
 export interface Check {
@@ -47,19 +48,4 @@ export function renderChecks(rows: Check[], commit = ''): string {
   }
   out.push(`<p>${esc(CLOSING)}</p>`);
   return out.join('');
-}
-
-if (typeof document !== 'undefined') {
-  const out = document.getElementById('checks');
-  if (out) {
-    const commit = out.dataset.commit ?? '';
-    fetch('/v1/rattle-checks')
-      .then((r) => (r.ok ? r.json() : Promise.reject(new Error(String(r.status)))))
-      .then((rows: Check[]) => {
-        out.innerHTML = renderChecks(rows, commit);
-      })
-      .catch(() => {
-        out.innerHTML = '<p>The list could not be loaded. Try again in a minute.</p>';
-      });
-  }
 }
