@@ -13,7 +13,7 @@ import type { Offer } from '../types.js';
 import { CAPITAL_FILE, CapitalBook, capitalAtRisk } from './capital.js';
 import { baseChannelChain } from './channel-chain.js';
 import { OPTIN_CODES_FILE, OptinCodes, optinKey, parseXHandle } from './optin-codes.js';
-import { checkReferralFund, doorFunding, referralConfig, parseSweepKeep, parseCdpKey, parsePayerKey, parseTrustProxy } from './config.js';
+import { checkReferralFund, doorFunding, referralConfig, parseSweepKeep, parseCdpKey, parsePayerKey, parseTrustProxy, rattlePageOn } from './config.js';
 import { fetchHostOffer, listedOffers } from './host-offers.js';
 import { DEPOSIT_TICK_TIMEOUT_MS, doorPayer, httpHostApi, type DoorPayer, type ReadContract } from './host-http.js';
 import { HostQueue } from './host-queue.js';
@@ -284,6 +284,7 @@ async function main(): Promise<void> {
 
   const fundingWaiting = hostFundingWaiting({ registry, locked, depositFor });
   const app = doorApp({
+    rattlePage: rattlePageOn(env),
     offers: listedOffers({ registry, fetchOffer, now: Date.now }),
     api: apiOf,
     payer: payer.address,

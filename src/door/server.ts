@@ -1,6 +1,6 @@
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { join, posix } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import express, { type Response as ExpressResponse } from 'express';
 import { HostError, type HostApi, type OpenResult, type OutputPart, type TickResult } from '../tenant/host-api.js';
@@ -80,6 +80,8 @@ export interface DoorDeps {
   dataDir: string;
   /** Where the built web page lives. Default: `web/dist` beside the package. */
   webDir?: string;
+  /** CHARTER_RATTLE_PAGE=on: serve /rattle and /v1/rattle-checks. Default: both are 404, whatever is in `webDir`. */
+  rattlePage?: boolean;
   /** Express `trust proxy`, for a door behind a reverse proxy (the rate limit keys on the client IP). */
   trustProxy?: boolean | number | string;
   /** The operator's email for `info.contact` in /openapi.json (indexes verify ownership with it). Unset: the repo's issues URL only. */
@@ -1871,6 +1873,21 @@ export function doorApp(deps: DoorDeps): express.Express {
     if (!existsSync(file)) return void res.status(404).json({ error: 'not_found' });
     res.type('application/json').send(readFileSync(file, 'utf8'));
   });
+
+  // The /rattle page is in web/dist with the rest, and is public only once the owner says so (CHARTER_RATTLE_PAGE). Its
+  // files are matched as express.static finds them: decoded, dots and doubled slashes resolved, in any case.
+  if (!deps.rattlePage) {
+    app.use((req, res, next) => {
+      let path: string;
+      try {
+        path = posix.normalize(decodeURIComponent(req.path));
+      } catch {
+        return next();
+      }
+      if (/^\/(rattle(\.html)?|rattle-checks\.json|v1\/rattle-checks)\/?$/i.test(path)) return void res.status(404).json({ error: 'not_found' });
+      next();
+    });
+  }
 
   // The rows behind the /rattle page: docs/rattle-checks.json, copied into web/dist when the web is built.
   app.get('/v1/rattle-checks', (_req, res) => {

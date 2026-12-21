@@ -1548,6 +1548,28 @@ The full 100,000 random runs and a replay of a host's recorded questions (`core-
 to do before `CHARTER_CORE_PAID` may be set to `on`, and it goes on the Rattle server's host (`charter-rattle-hel1`) before
 any other.
 
+## Publishing the /rattle page
+
+The page (`web/rattle.html`, its rows in `docs/rattle-checks.json`) is built into every door image and served by none until it is
+published: without `CHARTER_RATTLE_PAGE=on` the door answers 404 for `/rattle`, its files and `/v1/rattle-checks`, and nothing links
+to it. Merging or deploying does not publish it.
+
+Publish only with the owner's yes, and only after the spec links resolve on GitHub's `main`:
+
+1. Every link must answer 200. From the merged checkout:
+   ```sh
+   for f in $(jq -r '.[].spec // empty' docs/rattle-checks.json | sort -u); do
+     curl -s -o /dev/null -w "%{http_code} $f\n" "https://github.com/drew-dot-com/charter/blob/main/$f"
+   done
+   ```
+2. Set `CHARTER_RATTLE_PAGE=on` in `door.env`, recreate `charter-door`, and read `/rattle` and `/v1/rattle-checks` on the live door.
+3. Add the link to the nav of `web/index.html`, after Residents: `<a href="/rattle">What Rattle checks</a>`.
+4. Add the line to `web/llms.txt`, first in the list under "## Rattle": `- Charter's own rules: https://charterhome.dev/rattle lists which
+   a Rattle program has checked and which are still TypeScript; the rows are at https://charterhome.dev/v1/rattle-checks.`
+5. Build and deploy the door again for steps 3 and 4.
+
+**Taking it down.** Remove the setting and recreate the door (404 at once), then take the link and the line out again.
+
 ## The Rattle host
 
 `charter-rattle-hel1`, 2.30.148.119: 12 shared CPUs, 24 GB of memory, 40 GB of swap, 451 GB of disk, Ubuntu 24.04. Log in
