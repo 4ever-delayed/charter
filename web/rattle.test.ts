@@ -1,0 +1,85 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { renderChecks, type Check, CLOSING } from './rattle.js';
+
+const read = (f: string) => readFileSync(new URL(f, import.meta.url), 'utf8');
+const rows: Check[] = JSON.parse(read('../docs/rattle-checks.json'));
+const COMMIT = JSON.parse(read('../core/bin/built.json')).rattle as string;
+
+const row = (over: Partial<Check>): Check => ({
+  id: 'x', rule: 'A rule.', state: 'typescript', source: 'src/x.ts', says: 'It says.', doesNotSay: '', ...over,
+});
+const proved = (over: Partial<Check> = {}): Check =>
+  row({ id: 'p', rule: 'Proved rule.', state: 'proved', kind: 1, setting: 'CHARTER_CORE', spec: 'core/specs/Tick.antt', says: 'Rattle checked this rule.', doesNotSay: 'It does not say more.', ...over });
+
+const HEADINGS = ['Rules Rattle has checked', 'Rattle, with no proof', 'Still TypeScript', 'Done by hand'];
+
+test('the four headings appear in order', () => {
+  const html = renderChecks([row({ state: 'by_hand' }), row({ state: 'typescript' }), row({ state: 'rattle' }), proved()], COMMIT);
+  const at = HEADINGS.map((h) => html.indexOf(`>${h}<`));
+  assert.ok(at.every((i) => i >= 0), String(at));
+  assert.deepEqual([...at].sort((a, b) => a - b), at);
+});
+
+test('a section with no rows is left out', () => {
+  const html = renderChecks([proved()], COMMIT);
+  assert.match(html, /Rules Rattle has checked/);
+  for (const h of HEADINGS.slice(1)) assert.doesNotMatch(html, new RegExp(h));
+});
+
+test('a proved row with no spec link throws, naming the row', () => {
+  assert.throws(() => renderChecks([proved({ id: 'no-spec', spec: undefined })], COMMIT), /no-spec/);
+  assert.throws(() => renderChecks([proved({ id: 'empty-spec', spec: '' })], COMMIT), /empty-spec/);
+});
+
+test('a proved row shows rule, says, doesNotSay, a GitHub spec link and the binary commit', () => {
+  const html = renderChecks([proved()], COMMIT);
+  assert.match(html, /Proved rule\./);
+  assert.match(html, /Rattle checked this rule\./);
+  assert.match(html, /It does not say more\./);
+  assert.match(html, /href="https:\/\/github\.com\/drew-dot-com\/charter\/blob\/main\/core\/specs\/Tick\.antt"/);
+  assert.ok(html.includes(COMMIT));
+});
+
+test('typescript and by_hand rows show rule and says, with no spec link', () => {
+  const html = renderChecks([row({ rule: 'TS rule.', says: 'TS says.', spec: 'core/specs/Nope.antt' }), row({ state: 'by_hand', rule: 'Hand rule.', says: 'Hand says.' })], COMMIT);
+  assert.match(html, /TS rule\./);
+  assert.match(html, /Hand says\./);
+  assert.doesNotMatch(html, /href=/);
+  assert.doesNotMatch(html, /does not say/i);
+});
+
+test('every value from the JSON is escaped', () => {
+  const html = renderChecks([proved({ rule: '<img src=x onerror=1>', says: '"quoted" & <b>', doesNotSay: "<script>alert(1)</script>", spec: 'core/specs/a"b.antt' })], COMMIT);
+  assert.doesNotMatch(html, /<img|<b>|<script/);
+  assert.doesNotMatch(html, /a"b/);
+});
+
+test('the real file renders: no em dash, no count, no date, no banned claims, Anthropic only in the closing', () => {
+  const html = renderChecks(rows, COMMIT) + read('./rattle.html') + read('./rattle.ts');
+  const text = renderChecks(rows, COMMIT).replaceAll(COMMIT, '');
+  assert.doesNotMatch(html, /\u2014/);
+  assert.doesNotMatch(text, /\b\d+\s+(of\s+\w+\s+)?(rules?|checks?|rows?|proofs?)\b/i);
+  assert.doesNotMatch(text, /\b(one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen)\s+(rules?|checks?|proofs?)\b/i);
+  assert.doesNotMatch(text, /\b(20\d\d|updated|as of|last checked)\b/i);
+  assert.doesNotMatch(text, /\b(January|February|March|April|May|June|July|August|September|October|November|December)\b/);
+  assert.doesNotMatch(text, /proved door|verified|certified|secure/i);
+  // Anthropic is named only by the fixed closing paragraph, to disclaim affiliation.
+  assert.doesNotMatch(text.slice(0, text.lastIndexOf('<p>')), /Anthropic/);
+});
+
+test('the fixed closing paragraph is present word for word', () => {
+  assert.equal(CLOSING, "Rattle is a research preview from Anthropic, and its authors say not to use it to verify untrusted code. Charter is not affiliated with Anthropic. A rule on this page was checked for the numbers the program is sent; the records behind those numbers are kept by TypeScript until that row moves up. No proof here says anything about speed, timing, or Rattle's own bugs.");
+  assert.ok(renderChecks([proved()], COMMIT).includes(CLOSING.replace("'", '&#39;')) || renderChecks([proved()], COMMIT).includes(CLOSING));
+});
+
+test('page shell: title, door CSP, one link from the index, one line in llms.txt', () => {
+  const page = read('./rattle.html');
+  assert.match(page, /<title>What Rattle checks in Charter<\/title>/);
+  assert.doesNotMatch(page, /<style|style=|<script(?![^>]*src=)|data:font/i);
+  assert.match(read('./index.html'), /href="\/rattle"/);
+  const llms = read('./llms.txt');
+  const after = llms.slice(llms.indexOf('## Rattle'));
+  assert.match(after, /\/rattle\b/);
+});

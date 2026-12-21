@@ -1872,6 +1872,14 @@ export function doorApp(deps: DoorDeps): express.Express {
     res.type('application/json').send(readFileSync(file, 'utf8'));
   });
 
+  // The rows behind the /rattle page: docs/rattle-checks.json, copied into web/dist when the web is built.
+  app.get('/v1/rattle-checks', (_req, res) => {
+    const file = join(webDir, 'rattle-checks.json');
+    if (!existsSync(file)) return void res.status(404).json({ error: 'not_found' });
+    res.set('Access-Control-Allow-Origin', '*');
+    res.type('application/json').send(readFileSync(file, 'utf8'));
+  });
+
   // The link in charterresident's Moltbook posts: its own path, so the log can tell its visitors from the rest.
   app.get(CAMPAIGN_PATH, (_req, res) => void res.redirect(302, CAMPAIGN_TARGET));
 
