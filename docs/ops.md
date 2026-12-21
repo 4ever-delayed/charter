@@ -1397,7 +1397,7 @@ hours itself and sends one total. Each answers `ok`, `no cap`, `no input` or `no
   decided with no hold, as with the setting off again), so when its lease then closes that close
   does not end the grant, even one that has re-opened before, and the re-open after it, once the program answers, is not
   counted as the grant's one re-open. A close with no held tick ends a re-opened grant as before.
-  **What still runs:** an approved grant that has not opened expires `WAIT_MS` (14 days) after its approval, outage or not.
+  **What still runs:** an approved grant that has not opened expires `WAIT_MS` (`src/fund/paymaster.ts`) after its approval, outage or not.
   An outage that long will have had the `core` problem, and `fund-core` and `fund-core-held` once their unit is installed, firing the whole time.
 
 With `on`, a program without kinds 5 and 6 stops the fund at start with `CHARTER_CORE_GRANT needs a newer charter-core`, and one that
