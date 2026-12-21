@@ -15,6 +15,8 @@ import type { JobSpec, Lease, Micro, Offer } from '../types.js';
 import { BASE_USDC } from '../x402/seller.js';
 import type { DoorChannel } from './channel-chain.js';
 import type { HostQueue } from './host-queue.js';
+import type { CoreShadow } from './core-shadow.js';
+import { tickVoucher, type TickAnswer } from './tick-voucher.js';
 
 /** The only network the door pays hosts on. */
 export const DOOR_NETWORK = 'eip155:8453' as const;
@@ -337,6 +339,8 @@ export function doorPayer(o: {
   readContract?: ReadContract;
   /** Epoch ms. */
   now?: () => number;
+  /** CHARTER_CORE=shadow: is told each decision on a voucher, and never changes one. */
+  core?: Pick<CoreShadow, 'ask' | 'signed'>;
 }): DoorPayer {
   const account = privateKeyToAccount(o.key);
   const now = o.now ?? Date.now;
@@ -518,21 +522,23 @@ export function doorPayer(o: {
         let chargedAtStart: bigint | undefined;
         /** The voucher sent and not answered yet. */
         let unanswered: { channelId: string; max: bigint } | undefined;
+        /** What the rule last said, for `core` to compare with the voucher that is then signed. */
+        let ruled: TickAnswer | undefined;
         /**
          * The x402 client signs a second voucher when the host answers the first with a "mismatch" 402, on top of
          * whatever the host says it charged: a host that names the voucher just sent is paid twice for one tick
          * (done to the door on 2026-12-15). So a later signature of one call may build only on what was charged
-         * before the call, or on a voucher that went unanswered and was booked as spent.
+         * before the call, or on a voucher that went unanswered and was booked as spent (`tickVoucher`).
          */
-        const overcharged = async (r: PaymentRequirements): Promise<boolean> => {
+        const mayPay = async (r: PaymentRequirements): Promise<boolean> => {
           const id = channelOf(r);
-          if (id === undefined) return true;
+          if (id === undefined) return false;
           const charged = amountOf((await storage.get(id))?.chargedCumulativeAmount);
-          if (chargedAtStart === undefined) {
-            chargedAtStart = charged;
-            return false;
-          }
-          return charged > chargedAtStart && charged > amountOf(readUnanswered(dir)[id]);
+          chargedAtStart ??= charged;
+          const question = { price: tickPrice, amount: amountOf(r.amount), start: chargedAtStart, charged, unanswered: amountOf(readUnanswered(dir)[id]) };
+          ruled = tickVoucher(question);
+          o.core?.ask(offer.hostId, question, ruled);
+          return 'sign' in ruled;
         };
         const scheme = new BatchSettlementEvmScheme(signer, {
           // One channel per host, even for hosts that share a payTo and receiver authorizer: the salt is the hostId.
@@ -565,7 +571,7 @@ export function doorPayer(o: {
           // And once one is chosen, check it again before anything is signed.
           .onBeforePaymentCreation(async ({ selectedRequirements }) => {
             if (pays(selectedRequirements)) {
-              if (!(await overcharged(selectedRequirements))) return undefined;
+              if (await mayPay(selectedRequirements)) return undefined;
               refused.unexpected = true;
               return { abort: true, reason: 'host_overcharged' };
             }
@@ -581,6 +587,7 @@ export function doorPayer(o: {
               voucher?: { channelId?: unknown; maxClaimableAmount?: unknown };
             };
             if (typeof p.voucher?.channelId === 'string') unanswered = { channelId: p.voucher.channelId.toLowerCase(), max: amountOf(String(p.voucher.maxClaimableAmount)) };
+            if (ruled) o.core?.signed(offer.hostId, ruled, amountOf(String(p.voucher?.maxClaimableAmount)));
             if (typeof p.voucher?.channelId === 'string') await keepConfig(dir, p.voucher.channelId.toLowerCase(), p.channelConfig);
             if (p.type !== 'deposit' || typeof p.deposit?.amount !== 'string' || typeof p.voucher?.channelId !== 'string') return;
             const channelId = p.voucher.channelId.toLowerCase();

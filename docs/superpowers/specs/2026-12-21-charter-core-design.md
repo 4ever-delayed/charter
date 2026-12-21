@@ -1,6 +1,6 @@
 # charter-core, first rule: one tick signs at most one tick's price
 
-Status: **waiting for Drew's agreement**. Nothing is built. Plan and gates: `docs/superpowers/plans/2026-12-20-rattle.md`, Part 2.
+Status: agreed by Drew, 2026-12-21. Plan and gates: `docs/superpowers/plans/2026-12-20-rattle.md`, Part 2.
 
 ## Why
 
@@ -46,7 +46,7 @@ answer   1 <id> sign <voucher>
 ```
 
 ASCII, one line feed at the end, single spaces, decimals from 0 to 2^64 - 1 with no leading zeros, at most 160 bytes. `1` is the
-version. `id` counts up, so a late answer is never taken for another question's. The program answers in order, and exits when
+version. A line over 160 bytes is unreadable. `id` counts up, so a late answer is never taken for another question's. The program answers in order, and exits when
 its input closes. It gets no key, address, host name or environment, and opens no file or connection.
 
 The program returns the voucher's number, not just yes. Once it is in charge, the TypeScript refuses to sign any other number,
@@ -59,8 +59,8 @@ Covered, for the source we ship:
 - For any line, the answer is the one the rule gives, and a line that does not parse is never answered `sign`.
 - Any set of `sign` answers with the same `price`, `start` and `unanswered` stays within `max(start, unanswered) + price`.
 - No overflow, no memory fault, no panic.
-- Goal: the same for the whole program, so all it ever writes is the answers to the lines it read, in order. Rattle's own `cat` and
-  `head` are proved this way. If this one part does not prove, the design changes here and Drew is told before anything else.
+- The same for the whole program: all it ever writes is the answers to the lines it read, in order, and it asks for no more input
+  while it owes an answer. It makes no other system call. (This was a goal when the design was agreed. It proved.)
 
 Not covered:
 
@@ -77,8 +77,8 @@ What we may say: "Rattle checked this rule." Never "verified by Charter", "secur
 ## Build and ship
 
 - Source, contract and proof in `core/`. Compiler pinned to Rattle commit `3237c1496bb7566637d2bacf51c67d8c984d4e56`.
-- Proved on `charter-rattle-hel1` in the existing `charter-job-rattle` image, with no network. The smallest proved crate takes 4 s and
-  makes an 80 KB program; two builds of it were identical, byte for byte.
+- Proved on `charter-rattle-hel1` in the existing `charter-job-rattle` image, with no network. It takes 6 s and
+  makes a 151 KB program; two builds are identical, byte for byte.
 - The door's server (2 CPUs, 4 GB) cannot prove anything. So the proved program is committed with a file naming its hash,
   the source's hash and the compiler commit, and the door's image copies it in. A test fails if the source changed and the
   program did not. `core/build.sh` proves and builds again, and must give the same bytes.

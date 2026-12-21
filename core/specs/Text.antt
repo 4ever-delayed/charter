@@ -1,0 +1,96 @@
+-- The lines: how a question is read and an answer is written.
+
+from Rattle.core.specs.Numbers.Decimal use digit, of_natural
+from Rattle.job.specs.Rule use decide
+from Rattle.job.types use Amount, Ask, Charged, Sign, TooBig, Verdict
+from RattleGenerated.Prelude use
+    List, None, Option, Some, [], cond, eqb, leb, length, ltb, ℕ, ◌&&◌, ◌*◌, ◌++◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌∷◌, ◌≡◌
+from text.TextBytes use bytes
+
+-- ---- What a question means
+
+abbrev pub Fits : Ask → Type 0
+Fits ask =
+    ask.id < 2 ^ 64 × ask.price < 2 ^ 64 × ask.amount < 2 ^ 64
+    × ask.start < 2 ^ 64 × ask.charged < 2 ^ 64 × ask.unanswered < 2 ^ 64
+
+-- `1 <id> <price> <amount> <start> <charged> <unanswered>`
+abbrev pub written : Ask → List ℕ
+written ask =
+    of_natural 1 ++ 32 ∷ of_natural ask.id ++ 32 ∷ of_natural ask.price ++ 32 ∷ of_natural ask.amount
+    ++ 32 ∷ of_natural ask.start ++ 32 ∷ of_natural ask.charged ++ 32 ∷ of_natural ask.unanswered
+
+abbrev pub IsWritten : List ℕ → Ask → Type 0
+IsWritten line ask = (line ≡ written ask) × Fits ask
+
+-- ---- Reading it, a byte at a time. `read_ask` in src/main.rt has a contract that says it agrees with `IsWritten`.
+
+-- The numbers before the last space, and the one after it.
+pub record Seen : Type 0 where
+  pub done : List ℕ
+  pub last : Option ℕ
+
+abbrev pub longer : (last : Option ℕ) (d : ℕ) → Option ℕ
+longer None d = Some d
+longer (Some n) d = cond (ltb 0 n && ltb (n * 10 + d) (2 ^ 64)) (Some (n * 10 + d)) None
+
+abbrev pub see : (done : List ℕ) (last : Option ℕ) (byte : ℕ) → Option Seen
+see done last byte =
+    cond (eqb byte 32)
+      (elim last [ None ↦ None | Some n ↦ Some (record { done = done ++ [ n ]; last = None }) ])
+      (cond (leb (digit 0) byte && leb byte (digit 9))
+        (elim (longer last (byte - digit 0)) [
+          | None ↦ None
+          | Some n ↦ Some (record { done = done; last = Some n })
+        ])
+        None)
+
+abbrev pub see_all : (done : List ℕ) (last : Option ℕ) → List ℕ → Option Seen
+see_all done last [] = Some (record { done = done; last = last })
+see_all done last (byte ∷ rest) =
+    elim (see done last byte) [ None ↦ None | Some seen ↦ see_all seen.done seen.last rest ]
+
+abbrev pub ask_of : (numbers : List ℕ) → Option Ask
+ask_of [ version, id, price, amount, start, charged, unanswered ] =
+    cond (eqb version 1)
+      (Some (record {
+        id = id; price = price; amount = amount; start = start; charged = charged; unanswered = unanswered
+      }))
+      None
+ask_of _ = None
+
+abbrev pub finish : Option Seen → Option Ask
+finish None = None
+finish (Some seen) = elim seen.last [ None ↦ None | Some n ↦ ask_of (seen.done ++ [ n ]) ]
+
+abbrev pub read_ask : List ℕ → Option Ask
+read_ask line = finish (see_all [] None line)
+
+-- ---- Answers
+
+abbrev pub verdict_text : Verdict → List ℕ
+verdict_text (Sign voucher) = bytes "sign " ++ of_natural voucher
+verdict_text Amount = bytes "no amount"
+verdict_text Charged = bytes "no charged"
+verdict_text TooBig = bytes "no too_big"
+
+abbrev pub unread : List ℕ
+unread = bytes "1 0 no unreadable\n"
+
+abbrev pub reply : Option Ask → List ℕ
+reply None = unread
+reply (Some ask) = bytes "1 " ++ of_natural ask.id ++ 32 ∷ verdict_text (decide ask) ++ [ 10 ]
+
+-- A line without its line feed.
+abbrev pub answer : List ℕ → List ℕ
+answer line = cond (ltb 160 (length line)) unread (reply (read_ask line))
+
+-- The answers to all that was read, in order. `held` is the start of a line whose end has not come.
+abbrev pub answers : (held : List ℕ) → List ℕ → List ℕ
+answers _ [] = []
+answers held (byte ∷ rest) =
+    cond (eqb byte 10) (answer held ++ answers [] rest) (answers (held ++ [ byte ]) rest)
+
+abbrev pub held_after : (held : List ℕ) → List ℕ → List ℕ
+held_after held [] = held
+held_after held (byte ∷ rest) = cond (eqb byte 10) (held_after [] rest) (held_after (held ++ [ byte ]) rest)

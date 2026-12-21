@@ -1157,6 +1157,33 @@ starts its box again (the renter gains time, no disk is lost).
 `tick-txs.jsonl`. That file has `exact` payments only, so hours paid from a browser's payment channel are not counted
 for such a home: check a claim like that by hand.
 
+## charter-core in shadow
+
+`charter-core` (`core/README.md`) says what the door may sign for one tick. With `CHARTER_CORE=shadow` the door asks it before
+every voucher, does not wait, and uses its own answer. Not deployed yet.
+
+**On.** Deploy a door image that has `/app/core/bin/charter-core`, add `CHARTER_CORE=shadow` to `door.env`, recreate `charter-door`. The
+first line of `data/core-shadow.jsonl` says `"kind":"start"` with the program's sha256: compare it with `core/bin/built.json`.
+
+**Reading it.** One JSON line for each question, and hourly totals here and in the door's log. This must print nothing but
+`answer`s that are the same, `start`s and `summary`s:
+
+```sh
+jq -r 'if .kind == "answer" then "answer same=\(.same)" elif .kind == "no_answer" then "no_answer \(.why)" else .kind end' data/core-shadow.jsonl | sort | uniq -c
+```
+
+- `same=false`: the two disagree. `other_voucher`: the door signed a number other than its own rule gave. Stop the count of seven days
+  until each is explained.
+- `no_answer`: the program was down, late (250 ms) or unreadable. No payment changed, but once it is in charge each of these is a tick
+  that is not signed.
+
+Seven days with only honest hosts show agreement on `sign`, not on refusals: those rest on the tests (`src/door/host-http.test.ts`).
+
+**Off.** Remove the setting and recreate the door. Nothing else depends on it.
+
+**Cost.** On x86-64 Linux (the same processor as the door's server, `scripts/core-timing.ts`, 2026-12-21): a tick against a host on the same machine
+takes 4.4 ms without it and 4.6 ms with it, of which asking is 0.03 ms. An answer comes in 0.2 ms, 1.4 ms at worst.
+
 ## The Rattle host
 
 `charter-rattle-hel1`, 2.30.148.119: 12 shared CPUs, 24 GB of memory, 40 GB of swap, 451 GB of disk, Ubuntu 24.04. Log in
