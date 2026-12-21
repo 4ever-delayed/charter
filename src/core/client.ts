@@ -100,12 +100,12 @@ export class CoreClient {
     return this.over;
   }
 
-  /** Shadow: asks, does not wait, records both answers. Never throws. */
-  ask(rule: CoreRule, who: string, fields: readonly bigint[], ours: string): void {
+  /** Shadow: asks, does not wait, records both answers; `then` hears the answer too. Never throws. */
+  ask(rule: CoreRule, who: string, fields: readonly bigint[], ours: string, then?: Told): void {
     try {
       this.counts.asked++;
       this.wake();
-      this.put(rule.kind, fields, this.recorded(rule, who, fields, ours));
+      this.put(rule.kind, fields, this.recorded(rule, who, fields, ours, then));
     } catch (e) {
       this.broke(e);
     }

@@ -13,7 +13,7 @@ change (the toon2 host, the door's Solana channel, the payer service) and stay a
 | what | where | schedule | alerts |
 | --- | --- | --- | --- |
 | door canary + daily spend + host channel + grant fund + homes' outside SSH (`charter-ops-check.sh`) | the Hetzner box, `charter-ops.timer` | every 5 min | Telegram DM to Drew from the Edison bot, once down, once back |
-| charter-core, while in charge (`charter-core-check.sh`) | the Hetzner box, `charter-core-watch.service` | every 15 s | Telegram DM to Drew, once down, once back |
+| charter-core, in charge (key `core`) and its differences in shadow (key `core-shadow`) (`charter-core-check.sh`) | the Hetzner box, `charter-core-watch.service` | every 15 s | Telegram DM to Drew, once down, once back, for each key on its own |
 | door data backup (`charter-backup-pull.sh`) | the Air, launchd `com.drew.charter-backup` | nightly 03:40 Air local | none yet: `~/charter-backups/pull.log` records each run |
 | the first host (`charter-host`) | hel1 since the open-hosts cut-over, registered like any host (the `toon2` VM on the Air before) | always on | the canary sees its offer vanish |
 | the grant fund (`charter-fund`, container) | the Hetzner box, beside `charter-door` | loop, one cycle every 60 s | `charter-fund-check.sh`, in the 5 minute check |
@@ -1233,8 +1233,9 @@ parts out of order (`no many`, `no order`).
 
 - **Off (unset) or `shadow`:** the book decides exactly as before kind 2 existed, with no limit on parts. In `shadow` the door also
   asks `charter-core` and writes both answers to `core-shadow.jsonl` as `"rule":"ranges"`. A tick the book allows that kind 2
-  refuses is written there as `"kind":"ranges_differs"` and to `core-ranges.json`, and `charter-core-check.sh` alerts on it
-  ("kind 2 refuses a tick the door's book allowed") for ten minutes. Do not set `on` until each such line is understood.
+  refuses is written there as `"kind":"ranges_differs"` and to `core-differs.json`, and `charter-core-check.sh` alerts on it
+  under its own key `core-shadow` ("charter-core in shadow differs from the door") for ten minutes. A difference in shadow never
+  mutes an alert of the in-charge checks (key `core`), nor the other way round. Do not set `on` until each such line is understood.
 - **`on`:** the book decides by kind 2, and a voucher is written down as its tick's, and signed, only on the program's yes to the
   door's own `take`. No answer, a refusal or another number signs nothing, blames no host, and the renter gets 503 `retry_later`,
   also when the call runs out of time while it waits. `no many` or `no order` is the door's own record, not the host's doing: the
@@ -1261,12 +1262,19 @@ the same question as kind 3. An unknown or dropped host gets nothing and is not 
 
 - **Off (unset) or `shadow`:** the door's own rule sizes each deposit, exactly as before. In `shadow` the door also asks
   `charter-core` before each deposit and writes both answers to `core-shadow.jsonl` as `"rule":"deposit"`; a difference is
-  logged as `charter-core DIFFERS on deposit`. Do not set `on` until each such line is understood.
+  logged as `charter-core DIFFERS on deposit`, written to `core-differs.json`, and alerted on under the key `core-shadow`. Do
+  not set `on` until each such line is understood.
 - **`on`:** a deposit is signed only on the program's yes to the door's own `give`. No answer within 3 s, a refusal or another
   number signs nothing (no deposit, no voucher), books nothing, blames no host, and the renter gets 503 `retry_later`; the
   lease is not stopped and the same tick may be paid again. The wait counts as the door's own: a call that runs out of time
   while it waits is not the host's fault. It alerts through `core-state.json` ("a payment was not signed"). A probe that
   needs the deposit is not paid either, and is tried at a later round.
+  Deposits are taken one at a time, door-wide: from the moment a deposit's question is built until the capital book has it
+  (or the attempt ends), no other deposit is sized, so two can never see the same total, however slowly the program
+  answers. A deposit that waits for its turn waits as the door, never as the host; if its turn has not come within the
+  call's own time limit, nothing is signed and the renter gets 503 `retry_later`. In charge, the race between two hosts'
+  deposits is closed. Off and in shadow nothing waits, as before: the short window between sizing a deposit and booking it
+  (the signing and a few file writes) is still there, as it always was.
 
 A program without kind 3 stops the door at start with `CHARTER_CORE_DEPOSIT needs a newer charter-core`. The undo is the
 setting: remove it, or set `shadow`, and recreate the door.
@@ -1289,13 +1297,15 @@ host's (`host_refused`, against its daily loss budget). `timeoutOk` (`src/door/d
 answer `ok`, `no cap` or `no too_big` for the day's total so far, this loss and the cap.
 
 - **Off (unset) or `shadow`:** the door's own comparison decides, exactly as before. In `shadow` the door also asks
-  `charter-core` and writes both answers to `core-shadow.jsonl` as `"rule":"timeout"`.
+  `charter-core` and writes both answers to `core-shadow.jsonl` as `"rule":"timeout"`; a difference is written to
+  `core-differs.json` and alerted on under the key `core-shadow`.
 - **`on`:** a first timeout of the day is booked as the door's own wait only on the program's yes to the door's own `ok`;
   bookings are made one at a time, so two hosts' timeouts cannot both fit under the cap while the program is waited for.
   Past the cap it is the host's as before, and nothing is asked. With no yes (no answer within 3 s, a refusal, another answer)
   it is booked as neither: no loss on the lease, nothing against the day's cap or the host's budget, and the host is not
   blamed. What it may have cost counts as the door's own unpaid spend (`DAILY_UNPAID_CAP`) and is not credited back if the
-  deposit lapses. The renter gets 502 `host_timeout` and the lease stops, as before. It alerts through `core-state.json`.
+  deposit lapses. The renter gets 502 `host_timeout` and the lease stops, as before. It alerts through `core-state.json`
+  ("a deposit timeout was not booked as the door's own wait").
 
 A program without kind 4 stops the door at start with `CHARTER_CORE_TIMEOUT needs a newer charter-core`. The undo is the
 setting: remove it, or set `shadow`, and recreate the door.

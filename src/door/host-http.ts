@@ -407,6 +407,11 @@ export function doorPayer(o: {
   const base = o.fetch ?? fetch;
   const storageOf = (hostId: string) => new FileClientChannelStorage({ directory: hostChannelDir(o.channelDir, hostId) });
   const pending = new Map<string, PendingDeposit>();
+  /**
+   * Kind 3 in charge (CHARTER_CORE_DEPOSIT=on): deposits are sized, checked and booked one at a time, door-wide, so no two
+   * see the same capital while charter-core is waited for. The tail of the line of deposits holding or awaiting a turn.
+   */
+  let depositTurn: Promise<void> = Promise.resolve();
 
   /**
    * One record brought up to the chain (made from it when there is none yet, as after a first deposit whose
@@ -692,6 +697,35 @@ export function doorPayer(o: {
          * Kind 3 in charge: the deposit the door's rule gives is signed only on charter-core's yes to it. Throws
          * NotCheckedError for want of one. The wait is the door's own, as for kind 2.
          */
+        /** This call's turn among the door's deposits, while it holds one: freed once its deposit is booked, or the call ends. */
+        let freeTurn: (() => void) | undefined;
+        /**
+         * Kind 3 in charge: waits until no other deposit of the door is between its question and its booking. The wait is
+         * the door's own; when the call's own time limit passes first, nothing is signed (NotCheckedError).
+         */
+        const takeTurn = async (): Promise<void> => {
+          if (freeTurn) return;
+          const before = depositTurn;
+          let free!: () => void;
+          const mine = new Promise<void>((r) => (free = r));
+          depositTurn = before.then(() => mine);
+          freeTurn = free;
+          const signal = init?.signal ?? (input instanceof Request ? input.signal : undefined);
+          const ended = new Promise<void>((r) => {
+            if (signal?.aborted) r();
+            else signal?.addEventListener('abort', () => r(), { once: true });
+          });
+          call.onChecking?.(tick, true);
+          await Promise.race([before, ended]);
+          // A call that ran out of time stays marked as waiting on the door, so its timeout is never the host's fault.
+          if (!gone()) {
+            call.onChecking?.(tick, false);
+            return;
+          }
+          refused.notChecked = true;
+          held(new Error("a deposit waited for its turn past the call's time limit"));
+          throw new NotCheckedError();
+        };
         const depositChecked = async (ruled: DepositRuling | undefined): Promise<void> => {
           let yes = false;
           let asked = false;
@@ -751,6 +785,8 @@ export function doorPayer(o: {
               refused.pending = true;
               throw new DepositPendingError(offer.hostId);
             }
+            // In charge, the question is built only once this deposit's turn has come.
+            if (o.deposits?.inCharge) await takeTurn();
             const ruled = o.deposits ? o.depositFor.ruling?.(offer.hostId) : undefined;
             const d = ruled ? ('give' in ruled.answer ? ruled.answer.give : 'over_cap') : o.depositFor(offer.hostId);
             if (ruled && !o.deposits!.inCharge) o.deposits!.ask(offer.hostId, ruled.question, ruled.answer);
@@ -813,6 +849,8 @@ export function doorPayer(o: {
             const validBefore = typeof vb === 'string' && /^\d{1,15}$/.test(vb) ? Number(vb) : undefined;
             pending.set(offer.hostId, { channelId, balanceAfter: before + amount, amount, ...(validBefore === undefined ? {} : { validBefore }) });
             o.onDeposit?.(offer.hostId, channelId, amount);
+            // Booked: the next deposit may be sized.
+            freeTurn?.();
             onDepositSigned?.();
           });
         // The 402 itself is read first: when it asks for nothing the door pays, the client never sees it.
@@ -842,6 +880,9 @@ export function doorPayer(o: {
           if (refused.capped) throw new CapitalCapError(offer.hostId);
           if (refused.unexpected) throw new UnexpectedPaymentError();
           throw e;
+        } finally {
+          // Whatever happened, a turn this call still holds is given up.
+          freeTurn?.();
         }
       }) as typeof fetch;
     },

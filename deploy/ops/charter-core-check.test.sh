@@ -7,15 +7,20 @@ T="$(mktemp -d)"; trap 'rm -rf "$T"' EXIT
 mkdir -p "$T/data" "$T/state"
 fails=0
 run() { CHARTER_OPS_ENV=/nonexistent CHARTER_DOOR_DATA="$T/data" CHARTER_OPS_STATE="$T/state" "$here/charter-core-check.sh" --alert; }
-# expect <exit> <text> <alert state> <name>
+# expect <exit> <text> <alert state of key core> <name> [<alert state of key core-shadow>]
 expect() {
-  out="$(run)"; rc=$?; st="$(cat "$T/state/core.state" 2>/dev/null || echo none)"
-  if [ "$rc" = "$1" ] && grep -q "$2" <<<"$out" && [ "$st" = "$3" ]; then echo "PASS $4"; else echo "FAIL $4: exit $rc, state $st: $out"; fails=1; fi
+  out="$(run)"; rc=$?
+  st="$(cat "$T/state/core.state" 2>/dev/null || echo none)"; sh="$(cat "$T/state/core-shadow.state" 2>/dev/null || echo none)"
+  if [ "$rc" = "$1" ] && grep -q "$2" <<<"$out" && [ "$st" = "$3" ] && { [ -z "${5:-}" ] || [ "$sh" = "$5" ]; }; then echo "PASS $4"
+  else echo "FAIL $4: exit $rc, core $st, core-shadow $sh: $out"; fails=1; fi
 }
+# downs <key> <count>: alerts sent so far for that key
+downs() { [ "$(grep -c "^.* $1 DOWN" "$T/state/alerts.log")" = "$2" ] || { echo "FAIL $1 alerts sent: $(cat "$T/state/alerts.log")"; fails=1; }; }
 ago() { echo $(( ($(date +%s) - $1) * 1000 )); }
 put() { echo "$1" > "$T/data/core-state.json"; }
+differ() { echo "{\"at\":$(ago "$1"),\"count\":$2,\"why\":\"$3\"}" > "$T/data/core-differs.json"; }
 
-expect 0 'not in charge' ok 'no file: not in charge'
+expect 0 'not in charge' ok 'no file: not in charge' ok
 put "{\"at\":$(ago 1),\"answeredAt\":$(ago 3),\"blocked\":0}"
 expect 0 'answered' ok 'in charge and answering'
 put "{\"at\":$(ago 1),\"answeredAt\":$(ago 60),\"blocked\":0}"
@@ -24,7 +29,7 @@ expect 1 'no right answer for 6' fail 'down: the second time alerts'
 put "{\"at\":$(ago 1),\"answeredAt\":$(ago 1),\"blocked\":0}"
 expect 0 'answered' ok 'back: recovered'
 put "{\"at\":$(ago 1),\"answeredAt\":$(ago 1),\"blocked\":2,\"blockedAt\":$(ago 2),\"why\":\"no answer for host ab\"}"
-expect 1 '2 since the door started): no answer for host ab' fail 'a payment not signed alerts at once'
+expect 1 'a payment was not signed (2 held back since the door started; the last: no answer for host ab)' fail 'a payment not signed alerts at once'
 put "{\"at\":$(ago 1),\"answeredAt\":$(ago 1),\"blocked\":2,\"blockedAt\":$(ago 700)}"
 expect 0 'answered' ok 'ten minutes later it is over'
 put "{\"at\":$(ago 1),\"blocked\":0}"
@@ -35,18 +40,29 @@ put '{'
 expect 1 'does not parse' fail 'an unreadable file'
 rm "$T/data/core-state.json"
 expect 0 'not in charge' ok 'taken out of charge: recovered'
-echo "{\"at\":$(ago 2),\"count\":1,\"why\":\"host ab: no many\"}" > "$T/data/core-ranges.json"
-expect 1 'kind 2 refuses a tick the door.s book allowed (1 since the door started): host ab: no many' fail 'ranges in shadow: a difference alerts at once'
-echo "{\"at\":$(ago 700),\"count\":1,\"why\":\"host ab: no many\"}" > "$T/data/core-ranges.json"
-expect 0 'not in charge' ok 'ten minutes later it is over'
-# A ranges difference does not hide what core-state.json says: both are said, in one alert.
-echo "{\"at\":$(ago 2),\"count\":3,\"why\":\"host ab: no many\"}" > "$T/data/core-ranges.json"
+# Kind 4 says what it held back: a deposit timeout, not a payment.
+put "{\"at\":$(ago 1),\"answeredAt\":$(ago 1),\"blocked\":1,\"blockedAt\":$(ago 2),\"why\":\"no yes to booking a deposit timeout\",\"what\":\"a deposit timeout was not booked as the door's own wait\"}"
+out="$(run)"; if grep -q "FAIL: a deposit timeout was not booked as the door's own wait (1 held back" <<<"$out" && ! grep -q 'payment was not signed' <<<"$out"; then echo "PASS kind 4 has its own headline"; else echo "FAIL kind 4 headline: $out"; fails=1; fi
+rm "$T/data/core-state.json"; expect 0 'not in charge' ok 'and recovers'
+downs core 4
+
+# Shadow differences, of any kind, under their own key.
+differ 2 1 'host ab: no many'
+expect 1 'in shadow differs from the door (1 since the door started): host ab: no many' ok 'a difference in shadow alerts at once, under core-shadow' fail
+differ 700 1 'host ab: no many'
+expect 0 'no difference in shadow' ok 'ten minutes later it is over' ok
+differ 2 2 'host cd: kind 3 (deposit) says no cap where the door says give 100000'
+expect 1 'kind 3 (deposit) says no cap' ok 'kinds 3 and 4 too' fail
+downs core-shadow 2
+# Already alerted in shadow, then something is held back in charge: that alerts too, at once, under core.
 put "{\"at\":$(ago 1),\"answeredAt\":$(ago 1),\"blocked\":1,\"blockedAt\":$(ago 2),\"why\":\"no yes to a deposit of give 100000\"}"
-expect 1 'kind 2 refuses a tick.*(3 since the door started).*; a payment was not signed (1 since the door started): no yes to a deposit' fail 'ranges and a payment not signed: both said'
-put "{\"at\":$(ago 90),\"answeredAt\":$(ago 90),\"blocked\":0}"
-out="$(run)"; grep -q 'kind 2 refuses' <<<"$out" && grep -q 'is the door up' <<<"$out" && echo "PASS ranges and the door not writing: both said" || { echo "FAIL ranges and the door not writing: $out"; fails=1; }
-echo "{\"at\":$(ago 700),\"count\":3,\"why\":\"host ab: no many\"}" > "$T/data/core-ranges.json"
-put "{\"at\":$(ago 1),\"answeredAt\":$(ago 1),\"blocked\":0}"
-expect 0 'answered' ok 'all well again'
-grep -c DOWN "$T/state/alerts.log" | grep -qx 5 || { echo "FAIL alerts sent: $(cat "$T/state/alerts.log")"; fails=1; }
+expect 1 'a payment was not signed (1 held back since the door started; the last: no yes to a deposit' fail 'a shadow alert does not mute a payment held back' fail
+downs core 5
+grep -q 'in shadow differs' <<<"$out" || { echo "FAIL both are said: $out"; fails=1; }
+# And each recovers on its own.
+differ 700 2 'host cd'
+expect 1 'a payment was not signed' fail 'shadow recovers while charge is still down' ok
+put "{\"at\":$(ago 1),\"answeredAt\":$(ago 1),\"blocked\":1,\"blockedAt\":$(ago 700)}"
+expect 0 'answered' ok 'all well again' ok
+downs core 5; downs core-shadow 2
 if [ "$fails" = 0 ]; then echo ok; else echo FAILED; exit 1; fi

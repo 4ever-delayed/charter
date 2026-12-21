@@ -397,8 +397,38 @@ test('kinds 3 and 4 in charge, a program that is silent or refuses: no yes, and 
       const state = JSON.parse(readFileSync(join(dir, 'state.json'), 'utf8')) as { blocked: number; why: string };
       assert.equal(state.blocked, 3, name);
       assert.match(state.why, /deposit timeout of 5000 for host h/, name);
+      assert.equal((state as { what?: string }).what, "a deposit timeout was not booked as the door's own wait", name);
     } finally {
       await core.stop();
     }
   }
+});
+
+test('kind 4 in shadow: an answer other than the door\'s is written to the differences file, which the ops check alerts on', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'timeout-shadow-'));
+  const said: string[] = [];
+  const refuses = nodeProgram(FAKE_CORE.replace("' ok') + '", "' no cap') + '"));
+  const core = new CoreShadow({ file: join(dir, 'core.jsonl'), differsFile: join(dir, 'core-differs.json'), timeout: 'shadow', answerMs: 10_000, log: (m) => said.push(m), ...refuses });
+  try {
+    core.timeouts!.ask('h', 0n, 5000n, 100_000n, 'ok');
+    await core.settled();
+    const differ = JSON.parse(readFileSync(join(dir, 'core-differs.json'), 'utf8')) as { count: number; why: string };
+    assert.deepEqual([differ.count, differ.why], [1, 'host h: kind 4 (timeout) says no cap where the door says ok']);
+    // The same answer is no difference.
+    core.timeouts!.ask('h', 99_000n, 5000n, 100_000n, 'no cap');
+    await core.settled();
+    assert.equal((JSON.parse(readFileSync(join(dir, 'core-differs.json'), 'utf8')) as { count: number }).count, 1);
+  } finally {
+    await core.stop();
+  }
+  // The hourly summary names each setting's mode, not "shadow" for all.
+  assert.ok(said.some((m) => /charter-core \(CHARTER_CORE_TIMEOUT shadow\) since start/.test(m)), said.join('; '));
+});
+
+test('the hourly summary names each setting that is not off', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'summary-'));
+  const said: string[] = [];
+  const core = new CoreShadow({ file: join(dir, 'core.jsonl'), stateFile: join(dir, 'state.json'), tick: 'off', deposit: 'on', timeout: 'shadow', log: (m) => said.push(m), ...nodeProgram(FAKE_CORE) });
+  await core.stop();
+  assert.ok(said.some((m) => /charter-core \(CHARTER_CORE_DEPOSIT on, CHARTER_CORE_TIMEOUT shadow\) since start: .*payments not signed/.test(m)), said.join('; '));
 });

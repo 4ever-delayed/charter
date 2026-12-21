@@ -10,13 +10,14 @@ export { CORE_ANSWER_MS, CORE_CHECK_MS, CORE_PROGRAM, CORE_RESTART_MS, CORE_SHAD
 /** In charge: how it stands (`CoreState`), read by deploy/ops/charter-core-check.sh. No such file while it is not in charge. */
 export const CORE_STATE_FILE = 'core-state.json';
 /**
- * With CHARTER_CORE_RANGES in shadow: the last tick the door's book allowed that kind 2 refuses (`RangesDiffer`), read by
- * deploy/ops/charter-core-check.sh, which alerts on it. No such file while there has been none.
+ * In shadow: the last difference seen (`CoreDiffer`), of any kind: a tick the door's book allowed that kind 2 refuses, or an
+ * answer of kind 3 or 4 other than the door's. Read by deploy/ops/charter-core-check.sh, which alerts on it under the key
+ * `core-shadow`. No such file while there has been none.
  */
-export const CORE_RANGES_FILE = 'core-ranges.json';
+export const CORE_DIFFERS_FILE = 'core-differs.json';
 
-/** As `CORE_RANGES_FILE` says it. Times are epoch ms. */
-export interface RangesDiffer {
+/** As `CORE_DIFFERS_FILE` says it. Times are epoch ms. */
+export interface CoreDiffer {
   at: number;
   /** Since the door started. */
   count: number;
@@ -87,6 +88,8 @@ export interface CoreState {
   blockedAt?: number;
   /** The last one, in words. */
   why?: string;
+  /** What the last one held back, as the ops check's headline says it: `a payment was not signed` unless said. */
+  what?: string;
 }
 
 /** The theft of 2026-12-15, which must be refused, and the voucher before it. */
@@ -149,8 +152,10 @@ export class CoreShadow {
       deposit?: CoreMode;
       /** CHARTER_CORE_TIMEOUT. */
       timeout?: CoreMode;
-      /** CORE_RANGES_FILE, for `ranges.differs`. */
-      rangesFile?: string;
+      /** CHARTER_CORE, for the hourly summary. Unsaid: `on` when `inCharge`, else `off` when another setting is given, else `shadow`. */
+      tick?: CoreMode;
+      /** CORE_DIFFERS_FILE: differences seen in shadow, alerted on. */
+      differsFile?: string;
       stateFile?: string;
       waitMs?: number;
       checkMs?: number;
@@ -175,34 +180,23 @@ export class CoreShadow {
     this.ranges = ranges === 'off' ? undefined : {
       inCharge: ranges === 'on',
       ask: (host, q, ours) => this.client.ask(RANGES, host, rangeFields(q), rangeAnswerText(ours)),
-      decide: async (host, q, ours) => {
-        if ('take' in ours && (await this.client.decide(RANGES, host, rangeFields(q), rangeAnswerText(ours))) && !this.unfit) return true;
-        this.held(`charter-core gave no yes to the tick's ranges for host ${host}`);
-        return false;
-      },
+      decide: (host, q, ours) => this.agrees(RANGES, host, rangeFields(q), rangeAnswerText(ours), 'take' in ours, `charter-core gave no yes to the tick's ranges for host ${host}`),
       held: (why) => this.held(why),
       differs: (host, q, said) => this.differs(host, q, said),
     };
     const deposit = o.deposit ?? 'off';
     this.deposits = deposit === 'off' ? undefined : {
       inCharge: deposit === 'on',
-      ask: (host, q, ours) => this.client.ask(DEPOSIT, host, depositFields(q), depositAnswerText(ours)),
-      decide: async (host, q, ours) => {
-        if ('give' in ours && (await this.client.decide(DEPOSIT, host, depositFields(q), depositAnswerText(ours))) && !this.unfit) return true;
-        this.held(`charter-core gave no yes to a deposit of ${depositAnswerText(ours)} for host ${host}`);
-        return false;
-      },
+      ask: (host, q, ours) => this.shadowAsk(DEPOSIT, host, depositFields(q), depositAnswerText(ours)),
+      decide: (host, q, ours) => this.agrees(DEPOSIT, host, depositFields(q), depositAnswerText(ours), 'give' in ours, `charter-core gave no yes to a deposit of ${depositAnswerText(ours)} for host ${host}`),
       held: (why) => this.held(why),
     };
     const timeout = o.timeout ?? 'off';
     this.timeouts = timeout === 'off' ? undefined : {
       inCharge: timeout === 'on',
-      ask: (host, spent, lost, cap, ours) => this.client.ask(TIMEOUT, host, [spent, lost, cap], ours),
-      decide: async (host, spent, lost, cap, ours) => {
-        if (ours === 'ok' && (await this.client.decide(TIMEOUT, host, [spent, lost, cap], ours)) && !this.unfit) return true;
-        this.held(`charter-core gave no yes to booking a deposit timeout of ${lost} for host ${host} as the door's own wait`);
-        return false;
-      },
+      ask: (host, spent, lost, cap, ours) => this.shadowAsk(TIMEOUT, host, [spent, lost, cap], ours),
+      decide: (host, spent, lost, cap, ours) =>
+        this.agrees(TIMEOUT, host, [spent, lost, cap], ours, ours === 'ok', `charter-core gave no yes to booking a deposit timeout of ${lost} for host ${host} as the door's own wait`, "a deposit timeout was not booked as the door's own wait"),
     };
     this.hourly = setInterval(() => this.summary(), HOUR_MS);
     this.hourly.unref();
@@ -217,16 +211,41 @@ export class CoreShadow {
 
   private differCount = 0;
 
+  /**
+   * In charge, for kinds 2 to 4: true only when the door's own answer allows, the program gives the same, and it has not
+   * answered a known question wrongly since. Otherwise the state file is told `why`, under the headline `what`.
+   */
+  private async agrees(rule: CoreRule, host: string, fields: readonly bigint[], ours: string, allows: boolean, why: string, what?: string): Promise<boolean> {
+    if (allows && (await this.client.decide(rule, host, fields, ours)) && !this.unfit) return true;
+    this.held(why, what);
+    return false;
+  }
+
+  /** In shadow, for kinds 3 and 4: asks, and an answer other than the door's is written down and alerted on. */
+  private shadowAsk(rule: CoreRule, host: string, fields: readonly bigint[], ours: string): void {
+    this.client.ask(rule, host, fields, ours, (said) => {
+      if (said !== undefined && said !== ours) this.differ(`host ${host}: kind ${rule.kind} (${rule.name}) says ${said} where the door says ${ours}`);
+    });
+  }
+
   private differs(host: string, q: RangeQuestion, said: RangeAnswer): void {
     try {
-      const why = `host ${host}: the door's book allows a voucher that kind 2 refuses (${rangeAnswerText(said)}, ${q.mine.length} parts for one tick)`;
-      this.differCount++;
-      this.say(`charter-door: charter-core ranges DIFFERS: ${why}`);
       this.client.record({ kind: 'ranges_differs', rule: RANGES.name, who: host, fields: rangeFields(q).map(String), door: 'allows', rule_says: rangeAnswerText(said) });
-      if (!this.o.rangesFile) return;
-      const differ: RangesDiffer = { at: Date.now(), count: this.differCount, why };
-      writeFileSync(`${this.o.rangesFile}.tmp`, JSON.stringify(differ), { mode: 0o600 });
-      renameSync(`${this.o.rangesFile}.tmp`, this.o.rangesFile);
+      this.differ(`host ${host}: the door's book allows a voucher that kind 2 refuses (${rangeAnswerText(said)}, ${q.mine.length} parts for one tick)`);
+    } catch (e) {
+      this.client.broke(e);
+    }
+  }
+
+  /** A difference seen in shadow: said, and written to CORE_DIFFERS_FILE for the ops check. Never throws. */
+  private differ(why: string): void {
+    try {
+      this.differCount++;
+      this.say(`charter-door: charter-core in shadow DIFFERS: ${why}`);
+      if (!this.o.differsFile) return;
+      const differ: CoreDiffer = { at: Date.now(), count: this.differCount, why };
+      writeFileSync(`${this.o.differsFile}.tmp`, JSON.stringify(differ), { mode: 0o600 });
+      renameSync(`${this.o.differsFile}.tmp`, this.o.differsFile);
     } catch (e) {
       this.client.broke(e);
     }
@@ -272,11 +291,12 @@ export class CoreShadow {
   }
 
   /** In charge: a voucher was not signed for want of a check, here or in the door's own records. The state file says so. */
-  held(why: string): void {
+  held(why: string, what = 'a payment was not signed'): void {
     if (!this.charge) return;
     this.state.blocked++;
     this.state.blockedAt = Date.now();
     this.state.why = why;
+    this.state.what = what;
     this.writeState();
   }
 
@@ -365,7 +385,9 @@ export class CoreShadow {
 
   private summary(): void {
     const c = this.counts;
-    this.say(`charter-door: charter-core ${this.inCharge ? 'in charge' : 'shadow'} since start: ${c.asked} asked, ${c.same} the same, ${c.different} different, ${c.otherVoucher} other vouchers, ${c.unanswered} unanswered, ${c.lost} lines not written${this.charge ? `, ${this.state.blocked} payments not signed` : ''}`);
+    const modes = ([['CHARTER_CORE', this.o.tick ?? (this.inCharge ? 'on' : [this.o.ranges, this.o.deposit, this.o.timeout].some((m) => m && m !== 'off') ? 'off' : 'shadow')], ['CHARTER_CORE_RANGES', this.o.ranges], ['CHARTER_CORE_DEPOSIT', this.o.deposit], ['CHARTER_CORE_TIMEOUT', this.o.timeout]] as const)
+      .filter(([, m]) => m !== undefined && m !== 'off').map(([k, m]) => `${k} ${m}`).join(', ');
+    this.say(`charter-door: charter-core (${modes}) since start: ${c.asked} asked, ${c.same} the same, ${c.different} different, ${c.otherVoucher} other vouchers, ${c.unanswered} unanswered, ${c.lost} lines not written${this.charge ? `, ${this.state.blocked} payments not signed` : ''}`);
     this.client.record({ kind: 'summary', ...c, ...(this.charge ? { blocked: this.state.blocked } : {}) });
   }
 }
