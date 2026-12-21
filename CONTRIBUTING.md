@@ -59,8 +59,8 @@ Protocol. GitHub is still the main home: the copy follows GitHub's branches ever
 issues live only on GitHub. Pull requests on GitHub work exactly as before. A pull request on Tangled
 is a second way in, and it is new, so expect rough edges and say so in an issue when you hit one.
 
-A pull request on Tangled is reviewed first. When Drew sits down to review, the Tangled ones are read
-before the GitHub queue, and each gets a first answer within two days.
+When Drew sits down to review, the Tangled pull requests are read before the GitHub queue. There is no set
+time for an answer.
 
 1. Pick an open GitHub issue labelled `slop-wanted`, as above. Send a change through GitHub or through
    Tangled, not both: if you already have a GitHub pull request for it, close that one first.
@@ -94,5 +94,4 @@ License section of the README.
 Charter is listed on [Slop Cash](https://slop.cash/projects/charter) with a monthly pool, funded by
 Drew. Merged pull requests from outside contributors share it; Drew's own work takes nothing from it.
 Nothing is owed for a pull request that is not merged. A pull request merged on the Tangled copy by a
-linked account is credited on Slop Cash through an award that Drew reviews, usually within a day or two
-of the merge.
+linked account is credited on Slop Cash through an award that Drew reviews.
