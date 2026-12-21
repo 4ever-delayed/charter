@@ -181,8 +181,9 @@ from `charter-mcp`.
 ## Stop paying
 
 The example runs once: it has no renewal loop, and it pays nothing after it exits. The home runs until
-`paidThrough`, then closes. Its disk and port are kept for 7 days, and the same SSH keys open it
-again.
+`paidThrough`, then closes. A home that has paid under 24 hours in all, as this one has, keeps its disk
+for 1 day (`home.shortRetentionDays` in the offer); a longer stay keeps it for 7. The same SSH keys
+open it again until then.
 
 Stopping the local process prevents any later call. It cannot undo a payment that has already settled,
 and Charter refunds nothing. If you stop the process while a paid call is in flight, check the lease
