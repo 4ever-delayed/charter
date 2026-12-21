@@ -1679,7 +1679,7 @@ test('the program cannot start: no tick is paid, no grant is ended, problem "cor
   try {
     r.clock.t += 60_000;
     await cycle({ ...r.deps, core: up.core });
-    assert.equal(r.state.grants[id]!.reopened, true);
+    assert.equal(r.state.grants[id]!.reopened, false, 'the close came from the held tick: not the grant\'s one re-open');
     assert.equal(r.door.g(id).state, 'active');
     assert.equal(r.door.paid().filter((p) => p.path === '/v1/rent').length, 3, 'the re-open and the waiting grant');
   } finally {
@@ -1813,5 +1813,95 @@ test('grant runs, the real charter-core in charge: the same as the fund alone, e
     console.log(`${CORE_PROGRAM}, CHARTER_CORE_GRANT on: ${without.length} runs of 20 cycles, ${c.core.counts.asked} questions asked, all as the fund alone`);
   } finally {
     c.core.stop();
+  }
+});
+
+// ---- A tick held for charter-core, then the lease closes: the close is the fund's own doing
+
+/** A grant opened, then its tick held by a program that cannot start, then its lease closed at the host. */
+async function heldThenClosed(reopened: boolean) {
+  const r = rig({ balance: 100_000_000n });
+  const { id, leaseId } = await opened(r);
+  r.state.grants[id]!.reopened = reopened;
+  const down = grantCore('on', { program: '/no/such/charter-core', args: [], waitMs: 200 });
+  try {
+    r.clock.t += 40 * 60_000;
+    await cycle({ ...r.deps, core: down.core });
+    assert.equal(typeof r.state.grants[id]!.coreHeldAt, 'number', 'the held tick is on record');
+    r.door.close(leaseId);
+    r.clock.t += 60_000;
+    await cycle({ ...r.deps, core: down.core });
+  } finally {
+    down.core.stop();
+  }
+  return { r, id, leaseId };
+}
+
+test('a tick held for core, then the lease closes: a grant that had re-opened is not ended', async () => {
+  const { r, id } = await heldThenClosed(true);
+  assert.equal(r.state.grants[id]!.endedAt, undefined);
+  assert.equal(r.door.g(id).state, 'active');
+  const up = grantCore('on');
+  try {
+    r.clock.t += 60_000;
+    await cycle({ ...r.deps, core: up.core });
+    assert.equal(r.door.g(id).state, 'active', 're-opened, not ended');
+    assert.equal(r.door.paid().filter((p) => p.path === '/v1/rent').length, 2);
+    assert.equal(r.state.grants[id]!.reopened, true);
+    assert.equal(r.state.grants[id]!.coreHeldAt, undefined, 'cleared once an hour is paid again');
+  } finally {
+    up.core.stop();
+  }
+});
+
+test('a tick held for core, then the lease closes: the re-open is not counted as the grant\'s one', async () => {
+  const { r, id } = await heldThenClosed(false);
+  const up = grantCore('on');
+  try {
+    r.clock.t += 60_000;
+    await cycle({ ...r.deps, core: up.core });
+    assert.equal(r.door.paid().filter((p) => p.path === '/v1/rent').length, 2, 're-opened');
+    assert.equal(r.state.grants[id]!.reopened, false, 'its one re-open is still to come');
+    assert.equal(r.state.grants[id]!.coreHeldAt, undefined);
+    // A later close of its own: that re-open is the grant's one.
+    r.door.close(r.state.grants[id]!.leaseId!);
+    r.clock.t += 40 * 60_000;
+    await cycle({ ...r.deps, core: up.core });
+    assert.equal(r.state.grants[id]!.reopened, true);
+    assert.equal(r.door.g(id).state, 'active');
+  } finally {
+    up.core.stop();
+  }
+});
+
+test('the marker survives a restart', async () => {
+  const r = rig({ balance: 100_000_000n });
+  const { id } = await opened(r);
+  const down = grantCore('on', { program: '/no/such/charter-core', args: [], waitMs: 200 });
+  try {
+    r.clock.t += 40 * 60_000;
+    await cycle({ ...r.deps, core: down.core });
+  } finally {
+    down.core.stop();
+  }
+  const file = join(mkdtempSync(join(tmpdir(), 'fund-held-')), 'state.json');
+  saveState(file, r.state);
+  assert.equal(loadState(file).grants[id]!.coreHeldAt, r.state.grants[id]!.coreHeldAt);
+  assert.equal(typeof loadState(file).grants[id]!.coreHeldAt, 'number');
+});
+
+test('a close with no held tick still ends a re-opened grant', async () => {
+  const r = rig({ balance: 100_000_000n });
+  const { id, leaseId } = await opened(r);
+  r.state.grants[id]!.reopened = true;
+  const up = grantCore('on');
+  try {
+    r.door.close(leaseId);
+    r.clock.t += 40 * 60_000;
+    await cycle({ ...r.deps, core: up.core });
+    assert.equal(r.door.g(id).state, 'ended_early');
+    assert.equal(r.state.grants[id]!.coreHeldAt, undefined);
+  } finally {
+    up.core.stop();
   }
 });

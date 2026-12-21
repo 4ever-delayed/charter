@@ -1332,12 +1332,18 @@ hours itself and sends one total. Each answers `ok`, `no cap`, `no input` or `no
   `/root/charter-fund/data/core-shadow.jsonl` as `"rule":"day_cap"` or `"rule":"commitment"`; an answer other than the fund's
   is logged as `charter-core in shadow DIFFERS` and written to `/root/charter-fund/data/core-differs.json`.
 - **`on`:** a grant is opened, re-opened or paid an hour only on the program's yes to the fund's own `ok`. With none (no
-  answer within 3 s, a refusal, another answer, a program that will not start): nothing is paid, **no grant is ended,
-  expired or marked re-opened**, the fund's `health.json` gets the problem `core` (so `charter-fund-check.sh` alerts under
-  `fund`), and the next cycle, a minute later, asks again; no 5-minute backoff is set. `core-state.json` in the fund's data
-  folder says what was held back ("a grant payment was not made"). The fund's own refusal (`daycap`, `commitment`) is
-  asked of nobody and is not counted as held back. A grantee's hour is due half an interval before it runs out, so homes
-  start to close about 30 minutes after the program stops answering, not before.
+  answer within 3 s, a refusal, another answer, a program that will not start): nothing is paid, the fund's `health.json`
+  gets the problem `core` (so `charter-fund-check.sh` alerts under `fund`), and the next cycle, a minute later, asks again;
+  no 5-minute backoff is set. `core-state.json` in the fund's data folder says what was held back ("a grant payment was not
+  made"). The fund's own refusal (`daycap`, `commitment`) is asked of nobody and is not counted as held back. A grantee's
+  hour is due half an interval before it runs out, so homes start to close about 30 minutes after the program stops
+  answering, not before.
+  **What an outage never does:** a hold never ends a grant. A grant whose tick was held is marked (`coreHeldAt` in
+  `state.json`, kept across restarts, cleared when an hour of it is paid again), so when its lease then closes that close
+  does not end the grant, even one that has re-opened before, and the re-open after it, once the program answers, is not
+  counted as the grant's one re-open. A close with no held tick ends a re-opened grant as before.
+  **What still runs:** an approved grant that has not opened expires `WAIT_MS` (14 days) after its approval, outage or not.
+  An outage that long will have had the `core` problem, and `fund-core` once its unit is installed, firing the whole time.
 
 A program without kinds 5 and 6 stops the fund at start with `CHARTER_CORE_GRANT needs a newer charter-core`, and one that
 does not start with `CHARTER_CORE_GRANT: charter-core did not start`. The undo is the setting: remove it from `fund.env`,
@@ -1380,10 +1386,15 @@ answer.
   `/root/charter-allow/data/core-differs.json`.
 - **`on`:** the biller pulls exactly the program's amount, and only when it is the biller's own; `pull 0` too must be
   agreed before the allowance is marked `spent_for_period`. With no yes (no answer within 3 s, another amount, a program
-  that will not start): nothing is pulled and no tick that needed the pull is paid, **no allowance is ended or marked**,
-  the biller's `health.json` gets the problem `core` (so `charter-allow-check.sh` alerts), and the next cycle, a minute
-  later, asks again; no 5-minute backoff is set. `core-state.json` in the biller's data folder says what was held back
-  ("an allowance pull was not made"). A tick paid from credit already held asks nothing.
+  that will not start): nothing is pulled and no tick that needed the pull is paid, nothing is posted to the allowance's
+  record, the biller's `health.json` gets the problem `core` (so `charter-allow-check.sh` alerts), and the next cycle, a
+  minute later, asks again; no 5-minute backoff is set. `core-state.json` in the biller's data folder says what was held
+  back ("an allowance pull was not made"). A tick paid from credit already held asks nothing.
+  **What an outage never does:** a hold never ends an allowance, and a closed lease's re-open asks the program again
+  (`src/allow/biller.ts`, `reopen` through `haveCredit`); no close is counted against the allowance.
+  **What still runs:** an allowance whose home's lease stays closed ends as `home_gone` `LAPSE_END_MS` (7 days) after the
+  biller first saw it closed, outage or not; if the re-open waits on a pull the program will not answer, that can happen.
+  An outage that long will have had the `core` problem, and `allow-core` once its unit is installed, firing the whole time.
 
 A program without kind 7 stops the biller at start with `CHARTER_CORE_PULL needs a newer charter-core`, and one that does
 not start with `CHARTER_CORE_PULL: charter-core did not start`. The undo is the setting: remove it from `allow.env`, or set

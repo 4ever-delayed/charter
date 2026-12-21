@@ -2,6 +2,8 @@ import { renameSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { CORE_CHECK_MS, CORE_PROGRAM, CORE_SHADOW_FILE, CoreClient, requireRules } from './client.js';
 import { modeOf, type CoreMode, type CoreRule } from './rules.js';
+// The one shape of each file deploy/ops/charter-core-check.sh reads, shared with the door's writer.
+import type { CoreDiffer, CoreState } from '../door/core-shadow.js';
 
 /** In charge: how it stands, in the service's data folder. The same format as the door's (`CoreState` in src/door/core-shadow.ts). */
 export const CORE_STATE_FILE = 'core-state.json';
@@ -22,7 +24,7 @@ export class ServiceCore {
   private readonly client: CoreClient;
   private readonly modes = new Map<number, CoreMode>();
   private readonly charge: boolean;
-  private readonly state: { at: number; answeredAt?: number; blocked: number; blockedAt?: number; why?: string; what?: string } = { at: 0, blocked: 0 };
+  private readonly state: CoreState = { at: 0, blocked: 0 };
   private checks: NodeJS.Timeout | undefined;
   /** It answered a known question wrongly, and not rightly since: nothing it says is a yes. */
   private unfit = false;
@@ -124,7 +126,8 @@ export class ServiceCore {
       this.differCount++;
       this.say(`${this.o.service}: charter-core in shadow DIFFERS: ${why}`);
       const file = join(this.o.dataDir, CORE_DIFFERS_FILE);
-      writeFileSync(`${file}.tmp`, JSON.stringify({ at: Date.now(), count: this.differCount, why }), { mode: 0o600 });
+      const differ: CoreDiffer = { at: Date.now(), count: this.differCount, why };
+      writeFileSync(`${file}.tmp`, JSON.stringify(differ), { mode: 0o600 });
       renameSync(`${file}.tmp`, file);
     } catch (e) {
       this.client.broke(e);

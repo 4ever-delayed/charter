@@ -86,8 +86,8 @@ export interface BillerDeps {
   stops: Set<string>;
   /**
    * charter-core, asked kind 7 as CHARTER_CORE_PULL says (src/core/service.ts). Absent while it is off: the biller's own
-   * rule decides alone. In shadow it still decides. On, nothing is pulled without its yes to the biller's own amount, and
-   * with none no allowance is ended: the problem is `core`, and the next cycle tries again.
+   * rule decides alone. In shadow it still decides. On, nothing is pulled without its yes to the biller's own amount; with
+   * none the hold ends no allowance (LAPSE_END_MS still runs), the problem is `core`, and the next cycle tries again.
    */
   core?: Pick<ServiceCore, 'ruled'>;
 }

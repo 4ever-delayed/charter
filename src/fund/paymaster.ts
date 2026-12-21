@@ -265,8 +265,9 @@ export interface CycleDeps {
   grantHomesPerHost?: number;
   /**
    * charter-core, asked kinds 5 and 6 as CHARTER_CORE_GRANT says (src/core/service.ts). Absent while it is off: the fund's
-   * own rules decide alone. In shadow they still decide. On, nothing is paid without its yes, and with none no grant is
-   * ended: the problem is `core`, and the next cycle tries again.
+   * own rules decide alone. In shadow they still decide. On, nothing is paid without its yes; with none the hold ends no
+   * grant (a lease that closes for want of a held tick is not counted against it), the problem is `core`, and the next
+   * cycle tries again.
    */
   core?: Pick<ServiceCore, 'ruled'>;
 }
@@ -572,6 +573,7 @@ class Pass {
     g.leaseTicks = (g.leaseTicks ?? 0) + 1;
     g.lastPaidAt = this.t;
     delete g.backoffUntil;
+    delete g.coreHeldAt;
     this.addSpend(g, price);
     const patch: DoorPatch = { ...extra, paidHours: g.fundTicks };
     if (g.fundTicks >= GRANT_HOURS) {
@@ -749,7 +751,8 @@ class Pass {
 
     if (lease.state === 'closed' || lease.state === 'done') {
       // A re-open whose answer was lost is tried again on its offer; otherwise the second close ends it.
-      if (g.reopened && g.opening === undefined) return this.end(g, 'ended_early');
+      // A close after a tick held for charter-core is the fund's own doing: never the grant's second close.
+      if (g.reopened && g.opening === undefined && g.coreHeldAt === undefined) return this.end(g, 'ended_early');
       return this.reopen(g, r.body.offer);
     }
     if (r.body.stopped === true) {
@@ -771,7 +774,12 @@ class Pass {
       g.nextReadAt = this.t + BACKOFF_MS;
       return this.problem('daycap', `grant ${short(g.grantId)}: its day cap is reached; tick ${paid} not paid`);
     }
-    if (!cap.yes) return this.coreHeld(g.grantId, `its day cap; tick ${paid} not paid`);
+    if (!cap.yes) {
+      // Saved: if the lease closes for want of this tick, that close is not counted against the grant (FundGrant.coreHeldAt).
+      g.coreHeldAt = this.t;
+      this.d.save();
+      return this.coreHeld(g.grantId, `its day cap; tick ${paid} not paid`);
+    }
     await this.payTick(g, leaseId, paid, offer);
   }
 
@@ -872,7 +880,8 @@ class Pass {
     if (!cap.yes) return this.coreHeld(g.grantId, 'its day cap; not re-opened');
     // Saved before the request: a crash or a lost answer can never lead to a re-open somewhere else.
     const wasReopened = g.reopened;
-    g.reopened = true;
+    // After a tick held for charter-core the close was the fund's doing: this re-open is not the grant's one.
+    g.reopened = g.coreHeldAt === undefined ? true : wasReopened;
     g.opening = { offerId: offer.offerId, at: pinned?.at ?? this.t };
     this.d.save();
     const a = await this.rent(g, offer, home);
