@@ -1,6 +1,10 @@
 import assert from 'node:assert/strict';
 import { randomBytes } from 'node:crypto';
-import { mkdtempSync, statSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, statSync } from 'node:fs';
+import { CORE_PROGRAM } from '../core/client.js';
+import { ServiceCore } from '../core/service.js';
+import { coreRunsHere, FAKE_CORE, nodeProgram } from '../door/test-core.js';
+import { COMMITMENT, DAY_CAP } from './grant-rule.js';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
@@ -1623,4 +1627,191 @@ test('an ended grant releases its host', async () => {
 
 test('MAX_TICK_MICRO is 0.02 USDC an hour', () => {
   assert.equal(MAX_TICK_MICRO, 20_000n);
+});
+
+// ---- charter-core: kinds 5 and 6 (CHARTER_CORE_GRANT)
+
+/** charter-core for the fund, by CHARTER_CORE_GRANT, run by `program` (the fake by default) in a fresh folder. */
+function grantCore(mode: 'shadow' | 'on', o: { program?: string; args?: string[]; waitMs?: number } = {}) {
+  const dataDir = mkdtempSync(join(tmpdir(), 'fund-core-'));
+  const said: string[] = [];
+  const core = ServiceCore.create({
+    service: 'charter-fund', dataDir, rules: [DAY_CAP, COMMITMENT], env: { CHARTER_CORE_GRANT: mode }, held: 'a grant payment was not made',
+    answerMs: 10_000, waitMs: o.waitMs ?? 10_000, log: (m) => said.push(m), ...nodeProgram(FAKE_CORE), ...o,
+  })!;
+  return { core, dataDir, said, state: () => JSON.parse(readFileSync(join(dataDir, 'core-state.json'), 'utf8')) };
+}
+
+test('the program cannot start: no tick is paid, no grant is ended, problem "core" is raised', async () => {
+  const r = rig({ balance: 100_000_000n });
+  const { id, leaseId } = await opened(r);
+  const down = grantCore('on', { program: '/no/such/charter-core', args: [], waitMs: 200 });
+  try {
+    // The tick comes due, and an approved grant waits for its open.
+    r.clock.t += 40 * 60_000;
+    const waiting = r.door.grant({ sshKeys: keysFor(7) });
+    r.door.offers[0].home.free = 2;
+    const pays = r.door.pays.length;
+    await cycle({ ...r.deps, core: down.core });
+    assert.equal(r.door.pays.length, pays, 'nothing paid: no tick, no open');
+    assert.equal(r.door.g(id).state, 'active', 'the grant is not ended');
+    assert.equal(r.state.grants[id]!.endedAt, undefined);
+    assert.equal(r.door.g(waiting).state, 'approved_waiting', 'the waiting grant is not opened, and not expired');
+    assert.ok(r.problems.some((p) => p.key === 'core' && /no yes to its day cap; tick 1 not paid/.test(p.msg)), JSON.stringify(r.problems));
+    assert.ok(r.problems.some((p) => p.key === 'core' && /balance covering it; not opened/.test(p.msg)), JSON.stringify(r.problems));
+    assert.equal(r.state.grants[id]!.backoffUntil, undefined, 'no backoff: the next cycle asks again');
+    const st = down.state() as { blocked: number; what: string; why: string };
+    assert.equal(st.blocked, 2);
+    assert.equal(st.what, 'a grant payment was not made');
+    // Its lease closes while the program is down: not re-opened, not ended, not marked as re-opened.
+    r.door.close(leaseId);
+    r.clock.t += 60_000;
+    await cycle({ ...r.deps, core: down.core });
+    assert.equal(r.door.pays.length, pays);
+    assert.equal(r.state.grants[id]!.reopened, false);
+    assert.equal(r.state.grants[id]!.endedAt, undefined);
+    assert.ok(r.problems.some((p) => p.key === 'core' && /not re-opened/.test(p.msg)), JSON.stringify(r.problems));
+  } finally {
+    down.core.stop();
+  }
+  // The program answers again: the next cycle re-opens and opens.
+  const up = grantCore('on');
+  try {
+    r.clock.t += 60_000;
+    await cycle({ ...r.deps, core: up.core });
+    assert.equal(r.state.grants[id]!.reopened, true);
+    assert.equal(r.door.g(id).state, 'active');
+    assert.equal(r.door.paid().filter((p) => p.path === '/v1/rent').length, 3, 'the re-open and the waiting grant');
+  } finally {
+    up.core.stop();
+  }
+});
+
+test('kinds 5 and 6 in charge: a program that refuses or answers otherwise is no yes; the fund\'s own refusal asks nothing', async () => {
+  const refuses = nodeProgram(FAKE_CORE.replace("(no ? ' no ' + no : ' ok')", "' no cap'"));
+  const r = rig();
+  const { id } = await opened(r);
+  const c = grantCore('on', refuses);
+  try {
+    r.clock.t += 40 * 60_000;
+    const pays = r.door.pays.length;
+    await cycle({ ...r.deps, core: c.core });
+    assert.equal(r.door.pays.length, pays);
+    assert.equal(r.door.g(id).state, 'active');
+    assert.ok(r.problems.some((p) => p.key === 'core'));
+    // The fund's own cap is reached: its own problem, and nothing is asked.
+    const asked = c.core.counts.asked;
+    r.state.grants[id]!.daySpend = { day: new Date(r.clock.t).toISOString().slice(0, 10), micro: '252000' };
+    r.problems.length = 0;
+    await cycle({ ...r.deps, core: c.core });
+    assert.ok(r.problems.some((p) => p.key === 'daycap'), JSON.stringify(r.problems));
+    assert.ok(!r.problems.some((p) => p.key === 'core'), JSON.stringify(r.problems));
+    assert.equal(c.core.counts.asked, asked);
+  } finally {
+    c.core.stop();
+  }
+});
+
+test('kinds 5 and 6 in shadow: the fund pays as its own rules say, and a difference is written to core-differs.json', async () => {
+  const refuses = nodeProgram(FAKE_CORE.replace("(no ? ' no ' + no : ' ok')", "' no cap'"));
+  const r = rig();
+  const c = grantCore('shadow', refuses);
+  try {
+    const id = r.door.grant();
+    await cycle({ ...r.deps, core: c.core });
+    assert.equal(r.door.g(id).state, 'active', 'opened, as the fund alone would');
+    await c.core.settled();
+    const differ = JSON.parse(readFileSync(join(c.dataDir, 'core-differs.json'), 'utf8')) as { count: number; why: string };
+    assert.equal(differ.count, 1);
+    assert.match(differ.why, /^grant [0-9a-f]{8}: kind 6 \(commitment\) says no cap where charter-fund says ok$/);
+    assert.ok(!existsSync(join(c.dataDir, 'core-state.json')), 'no state file in shadow');
+    assert.ok(!r.problems.some((p) => p.key === 'core'));
+  } finally {
+    c.core.stop();
+  }
+});
+
+/**
+ * Random runs of the fund: grants arrive, the clock moves, grantees pay and leases close, prices and the balance move, and
+ * some grants spend near their day cap. Gives what each cycle came to, without ids. CHARTER_GRANT_SEEDS=1-100 runs those.
+ */
+async function grantRuns(core?: Pick<ServiceCore, 'ruled'>): Promise<string[]> {
+  const story: string[] = [];
+  const [from, to] = (process.env.CHARTER_GRANT_SEEDS ?? '1-10').split('-').map(Number) as [number, number?];
+  for (let seed = from; seed <= (to ?? from); seed++) {
+    let s = seed * 7919;
+    const below = (n: number): number => ((s = (Math.imul(s, 1_103_515_245) + 12_345) >>> 0) >>> 8) % n;
+    const money = { balance: 10_000_000n as bigint };
+    const r = rig(money);
+    r.door.offers = [offer({ home: { diskGiB: 2, retentionDays: 7, slots: 9, free: 3 } })];
+    const ids: string[] = [];
+    const log: string[] = [];
+    for (let step = 0; step < 20; step++) {
+      if (ids.length < 5 && below(3) === 0) ids.push(r.door.grant({ sshKeys: keysFor(ids.length + 1) }));
+      r.clock.t += below(10) === 0 ? DAY : below(90) * 60_000;
+      if (below(4) === 0) r.door.offers[0].tickPrice = ['1', '5000', '7000', '19999', '20000'][below(5)];
+      r.door.offers[0].home.free = below(3);
+      const live = ids.map((id) => r.state.grants[id]).filter((g) => g?.leaseId && g.endedAt === undefined);
+      const tick = BigInt(r.door.offers[0].tickPrice);
+      // A balance near what one more grant needs, or plenty.
+      const need = (BigInt(720 + live.length * 700) * tick * 11n) / 10n;
+      money.balance = below(2) ? need + BigInt(below(20_000)) - 10_000n : 100_000_000n;
+      for (const g of live) {
+        const lease = r.door.leases.get(g!.leaseId!);
+        if (lease && below(6) === 0) r.door.granteeTick(g!.leaseId!);
+        if (lease && below(10) === 0) r.door.close(g!.leaseId!);
+        // Near its day cap of 24 x tick x 1.5.
+        if (below(5) === 0) g!.daySpend = { day: new Date(r.clock.t).toISOString().slice(0, 10), micro: String(36n * tick - BigInt(below(3)) * tick + BigInt(below(3)) - 1n) };
+      }
+      await cycle({ ...r.deps, ...(core ? { core } : {}) });
+      const states = ids.map((id) => `${r.door.g(id).state}:${r.state.grants[id]?.fundTicks ?? '-'}`).join(',');
+      log.push(`${r.door.paid().length}/${r.door.pays.length} ${states} ${r.state.spend.micro} [${[...new Set(r.problems.map((p) => p.key))].sort().join(' ')}]`);
+      r.problems.length = 0;
+    }
+    story.push(`seed ${seed}: ${log.join('; ')}`);
+  }
+  return story;
+}
+
+let grantAlone: Promise<string[]> | undefined;
+const fundAlone = (): Promise<string[]> => (grantAlone ??= grantRuns());
+
+test('grant runs: opens, ticks, caps and waits all happen', async () => {
+  const all = (await fundAlone()).join(' ');
+  for (const k of ['active:', 'daycap', 'commitment']) assert.ok(all.includes(k), k);
+});
+
+test('grant runs with kinds 5 and 6 in charge: the same as the fund alone, every ok asked', async () => {
+  const c = grantCore('on');
+  try {
+    assert.deepEqual(await grantRuns(c.core), await fundAlone());
+    assert.ok(c.core.counts.asked > 50, String(c.core.counts.asked));
+    assert.deepEqual({ ...c.core.counts, asked: 0, same: 0, lost: 0 }, { asked: 0, same: 0, different: 0, unanswered: 0, lost: 0 });
+  } finally {
+    c.core.stop();
+  }
+});
+
+test('grant runs with kinds 5 and 6 in shadow: the same as the fund alone, and no difference', async () => {
+  const c = grantCore('shadow');
+  try {
+    assert.deepEqual(await grantRuns(c.core), await fundAlone());
+    await c.core.settled();
+    assert.equal(c.core.counts.different, 0);
+    assert.ok(!existsSync(join(c.dataDir, 'core-differs.json')));
+  } finally {
+    c.core.stop();
+  }
+});
+
+test('grant runs, the real charter-core in charge: the same as the fund alone, every answer the same', { skip: coreRunsHere(), timeout: 600_000 }, async () => {
+  const c = grantCore('on', { program: CORE_PROGRAM, args: [] });
+  try {
+    const without = await fundAlone();
+    assert.deepEqual(await grantRuns(c.core), without);
+    assert.deepEqual({ ...c.core.counts, asked: 0, same: 0, lost: 0 }, { asked: 0, same: 0, different: 0, unanswered: 0, lost: 0 });
+    console.log(`${CORE_PROGRAM}, CHARTER_CORE_GRANT on: ${without.length} runs of 20 cycles, ${c.core.counts.asked} questions asked, all as the fund alone`);
+  } finally {
+    c.core.stop();
+  }
 });

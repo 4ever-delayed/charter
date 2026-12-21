@@ -40,6 +40,11 @@ test('RULES: kind 1 is the tick rule under CHARTER_CORE, with the first example 
   assert.deepEqual(RULES.map((r) => r.kind), RULES.map((_, i) => i + 1), 'kinds count up from 1');
 });
 
+test('RULES: kinds 5 and 6 are the grant fund\'s day cap and commitment, both under CHARTER_CORE_GRANT', () => {
+  assert.deepEqual(RULES[4], { kind: 5, name: 'day_cap', setting: 'CHARTER_CORE_GRANT', check: { fields: [0n, 1n, 5000n, 5000n], answer: 'ok' } });
+  assert.deepEqual(RULES[5], { kind: 6, name: 'commitment', setting: 'CHARTER_CORE_GRANT', check: { fields: [3_960_000n, 720n, 5000n], answer: 'ok' } });
+});
+
 test('modeOf: off when unset, and any other value than off, shadow or on is refused by name', () => {
   assert.equal(modeOf(LATER, {}), 'off');
   assert.equal(modeOf(RANGES, { CHARTER_CORE_RANGES: ' ' }), 'off');

@@ -26,6 +26,10 @@ export const RULES: readonly CoreRule[] = [
   { kind: 3, name: 'deposit', setting: 'CHARTER_CORE_DEPOSIT', check: { fields: [100_000n, 1_000_000n, 0n, 0n], answer: 'give 100000' } },
   // A first deposit timeout of the day, inside the default cap (src/door/deposit-rule.test.ts): spent, lost, cap.
   { kind: 4, name: 'timeout', setting: 'CHARTER_CORE_TIMEOUT', check: { fields: [0n, 5000n, 100_000n], answer: 'ok' } },
+  // One grant's first tick of the day at 5000 (src/fund/grant-rule.test.ts): spent, live, tick, cost.
+  { kind: 5, name: 'day_cap', setting: 'CHARTER_CORE_GRANT', check: { fields: [0n, 1n, 5000n, 5000n], answer: 'ok' } },
+  // A first grant at 5000, with the balance that covers it exactly: balance, hours, tick.
+  { kind: 6, name: 'commitment', setting: 'CHARTER_CORE_GRANT', check: { fields: [3_960_000n, 720n, 5000n], answer: 'ok' } },
 ];
 
 /** The longest line the program reads, without its line feed. */

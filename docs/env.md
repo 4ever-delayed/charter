@@ -133,6 +133,7 @@ The grant fund (`deploy/fund/fund.env`). Besides its key, token and RPC files:
 | --- | --- | --- | --- |
 | `CHARTER_GRANT_MIN_LEASES` | no | `5` | Finished paid leases a host needs on record before a new grant opens on it. |
 | `CHARTER_GRANT_HOMES_PER_HOST` | no | `2` | Most live grant homes (a live lease or an open in progress) one host may hold at once; a new grant or an unpinned re-open skips a full host, and with every eligible host full it waits. `0` opens none. Renewals and a grant's own re-open are never blocked. |
+| `CHARTER_CORE_GRANT` | no | off | Kinds 5 and 6 of `charter-core` (`core/README.md`): a grant's day cap and whether the balance covers a new grant (`src/fund/grant-rule.ts`). Off, the fund's own rules decide, as before. `shadow`: the fund also asks the program, which it runs itself, writes both answers to `core-shadow.jsonl` in its data folder, and writes a difference to `core-differs.json` there (docs/ops.md, "charter-core in charge"). `on`: no grant is opened, re-opened or paid an hour unless the program gives the fund's own `ok`; with no yes in 3 s nothing is paid and nothing is ended, the problem is `core`, the next cycle asks again, and `core-state.json` alerts. A program without kinds 5 and 6 stops the fund at start (`CHARTER_CORE_GRANT needs a newer charter-core`), as does any value but `off`, `shadow` or `on`. |
 
 ## Development only
 

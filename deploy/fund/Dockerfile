@@ -15,6 +15,8 @@ WORKDIR /app
 ENV NODE_ENV=production
 COPY --from=build /app/node_modules ./node_modules
 COPY --from=build /app/dist ./dist
+# The proved program (core/README.md). Runs only with CHARTER_CORE_GRANT=shadow or on.
+COPY core/bin ./core/bin
 COPY package.json ./
 USER node
 CMD ["node", "dist/fund/main.js"]

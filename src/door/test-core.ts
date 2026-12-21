@@ -7,7 +7,7 @@ export function coreRunsHere(): false | string {
 }
 
 /**
- * charter-core's rules (kinds 1 to 4) in a few lines of JavaScript, by kind, for tests of what a service does with its answers. A kind
+ * charter-core's rules (kinds 1 to 6) in a few lines of JavaScript, by kind, for tests of what a service does with its answers. A kind
  * it does not have is answered `1 0 no unreadable`, as the program does. Not the program: that runs on Linux only.
  */
 export const FAKE_CORE = `require('readline').createInterface({ input: process.stdin }).on('line', (l) => { /*heard*/
@@ -24,6 +24,25 @@ export const FAKE_CORE = `require('readline').createInterface({ input: process.s
     if (n.length !== 5) return process.stdout.write('1 0 no unreadable\\n');
     const [, id, spent, lost, cap] = n;
     return process.stdout.write('4 ' + id + (spent + lost > top ? ' no too_big' : spent + lost > cap ? ' no cap' : ' ok') + '\\n');
+  }
+  if (l.startsWith('5 ') || l.startsWith('6 ')) {
+    const n = l.split(' ').map((x) => BigInt(x));
+    const five = l.startsWith('5 ');
+    if (n.length !== (five ? 6 : 5)) return process.stdout.write('1 0 no unreadable\\n');
+    const steps = (...xs) => xs.reduce((p, x) => (p === undefined || p * x > top ? undefined : p * x), 1n);
+    let no;
+    if (five) {
+      const [, , spent, live, tick, cost] = n;
+      const day = steps(live, 24n, tick, 3n);
+      const twice = spent + cost > top ? undefined : steps(spent + cost, 2n);
+      no = live === 0n || tick === 0n ? 'input' : day === undefined || twice === undefined ? 'too_big' : twice > day ? 'cap' : '';
+    } else {
+      const [, , balance, hours, tick] = n;
+      const have = steps(balance, 10n);
+      const owe = steps(hours, tick, 11n);
+      no = tick === 0n ? 'input' : have === undefined || owe === undefined ? 'too_big' : have < owe ? 'cap' : '';
+    }
+    return process.stdout.write(n[0] + ' ' + n[1] + (no ? ' no ' + no : ' ok') + '\\n');
   }
   if (l.startsWith('2 ')) {
     const [, id, price, elsewhere, floor, voucher, late, n, ...ends] = l.split(' ').map((x) => BigInt(x));
