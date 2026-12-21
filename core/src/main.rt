@@ -1,5 +1,6 @@
 //! charter-core: answers several kinds of question, the first number of each line saying which. Kind 1 is what the
-//! door may sign for one tick (src/rules/tick.rt). It reads questions from its input, a line each, and
+//! door may sign for one tick (src/rules/tick.rt), kind 2 whether a tick keeps one price across attempts
+//! (src/rules/ranges.rt). It reads questions from its input, a line each, and
 //! writes the answers to its output. It does nothing else, apart from
 //! the calls that Rattle's runtime makes to start, get memory and exit, and remembers nothing between lines.
 //!
@@ -15,6 +16,7 @@ use std::io::{self, Errno};
 mod rules;
 
 use rules::tick::decide;
+use rules::ranges;
 
 const INPUT: u32 = 0;
 const OUTPUT: u32 = 1;
@@ -48,6 +50,23 @@ pub enum Verdict {
     Charged,
     /// The voucher is over 64 bits.
     TooBig,
+}
+
+/// The answer to a question of kind 2.
+#[derive(Clone, Copy)]
+pub enum Ranged {
+    /// What the tick owns in this channel once the voucher is signed.
+    Take(u64),
+    /// A later tick of the same lease is on record.
+    Late,
+    /// The tick would own more than its price.
+    Price,
+    /// The parts are not well ordered.
+    Order,
+    /// More than 8 parts.
+    Many,
+    /// A sum is over 64 bits.
+    Big,
 }
 
 /// Reads one line of kind 1. `means` says that it takes exactly the lines that some question is written as.
@@ -100,6 +119,30 @@ fn longer(last: Option<u64>, d: u64) -> Option<u64>
     }
 }
 
+/// Every number of a line, as `scan` reads them.
+#[total]
+fn numbers(line: &[u8]) -> Option<Vec<u64>>
+    ensures { result ≡ specs.numbers line.now }
+{
+    let mut done: Vec<u64> = Vec::new();
+    let mut last: Option<u64> = None;
+    for &byte in line {
+        if byte == b' ' {
+            let Some(n) = last else { return None; };
+            done.push(n);
+            last = None;
+        } else if byte >= b'0' && byte <= b'9' {
+            let Some(n) = longer(last, (byte - b'0') as u64) else { return None; };
+            last = Some(n);
+        } else {
+            return None;
+        }
+    }
+    let Some(n) = last else { return None; };
+    done.push(n);
+    Some(done)
+}
+
 /// The first number of a line: its kind.
 #[total]
 fn kind_of(line: &[u8]) -> Option<u64>
@@ -137,6 +180,8 @@ fn answer(line: &[u8], out: &mut Vec<u8>)
         Some(kind) => {
             if kind == 1 {
                 answer_tick(line, out);
+            } else if kind == 2 {
+                answer_ranges(line, out);
             } else {
                 unreadable(out);
             }
@@ -172,6 +217,41 @@ fn answer_tick(line: &[u8], out: &mut Vec<u8>)
         Verdict::Amount => out.extend_from_slice(b"no amount"),
         Verdict::Charged => out.extend_from_slice(b"no charged"),
         Verdict::TooBig => out.extend_from_slice(b"no too_big"),
+    }
+    out.push(b'\n');
+}
+
+/// Adds the answer to a line of kind 2.
+#[total]
+fn answer_ranges(line: &[u8], out: &mut Vec<u8>)
+    ensures { out.new ≡ out.old ++ specs.reply_ranges (specs.numbers line.now) }
+{
+    let Some(nums) = numbers(line) else {
+        unreadable(out);
+        return;
+    };
+    if nums.len() < 8 || nums[0] != 2 {
+        unreadable(out);
+        return;
+    }
+    let (head, mine) = nums.as_slice().split_at(8);
+    if mine.len() % 2 != 0 || (mine.len() / 2) as u64 != head[7] {
+        unreadable(out);
+        return;
+    }
+    out.extend_from_slice(b"2 ");
+    put_number(out, head[1]);
+    out.push(b' ');
+    match ranges::decide(head[2], head[3], head[4], head[5], head[6], mine) {
+        Ranged::Take(owned) => {
+            out.extend_from_slice(b"take ");
+            put_number(out, owned);
+        }
+        Ranged::Late => out.extend_from_slice(b"no late"),
+        Ranged::Price => out.extend_from_slice(b"no price"),
+        Ranged::Order => out.extend_from_slice(b"no order"),
+        Ranged::Many => out.extend_from_slice(b"no many"),
+        Ranged::Big => out.extend_from_slice(b"no too_big"),
     }
     out.push(b'\n');
 }

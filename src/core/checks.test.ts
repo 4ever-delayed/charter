@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { existsSync, readFileSync } from 'node:fs';
 
 // The task which puts a rule in charge adds its kind here.
-const PROVED_KINDS = [1];
+const PROVED_KINDS = [1, 2];
 
 interface Check {
   id: string;

@@ -1,6 +1,7 @@
 # charter-core
 
-Answers several kinds of question; today one, what the door may sign for one tick. A small [Rattle](https://github.com/anthropics/rattle)
+Answers several kinds of question; today two: what the door may sign for one tick (kind 1), and whether one more voucher
+keeps a tick at one price over all of a host's channels (kind 2). A small [Rattle](https://github.com/anthropics/rattle)
 program: a service writes a question on a line, and it writes the answer on a line. The first number of a line is its kind,
 and a kind it has no rule for is answered `1 0 no unreadable`, as is any line it cannot read or over 512 bytes.
 Services ask it through `src/core/client.ts`, whose `RULES` (`src/core/rules.ts`) lists each kind.
@@ -9,32 +10,42 @@ Services ask it through `src/core/client.ts`, whose `RULES` (`src/core/rules.ts`
 $ printf '1 7 5000 5000 50000 50000 0\n1 8 5000 5000 50000 55000 0\n' | core/bin/charter-core
 1 7 sign 55000
 1 8 no charged
+$ printf '2 9 5000 0 50000 55000 0 0\n2 10 5000 0 60000 65000 0 1 50000 55000\n' | core/bin/charter-core
+2 9 take 5000
+2 10 no price
 ```
 
 The numbers of kind 1 are: kind, id, price, amount asked, charged when this tick first signed, charged now, highest voucher booked
-without an answer. The second line is the theft of 2026-12-15. It runs on x86-64 Linux with AVX2 only.
+without an answer. The second line is the theft of 2026-12-15. The numbers of kind 2 are: kind, id, price, what the tick owns in
+the host's other channels, the most a voucher on this channel is signed on top of, the voucher, 1 when a later tick of the
+lease is on record, the number of the tick's parts of this channel, and each part's from and to. The last line is a second
+price for a tick that owns (50000, 55000] already. It answers `take <what the tick then owns here>`, or `no late`, `no price`,
+`no order`, `no many` (over 8 parts) or `no too_big`. It runs on x86-64 Linux with AVX2 only.
 
 | Path | What it is |
 |---|---|
 | `src/main.rt` | The program and its contracts: it reads a line, and its kind says which rule answers |
-| `src/rules/` | A rule for each kind, and its contracts. `tick.rt` is kind 1 |
-| `specs/` | What the contracts mean. **To know what is promised, read these two.** `specs/Tick.antt` is kind 1's rule. |
+| `src/rules/` | A rule for each kind, and its contracts. `tick.rt` is kind 1, `ranges.rt` kind 2 |
+| `specs/` | What the contracts mean. **To know what is promised, read these two.** `specs/Tick.antt` is kind 1's rule, `specs/Ranges.antt` kind 2's. |
 | `proofs/` | Why it holds. Rattle checks these, so you need not. `Guarantee.antt` has worked examples. |
 | `bin/` | The proved program, and what it was built from |
 | `build.sh` | Proves it, checks that broken versions are refused, and writes `bin/` |
 
 **What Rattle checked:** whatever it is sent, every byte that this program writes is part of the right answer to a line that
 it read, in order; it asks for no more input while it owes an answer; its own code does nothing but read its input and
-write its output; and no voucher it allows is over `max(start, unanswered) + price`.
+write its output; no voucher it allows is over `max(start, unanswered) + price` (kind 1); and given the numbers it is sent,
+it answers `take` only when no later tick is on record, the tick's parts are well ordered and at most 8, and what the tick
+then owns, with what it owns elsewhere, is at most its price (kind 2).
 
 **What that does not say:** that the process makes only those system calls, since Rattle's runtime makes its own to start, to get
-memory and to exit; that the door sends true numbers, or obeys; anything about
-several attempts at one tick, which the door holds to one price by itself (`src/door/tick-ranges.ts`, tested, not proved); that the program is fast, or answers at all; or that
+memory and to exit; that the door sends true numbers, or obeys; that the door's book of which tick owns each part
+(`src/door/tick-ranges.ts`, `ticks.json`) is kept truly, or that the totals it sends are its sums, which is TypeScript, tested and not
+proved; that the program is fast, or answers at all; or that
 Rattle, a research preview, has no bugs. See `docs/superpowers/specs/2026-12-21-charter-core-design.md`.
 
 ## Changing it
 
-`src/door/tick-voucher.ts` holds the same rule: change both. The program is proved on the Rattle server, in under a minute:
+`src/door/tick-voucher.ts` (kind 1) and `src/door/tick-range-rule.ts` (kind 2) hold the same rules: change both. The program is proved on the Rattle server, in a minute or two:
 
 ```sh
 tar cf - --exclude bin core | ssh root@<server> 'rm -rf /root/charter-core/core && mkdir -p /root/charter-core && tar xf - -C /root/charter-core && /root/charter-core/core/build.sh'

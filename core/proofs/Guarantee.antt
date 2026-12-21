@@ -79,3 +79,39 @@ a_field_missing = refl
 
 two_lines : answers [] (bytes "1 7 5 5 0 0 0\n1 8 5 6 0 0 0\n1 9 ") ≡ bytes "1 7 sign 5\n1 8 no amount\n"
 two_lines = refl
+
+-- ---- Kind 2: `2 <id> <price> <elsewhere> <floor> <voucher> <late> <n> <from1> <to1> ...`
+
+-- The first voucher of a tick: it owns its price.
+a_first_part : answer (bytes "2 7 5000 0 50000 55000 0 0") ≡ bytes "2 7 take 5000\n"
+a_first_part = refl
+
+-- A second full price for the same tick, on top of the part that it owns already.
+a_second_price : answer (bytes "2 8 5000 0 60000 65000 0 1 50000 55000") ≡ bytes "2 8 no price\n"
+a_second_price = refl
+
+-- The same part signed again owns nothing more.
+the_same_part : answer (bytes "2 9 5000 0 50000 55000 0 1 50000 55000") ≡ bytes "2 9 take 5000\n"
+the_same_part = refl
+
+-- Its price was signed on another channel.
+paid_elsewhere : answer (bytes "2 10 5000 5000 50000 55000 0 0") ≡ bytes "2 10 no price\n"
+paid_elsewhere = refl
+
+a_late_tick : answer (bytes "2 11 5000 0 50000 55000 1 0") ≡ bytes "2 11 no late\n"
+a_late_tick = refl
+
+nine_parts : answer (bytes "2 12 5000 0 50000 55000 0 9 0 1 10 11 20 21 30 31 40 41 50 51 60 61 70 71 80 81") ≡ bytes "2 12 no many\n"
+nine_parts = refl
+
+out_of_order : answer (bytes "2 13 5000 0 50000 55000 0 2 20 30 5 10") ≡ bytes "2 13 no order\n"
+out_of_order = refl
+
+an_empty_part : answer (bytes "2 13 5000 0 50000 55000 0 1 5 5") ≡ bytes "2 13 no order\n"
+an_empty_part = refl
+
+ranges_too_big : answer (bytes "2 14 18446744073709551615 18446744073709551615 0 18446744073709551615 0 0") ≡ bytes "2 14 no too_big\n"
+ranges_too_big = refl
+
+a_part_missing : answer (bytes "2 15 5000 0 50000 55000 0 2 1 2") ≡ bytes "1 0 no unreadable\n"
+a_part_missing = refl

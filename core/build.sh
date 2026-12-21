@@ -76,6 +76,10 @@ refused hides-a-failure proofs/Lib.antt src/main.rt 'Err(_) => 1,' 'Err(_) => 0,
 # A kind 1 answer that says it is of kind 2.
 refused answers-another-kind "$(goals answer_tick)" src/main.rt 'out.extend_from_slice(b"1 ");' 'out.extend_from_slice(b"2 ");'
 refused answers-what-it-did-not-read proofs/Lib.antt src/main.rt 'buffer.split_at(count).0' 'buffer.split_at(count).1'
+# Kind 2: a second price for one tick, from another channel; a part signed again counted twice; a tick after a later one.
+refused two-prices-one-tick "$(goals rules-ranges-decide)" src/rules/ranges.rt 'if elsewhere + owned > price {' 'if owned > price {'
+refused forgets-the-overlap "$(goals rules-ranges-left_of)" src/rules/ranges.rt 'let kept = size - overlap;' 'let kept = size;'
+refused takes-a-late-tick "$(goals rules-ranges-decide)" src/rules/ranges.rt 'if late != 0 {' 'if late != 0 && false {'
 # The worked examples and the written-out claim are checked too.
 refused a-false-example proofs/Guarantee.antt proofs/Guarantee.antt 'bytes "1 7 sign 55000\n"' 'bytes "1 7 sign 55001\n"'
 

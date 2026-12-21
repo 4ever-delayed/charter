@@ -13,12 +13,13 @@
   {
     "id": "tick-ranges",
     "rule": "One price per tick across attempts, restarts and channels.",
-    "state": "typescript",
+    "state": "proved",
     "kind": 2,
     "setting": "CHARTER_CORE_RANGES",
-    "source": "src/door/tick-ranges.ts",
-    "says": "The door writes down which tick each part of a channel was signed for, and refuses a second price for a tick across attempts, restarts and channels.",
-    "doesNotSay": "Rattle has not checked this rule; the TypeScript beside it decides, and its tests are the only check."
+    "spec": "core/specs/Ranges.antt",
+    "source": "src/door/tick-range-rule.ts",
+    "says": "Rattle checked this rule: given the numbers it is sent (the tick's price, what it owns in the host's other channels, the floor, the voucher, whether a later tick is on record, and its parts of this channel), it allows a voucher only when no later tick is on record, the parts are well ordered and at most 8, and what the tick then owns here, with what it owns elsewhere, is at most its price.",
+    "doesNotSay": "It does not say that the door's book of which tick owns each part (ticks.json) is kept truly, that the door sends true totals or obeys the answer, that the program is fast or answers at all, or that Rattle, a research preview, has no bugs."
   },
   {
     "id": "host-deposit",

@@ -1,10 +1,14 @@
 -- The lines: how a question is read and an answer is written.
 
 from Rattle.core.specs.Numbers.Decimal use digit, of_natural
+from Rattle.job.specs.Ranges use Question, question
+from Rattle.job.specs.Ranges use decide as decide_ranges
 from Rattle.job.specs.Tick use decide
-from Rattle.job.types use Amount, Ask, Charged, Sign, TooBig, Verdict
+from Rattle.job.types use Amount, Ask, Big, Charged, Late, Many, Order, Price, Ranged, Sign, Take, TooBig, Verdict
 from RattleGenerated.Prelude use
-    List, None, Option, Some, [], cond, eqb, leb, length, ltb, ℕ, ◌&&◌, ◌*◌, ◌++◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌∷◌, ◌≡◌
+    Bool, List, None, Option, Some, [], cond, drop, eqb, leb, length, ltb, ℕ,
+    ◌&&◌, ◌*◌, ◌++◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌∷◌, ◌≡◌
+from native.List use get_or
 from text.TextBytes use bytes
 
 -- ---- What a question means
@@ -81,6 +85,42 @@ abbrev pub reply : Option Ask → List ℕ
 reply None = unread
 reply (Some ask) = bytes "1 " ++ of_natural ask.id ++ 32 ∷ verdict_text (decide ask) ++ [ 10 ]
 
+-- ---- Kind 2: `2 <id> <price> <elsewhere> <floor> <voucher> <late> <n> <from1> <to1> ... <fromN> <toN>`
+
+-- Every number of a line, read as `read_ask` reads them.
+abbrev pub numbers : List ℕ → Option (List ℕ)
+numbers line = elim (see_all [] None line) [
+  | None ↦ None
+  | Some seen ↦ elim seen.last [ None ↦ None | Some n ↦ Some (seen.done ++ [ n ]) ]
+]
+
+-- The i-th number, counted from 0.
+abbrev pub field : List ℕ → ℕ → ℕ
+field numbers i = get_or numbers i 0
+
+-- Kind 2, with n parts after its eight first numbers.
+abbrev pub is_ranges : List ℕ → Bool
+is_ranges numbers = leb 8 (length numbers) && eqb (field numbers 0) 2 && eqb (length numbers - 8) (field numbers 7 * 2)
+
+abbrev pub ranges_question : List ℕ → Question
+ranges_question numbers =
+    question (field numbers 2) (field numbers 3) (field numbers 4) (field numbers 5) (field numbers 6) (drop 8 numbers)
+
+abbrev pub ranged_text : Ranged → List ℕ
+ranged_text (Take owned) = bytes "take " ++ of_natural owned
+ranged_text Late = bytes "no late"
+ranged_text Price = bytes "no price"
+ranged_text Order = bytes "no order"
+ranged_text Many = bytes "no many"
+ranged_text Big = bytes "no too_big"
+
+abbrev pub reply_ranges : Option (List ℕ) → List ℕ
+reply_ranges None = unread
+reply_ranges (Some numbers) =
+    cond (is_ranges numbers)
+      (bytes "2 " ++ of_natural (field numbers 1) ++ 32 ∷ ranged_text (decide_ranges (ranges_question numbers)) ++ [ 10 ])
+      unread
+
 -- ---- Which kind of question a line is
 
 -- Its first number, which ends at the first space. A line with no space has none.
@@ -95,11 +135,12 @@ kind_from kind (byte ∷ rest) =
 abbrev pub kind_of : List ℕ → Option ℕ
 kind_of line = kind_from None line
 
--- Each kind has its own answer. Kind 1 is the tick (specs/Tick.antt); any other kind is unreadable.
+-- Each kind has its own answer. Kind 1 is the tick (specs/Tick.antt), kind 2 its ranges (specs/Ranges.antt); any other
+-- kind is unreadable.
 abbrev pub dispatch : List ℕ → List ℕ
 dispatch line = elim (kind_of line) [
   | None ↦ unread
-  | Some kind ↦ cond (eqb kind 1) (reply (read_ask line)) unread
+  | Some kind ↦ cond (eqb kind 1) (reply (read_ask line)) (cond (eqb kind 2) (reply_ranges (numbers line)) unread)
 ]
 
 -- A line without its line feed.

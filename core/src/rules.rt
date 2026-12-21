@@ -2,3 +2,6 @@
 
 /// Kind 1: what the door may sign for one tick.
 pub mod tick;
+
+/// Kind 2: whether one more voucher keeps a tick at one price over all of a host's channels.
+pub mod ranges;

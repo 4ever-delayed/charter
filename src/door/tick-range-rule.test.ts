@@ -1,9 +1,12 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import { mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { MAX_RANGES, rangeAnswerText, rangeVerdict, type RangeQuestion } from './tick-range-rule.js';
+import { CORE_PROGRAM } from '../core/client.js';
+import { coreRunsHere } from './test-core.js';
+import { MAX_RANGES, rangeAnswerText, rangeFields, rangeVerdict, type RangeQuestion } from './tick-range-rule.js';
 import { TickRanges } from './tick-ranges.js';
 
 const TOP = (1n << 64n) - 1n;
@@ -97,4 +100,64 @@ test('100,000 random questions: TickRanges.may on a book of the same numbers ans
     if (!('no' in said && ['many', 'order'].includes(said.no))) assert.equal(may, before(question), `run ${run}: against the rule as it was: ${JSON.stringify(question, (_k, v: unknown) => (typeof v === 'bigint' ? String(v) : v))}`);
   }
   for (const [k, v] of Object.entries(counts)) assert.ok(v > 100, `${k}: ${v}`);
+});
+
+/** Questions whose numbers sit where the rule turns: beside each other, beside 0 and beside 2^64, and anywhere. */
+function hard(n: number, seed: number): RangeQuestion[] {
+  let s = seed;
+  const rnd = (): number => {
+    s = (Math.imul(s, 1_103_515_245) + 12_345) >>> 0;
+    return s >>> 8;
+  };
+  const clip = (v: bigint): bigint => (v < 0n ? 0n : v > TOP ? TOP : v);
+  const any = (): bigint => clip(((BigInt(rnd()) << 48n) | (BigInt(rnd()) << 24n) | BigInt(rnd())) >> BigInt(rnd() % 72));
+  const near = (v: bigint): bigint => (rnd() % 6 === 0 ? any() : clip(v + BigInt(rnd() % 7) - 3n));
+  return Array.from({ length: n }, () => {
+    const price = rnd() % 8 === 0 ? TOP - BigInt(rnd() % 3) : rnd() % 2 ? BigInt(rnd() % 20) : any();
+    const floor = rnd() % 8 === 0 ? TOP - BigInt(rnd() % 3) : rnd() % 2 ? BigInt(rnd() % 30) : any();
+    const voucher = near(floor + price);
+    const mine: Array<readonly [bigint, bigint]> = [];
+    let at = rnd() % 2 ? near(floor) : BigInt(rnd() % 10);
+    for (let i = rnd() % 11; i > 0; i--) {
+      const from = rnd() % 15 === 0 ? any() : clip(at + BigInt(rnd() % 3));
+      const to = rnd() % 15 === 0 ? any() : rnd() % 3 ? near(voucher) : clip(from + BigInt(rnd() % 6));
+      mine.push([from, to]);
+      at = to;
+    }
+    return { price, elsewhere: rnd() % 3 ? 0n : rnd() % 4 ? BigInt(rnd() % 20) : any(), floor, voucher, late: rnd() % 25 === 0 ? 1n : 0n, mine };
+  });
+}
+
+const ask = (input: string | Buffer): string => {
+  const r = spawnSync(CORE_PROGRAM, [], { input, env: {}, encoding: 'latin1', maxBuffer: 1 << 28 });
+  assert.equal(r.status, 0, String(r.error ?? r.signal ?? r.stderr));
+  return r.stdout;
+};
+
+test('charter-core answers 200,000 random questions of kind 2 as rangeVerdict does', { skip: coreRunsHere() }, () => {
+  const qs = hard(200_000, 11);
+  const got = ask(qs.map((q, i) => `2 ${i} ${rangeFields(q).join(' ')}\n`).join('')).split('\n');
+  const kinds = new Map<string, number>();
+  qs.forEach((q, i) => {
+    const want = rangeAnswerText(rangeVerdict(q));
+    const k = want.replace(/ \d+$/, '');
+    kinds.set(k, (kinds.get(k) ?? 0) + 1);
+    assert.equal(got[i], `2 ${i} ${want}`, rangeFields(q).join(' '));
+  });
+  assert.equal(got.length, qs.length + 1);
+  for (const k of ['take', 'no price', 'no order', 'no many', 'no late', 'no too_big']) assert.ok((kinds.get(k) ?? 0) > 500, `${k}: ${kinds.get(k)}`);
+});
+
+test('charter-core never answers a kind 2 line it cannot read but as unreadable', { skip: coreRunsHere() }, () => {
+  const good = '2 7 5000 0 50000 55000 0 1 40000 45000';
+  // A part already owned, and a new one: two prices.
+  assert.equal(ask(`${good}\n`), '2 7 no price\n');
+  // Many parts are answered while the line is within 512 bytes.
+  const many = `2 7 5000 0 50000 55000 0 24 ${Array.from({ length: 24 }, (_, i) => `${i * 2} ${i * 2 + 1}`).join(' ')}`;
+  assert.equal(ask(`${many}\n`), '2 7 no many\n');
+  const bad = [
+    good + ' ', good + ' 1', good.replace(' 1 40000', ' 2 40000'), good.replace(' 1 40000', ' 0 40000'), good.replace(' 1 40000 45000', ' 1 40000'),
+    good.replace(' 5000 ', ' 05000 '), good.replace(' 45000', ' 18446744073709551616'), '2 7 5000 0 50000 55000 0', `${many} ${'1 '.repeat(250)}1`.slice(0, 513),
+  ];
+  assert.equal(ask(bad.map((l) => l + '\n').join('')), '1 0 no unreadable\n'.repeat(bad.length));
 });
