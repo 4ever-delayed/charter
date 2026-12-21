@@ -2,6 +2,9 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { existsSync, readFileSync } from 'node:fs';
 
+// The task which puts a rule in charge adds its kind here.
+const PROVED_KINDS = [1];
+
 interface Check {
   id: string;
   rule: string;
@@ -48,4 +51,24 @@ test('every says of a proved row contains "given the"', () => {
 test('ids are unique', () => {
   const ids = checks.map((c) => c.id);
   assert.equal(new Set(ids).size, ids.length);
+});
+
+test('state is one of proved, rattle, typescript, by_hand', () => {
+  for (const c of checks) assert.ok(['proved', 'rattle', 'typescript', 'by_hand'].includes(c.state), `${c.id}: ${c.state}`);
+});
+
+test('kinds 1 to 10 each appear exactly once', () => {
+  for (let k = 1; k <= 10; k++) assert.equal(checks.filter((c) => c.kind === k).length, 1, `kind ${k}`);
+});
+
+test('the proved kinds are exactly PROVED_KINDS', () => {
+  assert.deepEqual(proved.map((c) => c.kind).sort(), [...PROVED_KINDS].sort());
+});
+
+test('a row that is not proved has no spec', () => {
+  for (const c of checks) if (c.state !== 'proved') assert.equal(c.spec, undefined, c.id);
+});
+
+test('rule, says and doesNotSay are not empty', () => {
+  for (const c of checks) for (const k of ['rule', 'says', 'doesNotSay'] as const) assert.ok(c[k].trim().length > 0, `${c.id} ${k}`);
 });

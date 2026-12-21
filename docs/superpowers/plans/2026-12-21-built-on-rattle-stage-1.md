@@ -34,6 +34,18 @@
 
 Each line's test is in the task named.
 
+## Found during Task 1
+
+Decisions not on the table below, listed in `docs/rattle-checks.json` as `typescript` or `by_hand`. No task in this plan proves any of them yet.
+
+- `allowance-refund`: `src/allow/biller.ts`
+- `refund-idle`: `src/x402/claims.ts`
+- `recurring-bounties`: `src/door/recurring.ts`
+- `capital-at-risk`: `src/door/capital.ts`
+- `host-tick-gate`: `src/host/x402.ts`
+- `door-paid-routes`: `src/door/x402.ts`
+- `fit-payments`: `src/fit/pay.ts`
+
 ---
 
 ## The rules

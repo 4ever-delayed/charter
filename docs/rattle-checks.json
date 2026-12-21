@@ -17,7 +17,7 @@
     "kind": 2,
     "setting": "CHARTER_CORE_RANGES",
     "source": "src/door/tick-ranges.ts",
-    "says": "The door holds a tick to one price across attempts and restarts, and its tests cover that.",
+    "says": "The door writes down which tick each part of a channel was signed for, and refuses a second price for a tick across attempts, restarts and channels.",
     "doesNotSay": "Rattle has not checked this rule; the TypeScript beside it decides, and its tests are the only check."
   },
   {
@@ -27,7 +27,7 @@
     "kind": 3,
     "setting": "CHARTER_CORE_DEPOSIT",
     "source": "src/door/hosts.ts",
-    "says": "The door keeps each deposit inside its tier's cap and opens one deposit per host.",
+    "says": "The door picks a deposit by the host's tier and refuses one that would pass the tier's cap or when the host already has that deposit locked.",
     "doesNotSay": "Rattle has not checked this rule; the TypeScript beside it decides, and its tests are the only check."
   },
   {
@@ -155,5 +155,53 @@
     "source": "src/door/host-http.ts",
     "says": "The door's own code signs each voucher with its key.",
     "doesNotSay": "Rattle has not checked the signing, and a signed voucher is not a statement that the numbers behind it are true."
+  },
+  {
+    "id": "refund-idle",
+    "rule": "An idle renter channel's deposit is refunded after a set idle time.",
+    "state": "typescript",
+    "source": "src/x402/claims.ts",
+    "says": "The door claims, settles and refunds through the facilitator, and refunds a channel only after it has been idle for the set time.",
+    "doesNotSay": "Rattle has not checked this rule; the TypeScript beside it decides, and its tests are the only check."
+  },
+  {
+    "id": "recurring-bounties",
+    "rule": "A recurring bounty stays inside its takers per period, its number of periods and its total in USDC.",
+    "state": "typescript",
+    "source": "src/door/recurring.ts",
+    "says": "The door refuses a claim past a recurring bounty's limits and records a payout only inside them.",
+    "doesNotSay": "Rattle has not checked this rule; the TypeScript beside it decides, and its tests are the only check."
+  },
+  {
+    "id": "capital-at-risk",
+    "rule": "The capital at risk is the deposits not withdrawn and not yet charged, and the caps count it.",
+    "state": "typescript",
+    "source": "src/door/capital.ts",
+    "says": "The door keeps one running total of capital at risk per host, and the deposit caps read it.",
+    "doesNotSay": "Rattle has not checked this rule; the TypeScript beside it decides, and its tests are the only check."
+  },
+  {
+    "id": "host-tick-gate",
+    "rule": "A host accepts a paid tick only from the door and settles only an answer that succeeded.",
+    "state": "typescript",
+    "source": "src/host/x402.ts",
+    "says": "The host answers 403 to a payment from any payer but the door, and settles no answer that is not 2xx.",
+    "doesNotSay": "Rattle has not checked this rule; the TypeScript beside it decides, and its tests are the only check."
+  },
+  {
+    "id": "door-paid-routes",
+    "rule": "The door's own paid routes charge the price set for them through x402.",
+    "state": "typescript",
+    "source": "src/door/x402.ts",
+    "says": "The door asks for payment through x402 before it answers a paid route.",
+    "doesNotSay": "Rattle has not checked this rule; the TypeScript beside it decides, and its tests are the only check."
+  },
+  {
+    "id": "fit-payments",
+    "rule": "A resident's paid fit call is checked and settled through a facilitator.",
+    "state": "typescript",
+    "source": "src/fit/pay.ts",
+    "says": "The resident checks and settles each payment through a facilitator before it answers.",
+    "doesNotSay": "Rattle has not checked this rule; the TypeScript beside it decides, and its tests are the only check."
   }
 ]
