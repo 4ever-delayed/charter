@@ -3,6 +3,7 @@ import { basename, dirname } from 'node:path';
 import { CORE_CHECK_MS, CORE_PROGRAM, CORE_WAIT_MS, CoreClient } from '../core/client.js';
 import { modeOf, RULES, type CoreMode, type CoreRule } from '../core/rules.js';
 import { depositAnswerText, depositFields, type DepositAnswer, type DepositQuestion, type TimeoutAnswer } from './deposit-rule.js';
+import { payoutAnswerText, payoutFields, type PayoutAnswer, type PayoutQuestion } from './payout-rule.js';
 import { rangeAnswerText, rangeFields, type RangeAnswer, type RangeQuestion } from './tick-range-rule.js';
 import { answerText, type TickAnswer, type TickQuestion } from './tick-voucher.js';
 
@@ -11,7 +12,7 @@ export { CORE_ANSWER_MS, CORE_CHECK_MS, CORE_PROGRAM, CORE_RESTART_MS, CORE_SHAD
 export const CORE_STATE_FILE = 'core-state.json';
 /**
  * In shadow: the last difference seen (`CoreDiffer`), of any kind: a tick the door's book allowed that kind 2 refuses, or an
- * answer of kind 3 or 4 other than the door's. Read by deploy/ops/charter-core-check.sh, which alerts on it under the key
+ * answer of kind 3, 4 or 8 other than the door's. Read by deploy/ops/charter-core-check.sh, which alerts on it under the key
  * `core-shadow`. No such file while there has been none.
  */
 export const CORE_DIFFERS_FILE = 'core-differs.json';
@@ -32,6 +33,8 @@ export const RANGES = RULES[1]!;
 export const DEPOSIT = RULES[2]!;
 /** Kind 4: deposits lost to timeouts stay inside the day's cap. */
 export const TIMEOUT = RULES[3]!;
+/** Kind 8: what one referral payout may send. */
+export const REFERRAL = RULES[7]!;
 
 /**
  * Kind 2 (CHARTER_CORE_RANGES), asked of the same program as kind 1. In shadow (`ask`) nothing waits for it. In charge
@@ -70,6 +73,18 @@ export interface TimeoutCore {
   ask(host: string, spent: bigint, lost: bigint, cap: bigint, ours: TimeoutAnswer): void;
   /** True only when `ours` is `ok` and the program says the same. Never throws. */
   decide(host: string, spent: bigint, lost: bigint, cap: bigint, ours: TimeoutAnswer): Promise<boolean>;
+}
+
+/**
+ * Kind 8 (CHARTER_CORE_REFERRAL), asked of the same program. In shadow (`ask`) nothing waits for it and the door pays what
+ * its own rule gives. In charge (`decide`) a payout's intent is written, and the payout sent, only on its yes to the door's
+ * own `pay`. `to` is the referrer's address: it names the payout in the records, and is not part of the question.
+ */
+export interface PayoutCore {
+  inCharge: boolean;
+  ask(to: string, q: PayoutQuestion, ours: PayoutAnswer): void;
+  /** True only when `ours` is a `pay` and the program says the same. Never throws. */
+  decide(to: string, q: PayoutQuestion, ours: PayoutAnswer): Promise<boolean>;
 }
 
 /** CHARTER_CORE: unset or `off` (nothing runs), `shadow` (asked, and only logged), or `on` (in charge: no voucher without its yes). */
@@ -137,6 +152,8 @@ export class CoreShadow {
   readonly deposits: DepositCore | undefined;
   /** Kind 4, on this program; undefined while CHARTER_CORE_TIMEOUT is off. */
   readonly timeouts: TimeoutCore | undefined;
+  /** Kind 8, on this program; undefined while CHARTER_CORE_REFERRAL is off. */
+  readonly referrals: PayoutCore | undefined;
 
   constructor(
     private readonly o: {
@@ -152,6 +169,8 @@ export class CoreShadow {
       deposit?: CoreMode;
       /** CHARTER_CORE_TIMEOUT. */
       timeout?: CoreMode;
+      /** CHARTER_CORE_REFERRAL. */
+      referral?: CoreMode;
       /** CHARTER_CORE, for the hourly summary. Unsaid: `on` when `inCharge`, else `off` when another setting is given, else `shadow`. */
       tick?: CoreMode;
       /** CORE_DIFFERS_FILE: differences seen in shadow, alerted on. */
@@ -164,7 +183,7 @@ export class CoreShadow {
     },
   ) {
     this.inCharge = o.inCharge === true;
-    this.charge = this.inCharge || [o.ranges, o.deposit, o.timeout].includes('on');
+    this.charge = this.inCharge || this.settings().some(([, m]) => m === 'on');
     this.client = new CoreClient({
       program: o.program ?? CORE_PROGRAM,
       args: o.args,
@@ -198,6 +217,13 @@ export class CoreShadow {
       decide: (host, spent, lost, cap, ours) =>
         this.agrees(TIMEOUT, host, [spent, lost, cap], ours, ours === 'ok', `charter-core gave no yes to booking a deposit timeout of ${lost} for host ${host} as the door's own wait`, "a deposit timeout was not booked as the door's own wait"),
     };
+    const referral = o.referral ?? 'off';
+    this.referrals = referral === 'off' ? undefined : {
+      inCharge: referral === 'on',
+      ask: (to, q, ours) => this.shadowAsk(REFERRAL, to, payoutFields(q), payoutAnswerText(ours), `referral to ${to}`),
+      decide: (to, q, ours) =>
+        this.agrees(REFERRAL, to, payoutFields(q), payoutAnswerText(ours), 'pay' in ours, `charter-core gave no yes to ${payoutAnswerText(ours)} to ${to}`, 'a referral payout was not sent'),
+    };
     this.hourly = setInterval(() => this.summary(), HOUR_MS);
     this.hourly.unref();
     if (this.charge) {
@@ -221,11 +247,19 @@ export class CoreShadow {
     return false;
   }
 
-  /** In shadow, for kinds 3 and 4: asks, and an answer other than the door's is written down and alerted on. */
-  private shadowAsk(rule: CoreRule, host: string, fields: readonly bigint[], ours: string): void {
-    this.client.ask(rule, host, fields, ours, (said) => {
-      if (said !== undefined && said !== ours) this.differ(`host ${host}: kind ${rule.kind} (${rule.name}) says ${said} where the door says ${ours}`);
+  /**
+   * In shadow, for kinds 3, 4 and 8: asks, and an answer other than the door's is written down and alerted on, naming what it
+   * was about as `about` says (`host <id>` unless said).
+   */
+  private shadowAsk(rule: CoreRule, who: string, fields: readonly bigint[], ours: string, about = `host ${who}`): void {
+    this.client.ask(rule, who, fields, ours, (said) => {
+      if (said !== undefined && said !== ours) this.differ(`${about}: kind ${rule.kind} (${rule.name}) says ${said} where the door says ${ours}`);
     });
+  }
+
+  /** Each setting but CHARTER_CORE, and its mode as given. */
+  private settings(): Array<[string, CoreMode | undefined]> {
+    return [['CHARTER_CORE_RANGES', this.o.ranges], ['CHARTER_CORE_DEPOSIT', this.o.deposit], ['CHARTER_CORE_TIMEOUT', this.o.timeout], ['CHARTER_CORE_REFERRAL', this.o.referral]];
   }
 
   private differs(host: string, q: RangeQuestion, said: RangeAnswer): void {
@@ -385,7 +419,9 @@ export class CoreShadow {
 
   private summary(): void {
     const c = this.counts;
-    const modes = ([['CHARTER_CORE', this.o.tick ?? (this.inCharge ? 'on' : [this.o.ranges, this.o.deposit, this.o.timeout].some((m) => m && m !== 'off') ? 'off' : 'shadow')], ['CHARTER_CORE_RANGES', this.o.ranges], ['CHARTER_CORE_DEPOSIT', this.o.deposit], ['CHARTER_CORE_TIMEOUT', this.o.timeout]] as const)
+    const others = this.settings();
+    const tick = this.o.tick ?? (this.inCharge ? 'on' : others.some(([, m]) => m && m !== 'off') ? 'off' : 'shadow');
+    const modes = ([['CHARTER_CORE', tick], ...others] as Array<[string, CoreMode | undefined]>)
       .filter(([, m]) => m !== undefined && m !== 'off').map(([k, m]) => `${k} ${m}`).join(', ');
     this.say(`charter-door: charter-core (${modes}) since start: ${c.asked} asked, ${c.same} the same, ${c.different} different, ${c.otherVoucher} other vouchers, ${c.unanswered} unanswered, ${c.lost} lines not written${this.charge ? `, ${this.state.blocked} payments not signed` : ''}`);
     this.client.record({ kind: 'summary', ...c, ...(this.charge ? { blocked: this.state.blocked } : {}) });

@@ -1205,7 +1205,7 @@ sed -i 's/^CHARTER_CORE=.*/CHARTER_CORE=shadow/' /root/charter-door/door.env
 docker compose -f /opt/charter/deploy/door/docker-compose.yml up -d --no-build charter-door
 ```
 
-**The alert.** "Charter core: payments to hosts" comes within about 15 s of a payment that was not signed, and within about a
+**The alert.** "Charter core: the door's payments" comes within about 15 s of a payment that was not signed or sent, and within about a
 minute when the program stays down. One recovery message follows, ten minutes after the last payment held back.
 
 - `no answer`, or `no right answer`: the program does not run or is too slow. `docker logs --since 10m charter-door | grep charter-core`.

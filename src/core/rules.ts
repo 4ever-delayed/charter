@@ -32,6 +32,8 @@ export const RULES: readonly CoreRule[] = [
   { kind: 6, name: 'commitment', setting: 'CHARTER_CORE_GRANT', check: { fields: [3_960_000n, 720n, 5000n], answer: 'ok' } },
   // A first pull for a tick of 5000 with nothing in credit (src/allow/pull-rule.test.ts): credit, tick, remaining.
   { kind: 7, name: 'pull', setting: 'CHARTER_CORE_PULL', check: { fields: [0n, 5000n, 1_000_000n], answer: 'pull 120000' } },
+  // A first referral payout of the day at the door's defaults (src/door/payout-rule.test.ts): owed, left, min, balance, keep.
+  { kind: 8, name: 'referral', setting: 'CHARTER_CORE_REFERRAL', check: { fields: [200_000n, 5_000_000n, 100_000n, 100_000_000n, 5_000_000n], answer: 'pay 200000' } },
 ];
 
 /** The longest line the program reads, without its line feed. */

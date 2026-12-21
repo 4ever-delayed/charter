@@ -34,7 +34,7 @@ KEY="${CHARTER_CORE_KEY:-core}"
 case "$KEY" in
   core)
     DATA="${CHARTER_CORE_DATA:-${CHARTER_DOOR_DATA:-/root/charter-door/data}}"; who="the door"
-    title="Charter core: payments to hosts"; shadowTitle="Charter core: differences in shadow"
+    title="Charter core: the door's payments"; shadowTitle="Charter core: differences in shadow"
     undo="Undo: remove the CHARTER_CORE settings that are on from door.env and recreate charter-door" ;;
   fund-core)
     DATA="${CHARTER_CORE_DATA:-/root/charter-fund/data}"; who="the grant fund"

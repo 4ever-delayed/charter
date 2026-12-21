@@ -7,7 +7,7 @@ export function coreRunsHere(): false | string {
 }
 
 /**
- * charter-core's rules (kinds 1 to 7) in a few lines of JavaScript, by kind, for tests of what a service does with its answers. A kind
+ * charter-core's rules (kinds 1 to 8) in a few lines of JavaScript, by kind, for tests of what a service does with its answers. A kind
  * it does not have is answered `1 0 no unreadable`, as the program does. Not the program: that runs on Linux only.
  */
 export const FAKE_CORE = `require('readline').createInterface({ input: process.stdin }).on('line', (l) => { /*heard*/
@@ -24,6 +24,14 @@ export const FAKE_CORE = `require('readline').createInterface({ input: process.s
     if (n.length !== 5) return process.stdout.write('1 0 no unreadable\\n');
     const [, id, spent, lost, cap] = n;
     return process.stdout.write('4 ' + id + (spent + lost > top ? ' no too_big' : spent + lost > cap ? ' no cap' : ' ok') + '\\n');
+  }
+  if (l.startsWith('8 ')) {
+    const n = l.split(' ').map((x) => BigInt(x));
+    if (n.length !== 7) return process.stdout.write('1 0 no unreadable\\n');
+    const [, id, owed, left, min, balance, keep] = n;
+    const amount = owed < left ? owed : left;
+    const no = amount === 0n || amount < min ? 'min' : balance < keep || balance - keep < amount ? 'short' : '';
+    return process.stdout.write('8 ' + id + (no ? ' no ' + no : ' pay ' + amount) + '\\n');
   }
   if (l.startsWith('7 ')) {
     const n = l.split(' ').map((x) => BigInt(x));
