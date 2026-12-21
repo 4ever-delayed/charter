@@ -11,3 +11,6 @@ pub mod deposit;
 
 /// Kind 4: deposits lost to timeouts stay inside the day's cap.
 pub mod timeout;
+
+/// Kinds 5 and 6: the grant fund's day cap, and whether its balance covers a new grant.
+pub mod grant;

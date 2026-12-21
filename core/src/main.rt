@@ -1,7 +1,8 @@
 //! charter-core: answers several kinds of question, the first number of each line saying which. Kind 1 is what the
 //! door may sign for one tick (src/rules/tick.rt), kind 2 whether a tick keeps one price across attempts
 //! (src/rules/ranges.rt), kind 3 how much the door deposits into a host's channel (src/rules/deposit.rt), kind 4 whether a deposit lost to a
-//! timeout stays inside the day's cap (src/rules/timeout.rt). It reads questions from its input, a line each, and
+//! timeout stays inside the day's cap (src/rules/timeout.rt), kinds 5 and 6 the grant fund's day cap and commitment
+//! (src/rules/grant.rt). It reads questions from its input, a line each, and
 //! writes the answers to its output. It does nothing else, apart from
 //! the calls that Rattle's runtime makes to start, get memory and exit, and remembers nothing between lines.
 //!
@@ -20,6 +21,7 @@ use rules::tick::decide;
 use rules::ranges;
 use rules::deposit;
 use rules::timeout;
+use rules::grant;
 
 const INPUT: u32 = 0;
 const OUTPUT: u32 = 1;
@@ -94,6 +96,19 @@ pub enum Timed {
     OverCap,
     /// A sum is over 64 bits.
     LostBig,
+}
+
+/// The answer to a question of kind 5 or 6.
+#[derive(Clone, Copy)]
+pub enum Granted {
+    /// Inside the day cap (kind 5), or the balance covers the hours (kind 6).
+    GrantOk,
+    /// Past the day cap, or the balance falls short.
+    GrantCap,
+    /// No live grant, or no price.
+    GrantInput,
+    /// A step is over 64 bits.
+    GrantBig,
 }
 
 /// Reads one line of kind 1. `means` says that it takes exactly the lines that some question is written as.
@@ -213,6 +228,10 @@ fn answer(line: &[u8], out: &mut Vec<u8>)
                 answer_deposit(line, out);
             } else if kind == 4 {
                 answer_timeout(line, out);
+            } else if kind == 5 {
+                answer_day_cap(line, out);
+            } else if kind == 6 {
+                answer_commitment(line, out);
             } else {
                 unreadable(out);
             }
@@ -338,6 +357,61 @@ fn answer_timeout(line: &[u8], out: &mut Vec<u8>)
         Timed::OverCap => out.extend_from_slice(b"no cap"),
         Timed::LostBig => out.extend_from_slice(b"no too_big"),
     }
+    out.push(b'\n');
+}
+
+/// The text of a kind 5 or 6 answer, after its kind and id.
+#[total]
+fn put_granted(out: &mut Vec<u8>, granted: Granted)
+    ensures { out.new ≡ out.old ++ specs.granted_text granted }
+{
+    match granted {
+        Granted::GrantOk => out.extend_from_slice(b"ok"),
+        Granted::GrantCap => out.extend_from_slice(b"no cap"),
+        Granted::GrantInput => out.extend_from_slice(b"no input"),
+        Granted::GrantBig => out.extend_from_slice(b"no too_big"),
+    }
+}
+
+/// Adds the answer to a line of kind 5.
+#[total]
+fn answer_day_cap(line: &[u8], out: &mut Vec<u8>)
+    ensures { out.new ≡ out.old ++ specs.reply_day_cap (specs.numbers line.now) }
+{
+    let Some(nums) = numbers(line) else {
+        unreadable(out);
+        return;
+    };
+    if nums.len() != 6 || nums[0] != 5 {
+        unreadable(out);
+        return;
+    }
+    let (head, _) = nums.as_slice().split_at(6);
+    out.extend_from_slice(b"5 ");
+    put_number(out, head[1]);
+    out.push(b' ');
+    put_granted(out, grant::day_cap(head[2], head[3], head[4], head[5]));
+    out.push(b'\n');
+}
+
+/// Adds the answer to a line of kind 6.
+#[total]
+fn answer_commitment(line: &[u8], out: &mut Vec<u8>)
+    ensures { out.new ≡ out.old ++ specs.reply_commitment (specs.numbers line.now) }
+{
+    let Some(nums) = numbers(line) else {
+        unreadable(out);
+        return;
+    };
+    if nums.len() != 5 || nums[0] != 6 {
+        unreadable(out);
+        return;
+    }
+    let (head, _) = nums.as_slice().split_at(5);
+    out.extend_from_slice(b"6 ");
+    put_number(out, head[1]);
+    out.push(b' ');
+    put_granted(out, grant::commitment(head[2], head[3], head[4]));
     out.push(b'\n');
 }
 

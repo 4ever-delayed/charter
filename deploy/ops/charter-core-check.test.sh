@@ -65,4 +65,29 @@ expect 1 'a payment was not signed' fail 'shadow recovers while charge is still 
 put "{\"at\":$(ago 1),\"answeredAt\":$(ago 1),\"blocked\":1,\"blockedAt\":$(ago 700)}"
 expect 0 'answered' ok 'all well again' ok
 downs core 5; downs core-shadow 2
+
+# The grant fund and the allowance biller: their own folder, their own keys, their own words. The door's keys are not touched.
+for svc in fund:'the grant fund':'a grant payment was not made':CHARTER_CORE_GRANT allow:'the allowance biller':'an allowance pull was not made':CHARTER_CORE_PULL; do
+  IFS=: read -r name who what setting <<<"$svc"
+  D="$T/$name"; mkdir -p "$D"
+  svc_run() { CHARTER_OPS_ENV=/nonexistent CHARTER_CORE_KEY="$name-core" CHARTER_CORE_DATA="$D" CHARTER_DOOR_DATA="$T/data" CHARTER_OPS_STATE="$T/state" "$here/charter-core-check.sh" --alert; }
+  st() { cat "$T/state/$1.state" 2>/dev/null || echo none; }
+  before="$(st core) $(st core-shadow)"
+  out="$(svc_run)"; rc=$?
+  if [ "$rc" = 0 ] && grep -q 'not in charge' <<<"$out" && [ "$(st "$name-core")" = ok ] && [ "$(st "$name-core-shadow")" = ok ]; then echo "PASS $name: no file, not in charge"; else echo "FAIL $name not in charge: $rc $out"; fails=1; fi
+  echo "{\"at\":$(ago 1),\"answeredAt\":$(ago 1),\"blocked\":1,\"blockedAt\":$(ago 2),\"why\":\"no yes for grant ab\",\"what\":\"$what\"}" > "$D/core-state.json"
+  out="$(svc_run)"; rc=$?
+  if [ "$rc" = 1 ] && grep -q "FAIL: $what (1 held back since $who started; the last: no yes for grant ab). Undo: remove $setting" <<<"$out" && [ "$(st "$name-core")" = fail ]; then echo "PASS $name: held back alerts at once under $name-core"; else echo "FAIL $name held back: $rc $(st "$name-core") $out"; fails=1; fi
+  echo "{\"at\":$(ago 2),\"count\":3,\"why\":\"grant ab: kind 5 (day_cap) says no cap where charter-fund says ok\"}" > "$D/core-differs.json"
+  out="$(svc_run)"; rc=$?
+  if [ "$rc" = 1 ] && grep -q "in shadow differs from $who (3 since $who started): grant ab: kind 5" <<<"$out" && [ "$(st "$name-core-shadow")" = fail ]; then echo "PASS $name: a difference alerts under $name-core-shadow"; else echo "FAIL $name differs: $rc $(st "$name-core-shadow") $out"; fails=1; fi
+  echo "{\"at\":$(ago 90),\"answeredAt\":$(ago 90),\"blocked\":1,\"blockedAt\":$(ago 700)}" > "$D/core-state.json"
+  svc_run >/dev/null; out="$(svc_run)"
+  if grep -q "$who has not said how charter-core stands for 9[0-9] s: is $who up?" <<<"$out"; then echo "PASS $name: a process that stopped writing alerts"; else echo "FAIL $name stale: $out"; fails=1; fi
+  rm "$D/core-state.json" "$D/core-differs.json"
+  out="$(svc_run)"; rc=$?
+  if [ "$rc" = 0 ] && [ "$(st "$name-core")" = ok ] && [ "$(st "$name-core-shadow")" = ok ] && [ "$(st core) $(st core-shadow)" = "$before" ]; then echo "PASS $name: recovers, and the door's keys are untouched"; else echo "FAIL $name recover: $rc $(st core) $(st core-shadow) $out"; fails=1; fi
+done
+out="$(CHARTER_OPS_ENV=/nonexistent CHARTER_CORE_KEY=nope CHARTER_OPS_STATE="$T/state" "$here/charter-core-check.sh" 2>&1)"; rc=$?
+if [ "$rc" = 2 ] && grep -q 'CHARTER_CORE_KEY must be core, fund-core or allow-core' <<<"$out"; then echo "PASS an unknown key is refused"; else echo "FAIL unknown key: $rc $out"; fails=1; fi
 if [ "$fails" = 0 ]; then echo ok; else echo FAILED; exit 1; fi

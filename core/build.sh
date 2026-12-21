@@ -85,6 +85,11 @@ refused over-the-tier-cap "$(goals rules-deposit-decide)" src/rules/deposit.rt '
 refused second-deposit-one-host "$(goals rules-deposit-decide)" src/rules/deposit.rt 'if locked >= deposit {' 'if locked > deposit {'
 # Kind 4: a loss to a timeout weighed against the cap without what the day has spent already.
 refused forgets-the-days-spend "$(goals rules-timeout-decide)" src/rules/timeout.rt 'if spent + lost > cap {' 'if lost > cap {'
+# Kind 5: a grant's day weighed without what it would pay now; a day cap that wraps past 64 bits.
+refused forgets-the-cost "$(goals rules-grant-day_cap)" src/rules/grant.rt 'let Some(twice) = (spent + cost).checked_mul(2)' 'let Some(twice) = spent.checked_mul(2)'
+refused wraps-the-day "$(goals rules-grant-day_cap)" src/rules/grant.rt 'let Some(day) = price.checked_mul(3) else { return Granted::GrantBig; };' 'let day = price.wrapping_mul(3);'
+# Kind 6: a balance weighed against the hours without the tenth more.
+refused forgets-the-margin "$(goals rules-grant-commitment)" src/rules/grant.rt 'let Some(owe) = cost.checked_mul(11)' 'let Some(owe) = cost.checked_mul(10)'
 # The worked examples and the written-out claim are checked too.
 refused a-false-example proofs/Guarantee.antt proofs/Guarantee.antt 'bytes "1 7 sign 55000\n"' 'bytes "1 7 sign 55001\n"'
 

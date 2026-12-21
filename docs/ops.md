@@ -1319,6 +1319,52 @@ alone.
 The full 100,000 random runs and the replay of the live door's records (`core-shadow.jsonl` and the ledger's deposit timeouts)
 through both sides are still to do before `CHARTER_CORE_TIMEOUT` may be set to `on`.
 
+### Kinds 5 and 6: the grant fund (`CHARTER_CORE_GRANT`)
+
+The grant fund (`charter-fund`) runs its own `charter-core`, from `/app/core/bin` in its image, and asks it two things
+(`src/fund/grant-rule.ts`, `core/specs/Grant.antt`): kind 5, before each open, re-open and tick, whether the grant's spend
+that UTC day with this payment stays inside its day cap of 24 x tick x 1.5; kind 6, before it opens a new grant, whether
+the balance covers every live grant's hours left and 720 for the new one at the tick with a tenth more. The fund counts the
+hours itself and sends one total. Each answers `ok`, `no cap`, `no input` or `no too_big` (a step past 64 bits).
+
+- **Off (unset):** the fund decides exactly as before; no program runs, and an old `core-state.json` is removed at start.
+- **`shadow`:** the fund's own rules decide. The fund also asks and writes both answers to
+  `/root/charter-fund/data/core-shadow.jsonl` as `"rule":"day_cap"` or `"rule":"commitment"`; an answer other than the fund's
+  is logged as `charter-core in shadow DIFFERS` and written to `/root/charter-fund/data/core-differs.json`.
+- **`on`:** a grant is opened, re-opened or paid an hour only on the program's yes to the fund's own `ok`. With none (no
+  answer within 3 s, a refusal, another answer, a program that will not start): nothing is paid, **no grant is ended,
+  expired or marked re-opened**, the fund's `health.json` gets the problem `core` (so `charter-fund-check.sh` alerts under
+  `fund`), and the next cycle, a minute later, asks again; no 5-minute backoff is set. `core-state.json` in the fund's data
+  folder says what was held back ("a grant payment was not made"). The fund's own refusal (`daycap`, `commitment`) is
+  asked of nobody and is not counted as held back. A grantee's hour is due half an interval before it runs out, so homes
+  start to close about 30 minutes after the program stops answering, not before.
+
+A program without kinds 5 and 6 stops the fund at start with `CHARTER_CORE_GRANT needs a newer charter-core`, and one that
+does not start with `CHARTER_CORE_GRANT: charter-core did not start`. The undo is the setting: remove it from `fund.env`,
+or set `shadow`, and recreate `charter-fund`.
+
+**The watch (not installed).** `charter-core-check.sh` reads the fund's folder when told to:
+`CHARTER_CORE_KEY=fund-core charter-core-check.sh` (the folder defaults to `/root/charter-fund/data`; `CHARTER_CORE_DATA`
+names another). It alerts under `fund-core` (in charge) and `fund-core-shadow` (a difference in shadow), never under the
+door's keys. Before `CHARTER_CORE_GRANT` is set to `shadow` on the box, install its unit by hand:
+
+```sh
+install -m 644 /opt/charter/deploy/ops/charter-fund-core-watch.service /etc/systemd/system/
+systemctl daemon-reload && systemctl enable --now charter-fund-core-watch.service
+```
+
+`install-box.sh` does not install it. It needs the fund's data folder readable by root, which it is.
+
+**Checked so far (2026-12-21, x86-64 Linux, the real program).** 200,000 random questions of kind 5 answered as
+`dayCapVerdict` answers them, and 200,000 of kind 6 as `commitmentVerdict` does (`src/fund/grant-rule.test.ts`); and 100
+random runs of the fund of 20 cycles each, 2,000 cycles in all (`CHARTER_GRANT_SEEDS=1-100 node --import tsx --test
+--test-name-pattern='grant runs' src/fund/paymaster.test.ts`): grants arrive and open, ticks come due, leases close and
+re-open, prices and the balance move and grants spend near their day cap. With both kinds in charge every one of 1,450
+questions was answered as the fund answered it, and every cycle came out as with the fund alone.
+
+The full 100,000 random runs and the replay of the fund's recorded questions (`core-shadow.jsonl` from a shadow period, and
+`state.json`'s day spends) through both sides are still to do before `CHARTER_CORE_GRANT` may be set to `on`.
+
 ## The Rattle host
 
 `charter-rattle-hel1`, 2.30.148.119: 12 shared CPUs, 24 GB of memory, 40 GB of swap, 451 GB of disk, Ubuntu 24.04. Log in

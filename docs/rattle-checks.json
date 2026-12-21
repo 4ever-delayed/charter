@@ -46,22 +46,24 @@
   {
     "id": "grant-day-cap",
     "rule": "A grant's spend today stays inside its day cap.",
-    "state": "typescript",
+    "state": "proved",
     "kind": 5,
     "setting": "CHARTER_CORE_GRANT",
-    "source": "src/fund/paymaster.ts",
-    "says": "The fund keeps a grant's spend today inside its day cap.",
-    "doesNotSay": "Rattle has not checked this rule; the TypeScript beside it decides, and its tests are the only check."
+    "spec": "core/specs/Grant.antt",
+    "source": "src/fund/grant-rule.ts",
+    "says": "Rattle checked this rule: given the numbers it is sent (what the fund has paid on the grant so far that UTC day, the live grants the cap is for, the tick, and what it would pay now), it allows the payment only when that day's spend with it, times two, is at most the live grants times 24 times the tick times 3, every step of which fits in 64 bits.",
+    "doesNotSay": "It does not say that the numbers it is sent are true: the day's spend is a sum TypeScript keeps in the fund's own state.json, and the tick comes from the door's offer, tested and not proved. Nor that the fund obeys the answer, that the program is fast or answers at all, or that Rattle, a research preview, has no bugs. The rule decides only with CHARTER_CORE_GRANT on; off or in shadow the fund's own rule decides as before, and in shadow a difference is only recorded."
   },
   {
     "id": "grant-commitment",
     "rule": "The fund opens a grant only if its balance covers every grant's remaining hours.",
-    "state": "typescript",
+    "state": "proved",
     "kind": 6,
     "setting": "CHARTER_CORE_GRANT",
-    "source": "src/fund/paymaster.ts",
-    "says": "The fund opens a grant only when its balance covers the remaining hours of every grant.",
-    "doesNotSay": "Rattle has not checked this rule; the TypeScript beside it decides, and its tests are the only check."
+    "spec": "core/specs/Grant.antt",
+    "source": "src/fund/grant-rule.ts",
+    "says": "Rattle checked this rule: given the numbers it is sent (the fund's balance, the hours it has promised, and the tick), it allows a new grant only when the balance times 10 is at least the hours times the tick times 11, every step of which fits in 64 bits.",
+    "doesNotSay": "It does not say that the numbers it is sent are true: the balance is read from the chain, and the hours (every live grant's hours left, each between 0 and 720, and 720 for the new one) are counted by TypeScript from the fund's own state.json, tested and not proved. Nor that the fund obeys the answer, that the program is fast or answers at all, or that Rattle, a research preview, has no bugs. The rule decides only with CHARTER_CORE_GRANT on; off or in shadow the fund's own rule decides as before, and in shadow a difference is only recorded."
   },
   {
     "id": "allowance-pull",

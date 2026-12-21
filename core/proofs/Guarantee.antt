@@ -164,3 +164,35 @@ timeout_too_big = refl
 
 a_timeout_field_missing : answer (bytes "4 11 0 5000") ≡ bytes "1 0 no unreadable\n"
 a_timeout_field_missing = refl
+
+-- ---- Kind 5: `5 <id> <spent> <live> <tick> <cost>`
+
+-- One grant at 7000 an hour: its day cap is 24 x 7000 x 1.5 = 252000.
+a_grant_tick : answer (bytes "5 7 245000 1 7000 7000") ≡ bytes "5 7 ok\n"
+a_grant_tick = refl
+
+past_the_grant_day : answer (bytes "5 8 245001 1 7000 7000") ≡ bytes "5 8 no cap\n"
+past_the_grant_day = refl
+
+no_live_grant : answer (bytes "5 9 0 0 7000 7000") ≡ bytes "5 9 no input\n"
+no_live_grant = refl
+
+-- 24 x 768614336404564651 is over 2^64.
+a_day_too_big : answer (bytes "5 10 0 768614336404564651 1 0") ≡ bytes "5 10 no too_big\n"
+a_day_too_big = refl
+
+-- ---- Kind 6: `6 <id> <balance> <hours> <tick>`
+
+-- Two live grants with 100 and 20 hours left and a new one, at 7000: 840 x 7000 x 1.1 = 6468000.
+covers_a_grant : answer (bytes "6 11 6468000 840 7000") ≡ bytes "6 11 ok\n"
+covers_a_grant = refl
+
+short_of_a_grant : answer (bytes "6 12 6467999 840 7000") ≡ bytes "6 12 no cap\n"
+short_of_a_grant = refl
+
+-- 10 x 1844674407370955162 is over 2^64.
+a_balance_too_big : answer (bytes "6 13 1844674407370955162 720 7000") ≡ bytes "6 13 no too_big\n"
+a_balance_too_big = refl
+
+a_commitment_field_missing : answer (bytes "6 14 6468000 840") ≡ bytes "1 0 no unreadable\n"
+a_commitment_field_missing = refl
