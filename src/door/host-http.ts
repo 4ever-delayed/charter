@@ -112,12 +112,20 @@ export class NotCheckedError extends Error {
   }
 }
 
+/**
+ * A check of the door's gave no yes after a voucher of this call had gone out: the host has that voucher and may claim it, so
+ * the tick is booked in full and the host answers for it, as for any payment it was sent and did not honour.
+ */
+class SentUncheckedError extends UnexpectedPaymentError {}
+
 /** What `paidFetch` tells its caller while a call runs, and which tick the call is for. */
 export interface TickCall {
   /** Which tick a call pays. Unset: every call is a tick of its own. */
   tick?: () => TickId;
-  /** `charter-core` in charge is being waited for on this tick (true), or no longer (false). */
-  onChecking?: (tick: TickId, checking: boolean) => void;
+  /** `charter-core` in charge is being waited for on this tick (true), or no longer (false); `yes`: it allowed what was asked. */
+  onChecking?: (tick: TickId, checking: boolean, yes?: boolean) => void;
+  /** A voucher for this tick is leaving the door: from here on no wait of the door's own makes the call cost nothing. */
+  onSent?: (tick: TickId) => void;
 }
 
 export interface DoorPayer {
@@ -586,6 +594,8 @@ export function doorPayer(o: {
         let chargedAtStart: bigint | undefined;
         /** The voucher sent and not answered yet. */
         let unanswered: { channelId: string; max: bigint } | undefined;
+        /** The last voucher this call sent, answered or not. */
+        let sent: { channelId: string; max: bigint } | undefined;
         /** What the rule last said, for `core` to compare with the voucher that is then signed. */
         let ruled: TickAnswer | undefined;
         /** The question `ruled` answers, and its channel. */
@@ -673,12 +683,12 @@ export function doorPayer(o: {
               if (!told.allows) return told;
               // The wait is the door's own: a call that runs out of time in it is not the host's fault (httpHostApi).
               call.onChecking?.(tick, true);
-              let yes: boolean;
+              let yes = false;
               try {
                 // A no from `decide` is told to the state file there.
                 yes = !gone() && (await o.ranges.decide(offer.hostId, told.question!, told.answer!));
               } finally {
-                call.onChecking?.(tick, false);
+                call.onChecking?.(tick, false, yes);
               }
               if (!yes || gone()) {
                 refused.notChecked = true;
@@ -721,8 +731,7 @@ export function doorPayer(o: {
           // A call that ran out of time stays marked as waiting on the door, so its timeout is never the host's fault.
           if (!gone()) {
             call.onChecking?.(tick, false);
-            // That ends the call when too little of the caller's deadline is left to send anything.
-            if (!gone()) return;
+            return;
           }
           refused.notChecked = true;
           held(new Error("a deposit waited for its turn past the call's time limit"));
@@ -737,7 +746,7 @@ export function doorPayer(o: {
               asked = true;
               yes = await o.deposits!.decide(offer.hostId, ruled.question, ruled.answer);
             } finally {
-              call.onChecking?.(tick, false);
+              call.onChecking?.(tick, false, yes);
             }
           }
           // While the program was waited for, another deposit may have been booked: the yes is for the numbers as they stand.
@@ -815,13 +824,15 @@ export function doorPayer(o: {
           .onBeforePaymentCreation(async ({ selectedRequirements }) => {
             if (pays(selectedRequirements)) {
               call.onChecking?.(tick, inCharge);
+              let yes = false;
               try {
-                if (await mayPay(selectedRequirements)) return undefined;
+                yes = await mayPay(selectedRequirements);
+                if (yes) return undefined;
               } catch (e) {
                 refused.notChecked = true;
                 held(e);
               } finally {
-                call.onChecking?.(tick, false);
+                call.onChecking?.(tick, false, yes);
               }
               if (!refused.spent && !refused.notChecked) refused.unexpected = true;
               return { abort: true, reason: refused.notChecked ? 'not_checked' : 'host_overcharged' };
@@ -857,6 +868,10 @@ export function doorPayer(o: {
           });
         // The 402 itself is read first: when it asks for nothing the door pays, the client never sees it.
         const watched: typeof fetch = async (req, reqInit) => {
+          if (unanswered) {
+            sent = unanswered;
+            call.onSent?.(tick);
+          }
           const res = await base(req, reqInit);
           unanswered = undefined;
           const accepts = res.status === 402 && !carriesPayment(req, reqInit) ? acceptsOf(res) : undefined;
@@ -876,7 +891,13 @@ export function doorPayer(o: {
             noteUnanswered(dir, lost.channelId, lost.max);
             onUnanswered?.();
           }
-          if (refused.notChecked) throw new NotCheckedError();
+          if (refused.notChecked) {
+            // Not when a voucher went out before the check: that one is booked. With nothing in charge, as it always was.
+            const out = sent as { channelId: string; max: bigint } | undefined;
+            if (!out || !(inCharge || o.ranges?.inCharge || o.deposits?.inCharge)) throw new NotCheckedError();
+            noteUnanswered(dir, out.channelId, out.max);
+            throw new SentUncheckedError();
+          }
           if (refused.spent) throw new TickAlreadyPaidError();
           if (refused.pending) throw new DepositPendingError(offer.hostId);
           if (refused.capped) throw new CapitalCapError(offer.hostId);
@@ -895,15 +916,16 @@ export function doorPayer(o: {
 interface Clock {
   /** The call carries a deposit: the host has `longMs` from the start instead. */
   extend: () => void;
-  /** The door's own check begins (true) or ends (false): meanwhile the host's time stands still. */
-  checking: (on: boolean) => void;
+  /** The door's own check begins (true) or ends (false): meanwhile the host's time stands still. `sends`: it said yes, to the call's first voucher. */
+  checking: (on: boolean, sends?: boolean) => void;
 }
 
 /**
  * `fn` with `ms` to answer, else SendTimeoutError; its signal is aborted then, so nothing more is sent. `paid`, for a call
  * that pays: `hook` receives its Clock. What the door's own checks take is not the host's: they have `ms` of their own in
  * all, and the host's limit moves on by what they took. `leftMs`, what the caller's deadline leaves, bounds everything: when
- * a check ends with less than MIN_SEND_MS of it, the call ends as NotCheckedError and nothing is sent.
+ * a check that would let the call's first voucher out ends with less than MIN_SEND_MS of it, the call ends as NotCheckedError
+ * and nothing is sent. After any other check the call goes on: a refusal, or a voucher already sent, is its caller's to book.
  */
 async function withTimeout<T>(ms: number, fn: (signal: AbortSignal) => Promise<T>, paid?: { longMs: number; leftMs?: number; hook: (clock: Clock) => void }): Promise<T> {
   const ac = new AbortController();
@@ -934,13 +956,13 @@ async function withTimeout<T>(ms: number, fn: (signal: AbortSignal) => Promise<T
       limit = paid.longMs;
       arm();
     },
-    checking: (on) => {
+    checking: (on, sends = false) => {
       if (over || on === (since !== undefined)) return;
       if (on) since = Date.now();
       else {
         checked += Date.now() - since!;
         since = undefined;
-        if (end - Date.now() < MIN_SEND_MS) return stop(new NotCheckedError());
+        if (sends && end - Date.now() < MIN_SEND_MS) return stop(new NotCheckedError());
       }
       arm();
     },
@@ -1008,6 +1030,8 @@ export function httpHostApi(
   let depositing = false;
   let clock: Clock | undefined;
   let unanswered = false;
+  /** A voucher for the tick in flight has left the door. */
+  let sent = false;
   /** The tick whose voucher is being checked. A call that timed out may still end after the next one began: it speaks for its own tick only. */
   let checking: TickId | undefined;
   let current: TickId = { lease: '', index: 0 };
@@ -1016,11 +1040,13 @@ export function httpHostApi(
     clock?.extend();
   }, () => {
     unanswered = true;
-  }, { tick: () => current, onChecking: (tick, on) => {
+  }, { tick: () => current, onSent: (tick) => {
+    if (tick === current) sent = true;
+  }, onChecking: (tick, on, yes) => {
     if (on && tick === current) checking = tick;
     else if (!on && tick === checking) checking = undefined;
     else return;
-    clock?.checking(on);
+    clock?.checking(on, yes === true && !sent);
   } });
   let spent: Micro = 0n;
   const counted = new Set<string>();
@@ -1086,6 +1112,7 @@ export function httpHostApi(
         let a: Answer;
         depositing = false;
         unanswered = false;
+        sent = false;
         checking = undefined;
         current = { lease: leaseId, index };
         try {
@@ -1094,7 +1121,7 @@ export function httpHostApi(
         } catch (e) {
           clock = undefined;
           // Nothing was signed for this tick now, so it cost nothing: what the record moved here was booked before (`tickVoucher`).
-          if (e instanceof NotCheckedError || (e instanceof SendTimeoutError && checking)) throw new NotCheckedError();
+          if (e instanceof NotCheckedError || (e instanceof SendTimeoutError && checking && !sent)) throw new NotCheckedError();
           if (e instanceof SendTimeoutError) {
             // No answer, so no record of a charge: it may have been paid.
             spent += price;
@@ -1108,8 +1135,8 @@ export function httpHostApi(
               spent += price;
               counted.add(key);
             }
-            // Paid by an earlier attempt, as this one found out: booked now, once, in full.
-            if (e instanceof TickAlreadyPaidError) {
+            // Paid by an earlier attempt, as this one found out, or by a voucher of this one before a check failed: booked now, once, in full.
+            if (e instanceof TickAlreadyPaidError || e instanceof SentUncheckedError) {
               if (spent < was + price) spent = was + price;
               counted.add(key);
             }

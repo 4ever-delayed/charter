@@ -2105,3 +2105,101 @@ test('deposit on: a CapitalCapError raised inside the turn releases it: the next
     t.done();
   }
 });
+
+// A voucher that has left the door in a call is booked, and the host answers for it, whatever the door's checks do afterwards.
+
+/** One tick, with 6 s of deadline unless said, on a funded channel, against a host that keeps the first voucher and answers it "mismatch", claiming it as charged, after `stall` ms. */
+async function keptVoucher(o: { stall: number; deadline?: number; timeoutMs?: number; kinds: { core?: CoreShadow; ranges?: RangesCore } }) {
+  const g = ledgerGate((n, v) => (n === 1 ? { do: 'mismatch', under: v } : { do: 'settle' }));
+  const t = await funded(lateHost(g.gate, o.stall));
+  try {
+    const readContract = fakeChain(new Map([[askChannelId(), [500_000n, 0n]]])).readContract;
+    const api = t.apiFor({ ...(o.timeoutMs === undefined ? {} : { timeoutMs: o.timeoutMs }), payer: t.payerFor({ readContract, ...o.kinds }) });
+    const leaseId = await opened(api);
+    const error = await api.tick(leaseId, 0, { deadline: T0 + (o.deadline ?? 6000) }).then(() => assert.fail('paid'), (e: Error) => e);
+    return { error, spent: api.spent(), vouchers: g.vouchers.length };
+  } finally {
+    t.done();
+  }
+}
+/** Kind 1 in charge: the door's own rule, answered by `nth(n)` for its nth question. */
+const kind1 = (nth: (n: number) => boolean | Promise<boolean> = () => true): CoreShadow => {
+  let n = 0;
+  return { inCharge: true, ask: () => undefined, signed: () => undefined, held: () => undefined, decide: async (_h: string, _q: unknown, ours: object) => (await nth(++n)) && 'sign' in ours } as unknown as CoreShadow;
+};
+
+test('in charge: a host that keeps the voucher, stalls until under 5 s are left and answers "mismatch" is booked and blamed as with time to spare', async () => {
+  for (const deadline of [6000, 60_000]) {
+    const { error, spent, vouchers } = await keptVoucher({ stall: 1300, deadline, kinds: { core: kind1() } });
+    assert.ok(error instanceof HostError && error.error === 'unexpected_payment', `${deadline}: ${error.name}: ${error.message}`);
+    assert.equal(spent, PRICE, `${deadline}: the voucher sent is booked`);
+    assert.equal(vouchers, 1, `${deadline}: and no second one signed`);
+  }
+});
+
+test('in charge: with a voucher out, a second check that gives no yes, or outlasts the call, is not the door\'s own wait: the tick is booked', async () => {
+  // Tick 0 is paid. The host keeps tick 1's voucher and answers "mismatch" under tick 0's: the door's rule allows that voucher
+  // again, so the program is asked a third time. It says no, or never answers.
+  let late!: (yes: boolean) => void;
+  for (const [name, third, o] of [
+    ['no yes', () => false, {}],
+    ['never answers', () => new Promise<boolean>((r) => (late = r)), { timeoutMs: 600 }],
+  ] as const) {
+    const g: ReturnType<typeof ledgerGate> = ledgerGate((n) => (n === 2 ? { do: 'mismatch', under: g.vouchers[0]! } : { do: 'settle' }));
+    const t = await funded(g.gate);
+    try {
+      const readContract = fakeChain(new Map([[askChannelId(), [500_000n, 0n]]])).readContract;
+      let asked = 0;
+      const api = t.apiFor({ ...o, payer: t.payerFor({ readContract, core: kind1((n) => ((asked = n), n === 3 ? third() : true)) }) });
+      const leaseId = await opened(api);
+      await api.tick(leaseId, 0);
+      const error = await api.tick(leaseId, 1).then(() => assert.fail('paid'), (e: Error) => e);
+      assert.equal(asked, 3, name);
+      assert.ok(name === 'no yes' ? error instanceof HostError && error.error === 'unexpected_payment' : error instanceof SendTimeoutError, `${name}: ${error.name}`);
+      assert.equal(api.spent(), PRICE * 2n, `${name}: the voucher that is out is booked, once`);
+      if (name === 'never answers') late(true);
+      await new Promise((r) => setTimeout(r, 50));
+      assert.equal(g.vouchers.length, 2, `${name}: nothing more is sent`);
+      assert.equal((JSON.parse(readFileSync(join(t.channelDir, HOST_ID, 'unanswered.json'), 'utf8')) as Record<string, string>)[askChannelId()], '60000', `${name}: and the host may still charge it`);
+      await assert.rejects(api.tick(leaseId, 1), (e: unknown) => e instanceof HostError && e.error === 'duplicate', `${name}: the index is not sent again`);
+    } finally {
+      t.done();
+    }
+  }
+});
+
+test('in charge: with a voucher out, a yes that leaves under 5 s does not end the call: the same voucher goes out again', async () => {
+  const g: ReturnType<typeof ledgerGate> = ledgerGate((n) => (n === 2 ? { do: 'mismatch', under: g.vouchers[0]! } : { do: 'settle' }));
+  const t = await funded(lateHost(g.gate, 1300));
+  try {
+    const readContract = fakeChain(new Map([[askChannelId(), [500_000n, 0n]]])).readContract;
+    const api = t.apiFor({ payer: t.payerFor({ readContract, core: kind1() }) });
+    const leaseId = await opened(api);
+    await api.tick(leaseId, 0);
+    assert.equal((await api.tick(leaseId, 1, { deadline: T0 + 6000 })).paidIntervals, 2);
+    assert.deepEqual(g.vouchers.map((v) => v.maxClaimableAmount), ['55000', '60000', '60000']);
+    assert.equal(api.spent(), PRICE * 2n);
+  } finally {
+    t.done();
+  }
+});
+
+test('in charge: a refusal by the door\'s own rule with under 5 s left is the host\'s, not the door\'s own wait', async () => {
+  // The host asks for more than was agreed to be charged before the call: refused with no voucher sent.
+  const g = ledgerGate(() => ({ do: 'settle' }));
+  const t = await funded(g.gate);
+  try {
+    const readContract = fakeChain(new Map([[askChannelId(), [500_000n, 0n]]])).readContract;
+    const ranges: RangesCore = { inCharge: true, ask: () => undefined, held: () => undefined, differs: () => undefined, decide: async () => true };
+    const api = t.apiFor({ payer: t.payerFor({ readContract: async (a) => (await new Promise((r) => setTimeout(r, 1300)), readContract(a)), ranges, core: kind1() }) });
+    const leaseId = await opened(api);
+    // The tick has had its price, on another channel; this channel has no record, so the check reads the chain, slowly.
+    writeFileSync(join(t.channelDir, HOST_ID, 'ticks.json'), JSON.stringify({ other: { charged: '0', leases: { [leaseId]: { index: 0, ranges: [['0', '5000']] } } } }));
+    await new FileClientChannelStorage({ directory: join(t.channelDir, HOST_ID) }).delete(askChannelId());
+    await assert.rejects(api.tick(leaseId, 0, { deadline: T0 + 6000 }), (e: unknown) => e instanceof HostError && e.error === 'already_paid');
+    assert.equal(g.vouchers.length, 0);
+    assert.equal(api.spent(), PRICE);
+  } finally {
+    t.done();
+  }
+});

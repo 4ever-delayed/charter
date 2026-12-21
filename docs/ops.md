@@ -1200,7 +1200,8 @@ With `CHARTER_CORE=on` the door signs a voucher only when `charter-core` gives t
 3 s, a refusal or another number, nothing is signed or booked, the host is not blamed, and the renter gets 503 `retry_later`.
 What the door's own checks take (every kind in charge, and a deposit's turn) is not taken from the host's 30 s, or its 60 s with a
 deposit: the host's limit moves on by as much. The checks of one call have 30 s in all. The renter's payment still bounds the whole
-call: when the checks leave less than 5 s of it, nothing is sent and the renter gets 503 `retry_later`.
+call: when the checks before its first voucher leave less than 5 s of it, nothing is sent and the renter gets 503 `retry_later`. Once
+a voucher has gone out in a call, a check that then fails is never the door's own wait: the tick is booked and the host answers for it.
 
 **Before turning it on.** Run the log again: `npx tsx scripts/core-replay.ts <a copy of data/core-shadow.jsonl>` on x86-64 Linux.
 Any difference, or any line of trouble, stops it.
