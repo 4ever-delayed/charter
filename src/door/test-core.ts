@@ -7,11 +7,18 @@ export function coreRunsHere(): false | string {
 }
 
 /**
- * charter-core's rules (kinds 1 to 9) in a few lines of JavaScript, by kind, for tests of what a service does with its answers. A kind
+ * charter-core's rules (kinds 1 to 10) in a few lines of JavaScript, by kind, for tests of what a service does with its answers. A kind
  * it does not have is answered `1 0 no unreadable`, as the program does. Not the program: that runs on Linux only.
  */
 export const FAKE_CORE = `require('readline').createInterface({ input: process.stdin }).on('line', (l) => { /*heard*/
   const top = (1n << 64n) - 1n;
+  if (l.startsWith('10 ')) {
+    const n = l.split(' ').map((x) => BigInt(x));
+    if (n.length !== 5) return process.stdout.write('1 0 no unreadable\\n');
+    const [, id, from, interval, rate] = n;
+    const no = rate === 0n ? 'rate' : interval * rate > top || from + interval * rate > top ? 'too_big' : '';
+    return process.stdout.write('10 ' + id + (no ? ' no ' + no : ' until ' + (from + interval * rate)) + '\\n');
+  }
   if (l.startsWith('3 ')) {
     const n = l.split(' ').map((x) => BigInt(x));
     if (n.length !== 6) return process.stdout.write('1 0 no unreadable\\n');

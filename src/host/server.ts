@@ -8,6 +8,8 @@ import { HomeError, type HomeStore } from './homes.js';
 import { closeAndStop, OUTPUT_PART_BYTES } from './loop.js';
 import { RunnerError, type Runner } from './runner.js';
 import type { LeaseStore } from './store.js';
+import type { ServiceCore } from '../core/service.js';
+import { PAID, paidAskable, paidFields } from './paid-rule.js';
 
 export { OUTPUT_PART_BYTES, outputPartCount } from './loop.js';
 
@@ -27,6 +29,8 @@ export interface HostDeps {
   homes?: HomeStore;
   /** The loop's set of published homes, shared so a release here clears it there. */
   published?: Set<string>;
+  /** charter-core for kind 10, paid time, by CHARTER_CORE_PAID (`paidCore` in paid-rule.ts). Absent while off. */
+  paid?: Pick<ServiceCore, 'mode' | 'ruled'>;
 }
 
 const LEASE_ID = /^[0-9a-f]{32}$/;
@@ -133,31 +137,74 @@ export function openHandler(deps: HostDeps): express.RequestHandler {
   };
 }
 
-/** `POST` tick of `:id`, body `{ index }`: records a paid interval, and on tick 0 starts the job. */
+/**
+ * `POST` tick of `:id`, body `{ index }`: records a paid interval, and on tick 0 starts the job.
+ *
+ * Kind 10 (`deps.paid`): off, nothing is asked. In shadow the program is asked without waiting, and the host credits its
+ * own number at once. On, the host credits a tick only on the program's yes to the very number it would credit, and with
+ * none answers 500 `internal`, the answer of a host that failed: the gate settles only a 2xx, so the door is not charged
+ * and the renter does not pay. The wait sits between reading the lease and writing it, so while on, a lease's ticks take
+ * turns: one at a time from the read to the answer.
+ */
 export function tickHandler(deps: HostDeps): express.RequestHandler {
   const { store, runner, offer, now } = deps;
   const intervalMs = offer.intervalSeconds * 1000;
   const log = deps.log ?? ((msg: string) => console.error(msg));
+  /** While on: the turn each lease's last tick holds, until it has answered. */
+  const turns = new Map<string, Promise<void>>();
 
-  return async (req, res) => {
-    const leaseId = req.params.id;
-    const { index } = (req.body ?? {}) as { index?: unknown };
-    if (typeof leaseId !== 'string' || !LEASE_ID.test(leaseId) || !isNonNegInt(index)) {
-      return void res.status(400).json({ error: 'bad_request' });
-    }
-    const lease = store.get(leaseId);
+  const accept = async (req: express.Request, res: express.Response, leaseId: string, index: number): Promise<void> => {
+    let lease = store.get(leaseId);
     if (!lease) return void res.status(404).json({ error: 'not_found' });
     // A job only runs once tick 0 is paid, so a done lease always has its ticks: nothing more is owed.
     if (lease.state === 'done') return void res.status(409).json({ error: 'lease_done' });
+    const at = now();
     let r: ReturnType<typeof onTick>;
     try {
-      r = onTick(lease, index, now(), intervalMs);
+      r = onTick(lease, index, at, intervalMs);
     } catch (e) {
       if (e instanceof LeaseError) return void res.status(409).json({ error: e.code });
       throw e;
     }
+    if (r.duplicate) return void res.json({ paidIntervals: r.lease.paidIntervals, paidThrough: r.lease.paidThrough, duplicate: r.duplicate });
+    const paid = deps.paid;
+    const mode = paid?.mode(PAID) ?? 'off';
+    if (paid && mode !== 'off') {
+      const ours = `until ${r.lease.paidThrough}`;
+      const who = `tick ${index} of lease ${leaseId}`;
+      // A question no line can carry (no lease today has one) is given no yes: -1 is never asked.
+      const fields = paidAskable(lease, at, intervalMs) ? paidFields(lease, at, intervalMs) : [-1n];
+      const why = `charter-core gave no yes to ${ours} for ${who}`;
+      if (mode === 'shadow') {
+        // Not awaited: the shadow answer changes nothing, not even when the answer is sent.
+        void paid.ruled(PAID, who, fields, ours, true, why).catch(() => undefined);
+      } else {
+        if (!(await paid.ruled(PAID, who, fields, ours, true, why))) {
+          log(`${why}: answered 500, nothing credited, and the door's voucher is not settled`);
+          return void res.status(500).json({ error: 'internal' });
+        }
+        // Other writers (the window tick, sleep and wake) may have changed the lease meanwhile: the tick is taken on the
+        // lease as it is now, and only when that credits exactly the number the program said yes to.
+        const cur = store.get(leaseId);
+        if (!cur) return void res.status(404).json({ error: 'not_found' });
+        if (cur.state === 'done') return void res.status(409).json({ error: 'lease_done' });
+        let again: ReturnType<typeof onTick>;
+        try {
+          again = onTick(cur, index, at, intervalMs);
+        } catch (e) {
+          if (e instanceof LeaseError) return void res.status(409).json({ error: e.code });
+          throw e;
+        }
+        if (again.duplicate) return void res.json({ paidIntervals: again.lease.paidIntervals, paidThrough: again.lease.paidThrough, duplicate: true });
+        if (again.lease.paidThrough !== r.lease.paidThrough) {
+          log(`${who}: the lease changed while charter-core was asked (${ours}, now until ${again.lease.paidThrough}): answered 500, nothing credited`);
+          return void res.status(500).json({ error: 'internal' });
+        }
+        lease = cur;
+        r = again;
+      }
+    }
     const answer = { paidIntervals: r.lease.paidIntervals, paidThrough: r.lease.paidThrough, duplicate: r.duplicate };
-    if (r.duplicate) return void res.json(answer);
     // Written before the start, so a repeat of tick 0 meanwhile is a duplicate, not a second start.
     store.put(r.lease);
     // The lease as it was, for undoTick: the tick is only good once its payment settles, after this answer.
@@ -196,6 +243,27 @@ export function tickHandler(deps: HostDeps): express.RequestHandler {
       }
     }
     res.json(answer);
+  };
+
+  return async (req, res) => {
+    const leaseId = req.params.id;
+    const { index } = (req.body ?? {}) as { index?: unknown };
+    if (typeof leaseId !== 'string' || !LEASE_ID.test(leaseId) || !isNonNegInt(index)) {
+      return void res.status(400).json({ error: 'bad_request' });
+    }
+    if (deps.paid?.mode(PAID) !== 'on') return accept(req, res, leaseId, index);
+    // In charge: this tick waits for the lease's last one to answer, and the next one waits for this one.
+    const before = turns.get(leaseId) ?? Promise.resolve();
+    let done!: () => void;
+    const mine = new Promise<void>((r) => (done = r));
+    turns.set(leaseId, mine);
+    await before;
+    try {
+      await accept(req, res, leaseId, index);
+    } finally {
+      done();
+      if (turns.get(leaseId) === mine) turns.delete(leaseId);
+    }
   };
 }
 

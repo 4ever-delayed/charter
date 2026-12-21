@@ -75,7 +75,7 @@ expect 0 'answered' ok 'all well again' ok
 downs core 7; downs core-shadow 2
 
 # The grant fund and the allowance biller: their own folder, their own keys, their own words. The door's keys are not touched.
-for svc in fund:'the grant fund':'a grant payment was not made':CHARTER_CORE_GRANT allow:'the allowance biller':'an allowance pull was not made':CHARTER_CORE_PULL; do
+for svc in fund:'the grant fund':'a grant payment was not made':CHARTER_CORE_GRANT allow:'the allowance biller':'an allowance pull was not made':CHARTER_CORE_PULL host:'the host':'a paid tick was not credited':CHARTER_CORE_PAID; do
   IFS=: read -r name who what setting <<<"$svc"
   D="$T/$name"; mkdir -p "$D"
   svc_run() { CHARTER_OPS_ENV=/nonexistent CHARTER_CORE_KEY="$name-core" CHARTER_CORE_DATA="$D" CHARTER_DOOR_DATA="$T/data" CHARTER_OPS_STATE="$T/state" "$here/charter-core-check.sh" --alert; }
@@ -97,5 +97,5 @@ for svc in fund:'the grant fund':'a grant payment was not made':CHARTER_CORE_GRA
   if [ "$rc" = 0 ] && [ "$(st "$name-core")" = ok ] && [ "$(st "$name-core-shadow")" = ok ] && [ "$(st core) $(st core-shadow)" = "$before" ]; then echo "PASS $name: recovers, and the door's keys are untouched"; else echo "FAIL $name recover: $rc $(st core) $(st core-shadow) $out"; fails=1; fi
 done
 out="$(CHARTER_OPS_ENV=/nonexistent CHARTER_CORE_KEY=nope CHARTER_OPS_STATE="$T/state" "$here/charter-core-check.sh" 2>&1)"; rc=$?
-if [ "$rc" = 2 ] && grep -q 'CHARTER_CORE_KEY must be core, fund-core or allow-core' <<<"$out"; then echo "PASS an unknown key is refused"; else echo "FAIL unknown key: $rc $out"; fails=1; fi
+if [ "$rc" = 2 ] && grep -q 'CHARTER_CORE_KEY must be core, fund-core, allow-core or host-core' <<<"$out"; then echo "PASS an unknown key is refused"; else echo "FAIL unknown key: $rc $out"; fails=1; fi
 if [ "$fails" = 0 ]; then echo ok; else echo FAILED; exit 1; fi

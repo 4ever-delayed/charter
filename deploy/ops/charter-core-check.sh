@@ -10,6 +10,7 @@
 #   core        the door,               ${CHARTER_DOOR_DATA:-/root/charter-door/data} (the default)
 #   fund-core   the grant fund,         /root/charter-fund/data   (CHARTER_CORE_GRANT)
 #   allow-core  the allowance biller,   /root/charter-allow/data  (CHARTER_CORE_PULL)
+#   host-core   a host,                 ${CHARTER_DATA_DIR:-$HOME/.local/share/charter}  (CHARTER_CORE_PAID)
 # CHARTER_CORE_DATA names another folder. Two kinds of trouble, each with its own alert key, so one never mutes the other
 # and each recovers on its own:
 #   <key>         in charge: something was held back in the last BLOCKED_SECONDS (600), or the last right answer, or the
@@ -44,7 +45,11 @@ case "$KEY" in
     DATA="${CHARTER_CORE_DATA:-/root/charter-allow/data}"; who="the allowance biller"
     title="Charter core: allowance pulls"; shadowTitle="Charter core: allowance biller differences in shadow"
     undo="Undo: remove CHARTER_CORE_PULL from allow.env, or set it to shadow, and recreate charter-allow" ;;
-  *) echo "charter-core-check: CHARTER_CORE_KEY must be core, fund-core or allow-core, not $KEY" >&2; exit 2 ;;
+  host-core)
+    DATA="${CHARTER_CORE_DATA:-${CHARTER_DATA_DIR:-$HOME/.local/share/charter}}"; who="the host"
+    title="Charter core: this host's paid ticks"; shadowTitle="Charter core: host differences in shadow"
+    undo="Undo: remove CHARTER_CORE_PAID from ~/.config/charter/env, or set it to shadow, and restart charter-host" ;;
+  *) echo "charter-core-check: CHARTER_CORE_KEY must be core, fund-core, allow-core or host-core, not $KEY" >&2; exit 2 ;;
 esac
 FILE="$DATA/core-state.json"
 DIFFERS_FILE="$DATA/core-differs.json"
