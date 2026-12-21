@@ -1280,6 +1280,35 @@ answered as the door answered it, and every run came out as with the door alone.
 The full 100,000 random runs and the replay of the live door's records (`core-shadow.jsonl` and the capital book) through both
 sides are still to do before `CHARTER_CORE_DEPOSIT` may be set to `on`.
 
+### Kind 4: deposits lost to timeouts (`CHARTER_CORE_TIMEOUT`)
+
+A tick that carries a deposit may time out while the deposit lands on chain, and the door may have paid without an answer. A
+host's first such timeout of the UTC day is the door's own wait (`deposit_timeout`, credited back if the deposit lapses) while
+all such losses that day stay at or under `CHARTER_DEPOSIT_TIMEOUT_DAILY_CAP`; past it, or a host's second that day, it is the
+host's (`host_refused`, against its daily loss budget). `timeoutOk` (`src/door/deposit-rule.ts`) and `charter-core` kind 4
+answer `ok`, `no cap` or `no too_big` for the day's total so far, this loss and the cap.
+
+- **Off (unset) or `shadow`:** the door's own comparison decides, exactly as before. In `shadow` the door also asks
+  `charter-core` and writes both answers to `core-shadow.jsonl` as `"rule":"timeout"`.
+- **`on`:** a first timeout of the day is booked as the door's own wait only on the program's yes to the door's own `ok`;
+  bookings are made one at a time, so two hosts' timeouts cannot both fit under the cap while the program is waited for.
+  Past the cap it is the host's as before, and nothing is asked. With no yes (no answer within 3 s, a refusal, another answer)
+  it is booked as neither: no loss on the lease, nothing against the day's cap or the host's budget, and the host is not
+  blamed. What it may have cost counts as the door's own unpaid spend (`DAILY_UNPAID_CAP`) and is not credited back if the
+  deposit lapses. The renter gets 502 `host_timeout` and the lease stops, as before. It alerts through `core-state.json`.
+
+A program without kind 4 stops the door at start with `CHARTER_CORE_TIMEOUT needs a newer charter-core`. The undo is the
+setting: remove it, or set `shadow`, and recreate the door.
+
+**Checked so far (2026-12-21, x86-64 Linux, the real program).** 200,000 random questions of kind 4 answered as `timeoutOk`
+answers them, and 2,000 random days of deposit timeouts booked as the door books them, with lapses (seeds 1 to 2000,
+`CHARTER_TIMEOUT_SEEDS=1-2000 node --import tsx --test --test-name-pattern='timeout runs' src/door/deposit-rule.test.ts`): with
+kind 4 in charge every one of 22,825 questions was answered as the door answered it, and every run came out as with the door
+alone.
+
+The full 100,000 random runs and the replay of the live door's records (`core-shadow.jsonl` and the ledger's deposit timeouts)
+through both sides are still to do before `CHARTER_CORE_TIMEOUT` may be set to `on`.
+
 ## The Rattle host
 
 `charter-rattle-hel1`, 2.30.148.119: 12 shared CPUs, 24 GB of memory, 40 GB of swap, 451 GB of disk, Ubuntu 24.04. Log in

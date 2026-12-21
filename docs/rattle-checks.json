@@ -35,12 +35,13 @@
   {
     "id": "timeout-losses",
     "rule": "Deposits lost to timeouts stay inside the day's cap.",
-    "state": "typescript",
+    "state": "proved",
     "kind": 4,
     "setting": "CHARTER_CORE_TIMEOUT",
-    "source": "src/door/server.ts",
-    "says": "The door stops taking deposit risk once a day's timeout losses reach the cap.",
-    "doesNotSay": "Rattle has not checked this rule; the TypeScript beside it decides, and its tests are the only check."
+    "spec": "core/specs/Timeout.antt",
+    "source": "src/door/deposit-rule.ts",
+    "says": "Rattle checked this rule: given the numbers it is sent (what deposits lost to timeouts have cost the door so far that UTC day, what this one may have cost, and the day's cap), it allows booking this one as the door's own wait only when the two together are at most the cap.",
+    "doesNotSay": "It does not say that the day's total it is sent is true: it is a sum TypeScript keeps in the door's ledger (src/door/ledger.ts), tested and not proved. Nor which timeouts count (a host's first of the day, decided in TypeScript), that the door obeys the answer, that the program is fast or answers at all, or that Rattle, a research preview, has no bugs. The rule decides only with CHARTER_CORE_TIMEOUT on; off or in shadow the door's own comparison decides as before, and in shadow a difference is only recorded."
   },
   {
     "id": "grant-day-cap",

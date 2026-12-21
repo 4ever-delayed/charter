@@ -1,6 +1,7 @@
 //! charter-core: answers several kinds of question, the first number of each line saying which. Kind 1 is what the
 //! door may sign for one tick (src/rules/tick.rt), kind 2 whether a tick keeps one price across attempts
-//! (src/rules/ranges.rt), kind 3 how much the door deposits into a host's channel (src/rules/deposit.rt). It reads questions from its input, a line each, and
+//! (src/rules/ranges.rt), kind 3 how much the door deposits into a host's channel (src/rules/deposit.rt), kind 4 whether a deposit lost to a
+//! timeout stays inside the day's cap (src/rules/timeout.rt). It reads questions from its input, a line each, and
 //! writes the answers to its output. It does nothing else, apart from
 //! the calls that Rattle's runtime makes to start, get memory and exit, and remembers nothing between lines.
 //!
@@ -18,6 +19,7 @@ mod rules;
 use rules::tick::decide;
 use rules::ranges;
 use rules::deposit;
+use rules::timeout;
 
 const INPUT: u32 = 0;
 const OUTPUT: u32 = 1;
@@ -81,6 +83,17 @@ pub enum Deposited {
     PastCap,
     /// A sum is over 64 bits.
     DepositBig,
+}
+
+/// The answer to a question of kind 4.
+#[derive(Clone, Copy)]
+pub enum Timed {
+    /// The day's losses to timeouts, with this one, stay at or under the cap.
+    InCap,
+    /// They would pass it.
+    OverCap,
+    /// A sum is over 64 bits.
+    LostBig,
 }
 
 /// Reads one line of kind 1. `means` says that it takes exactly the lines that some question is written as.
@@ -198,6 +211,8 @@ fn answer(line: &[u8], out: &mut Vec<u8>)
                 answer_ranges(line, out);
             } else if kind == 3 {
                 answer_deposit(line, out);
+            } else if kind == 4 {
+                answer_timeout(line, out);
             } else {
                 unreadable(out);
             }
@@ -297,6 +312,31 @@ fn answer_deposit(line: &[u8], out: &mut Vec<u8>)
         Deposited::Holds => out.extend_from_slice(b"no host"),
         Deposited::PastCap => out.extend_from_slice(b"no cap"),
         Deposited::DepositBig => out.extend_from_slice(b"no too_big"),
+    }
+    out.push(b'\n');
+}
+
+/// Adds the answer to a line of kind 4.
+#[total]
+fn answer_timeout(line: &[u8], out: &mut Vec<u8>)
+    ensures { out.new ≡ out.old ++ specs.reply_timeout (specs.numbers line.now) }
+{
+    let Some(nums) = numbers(line) else {
+        unreadable(out);
+        return;
+    };
+    if nums.len() != 5 || nums[0] != 4 {
+        unreadable(out);
+        return;
+    }
+    let (head, _) = nums.as_slice().split_at(5);
+    out.extend_from_slice(b"4 ");
+    put_number(out, head[1]);
+    out.push(b' ');
+    match timeout::decide(head[2], head[3], head[4]) {
+        Timed::InCap => out.extend_from_slice(b"ok"),
+        Timed::OverCap => out.extend_from_slice(b"no cap"),
+        Timed::LostBig => out.extend_from_slice(b"no too_big"),
     }
     out.push(b'\n');
 }

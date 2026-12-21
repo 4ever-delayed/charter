@@ -1,8 +1,8 @@
 # charter-core
 
-Answers several kinds of question; today three: what the door may sign for one tick (kind 1), whether one more voucher
-keeps a tick at one price over all of a host's channels (kind 2), and how much the door deposits into a host's channel
-(kind 3). A small [Rattle](https://github.com/anthropics/rattle)
+Answers several kinds of question; today four: what the door may sign for one tick (kind 1), whether one more voucher
+keeps a tick at one price over all of a host's channels (kind 2), how much the door deposits into a host's channel
+(kind 3), and whether a deposit lost to a timeout stays inside the day's cap (kind 4). A small [Rattle](https://github.com/anthropics/rattle)
 program: a service writes a question on a line, and it writes the answer on a line. The first number of a line is its kind,
 and a kind it has no rule for is answered `1 0 no unreadable`, as is any line it cannot read or over 512 bytes.
 Services ask it through `src/core/client.ts`, whose `RULES` (`src/core/rules.ts`) lists each kind.
@@ -17,6 +17,9 @@ $ printf '2 9 5000 0 50000 55000 0 0\n2 10 5000 0 60000 65000 0 1 50000 55000\n'
 $ printf '3 11 100000 1000000 900000 0\n3 12 100000 1000000 100000 100000\n' | core/bin/charter-core
 3 11 give 100000
 3 12 no host
+$ printf '4 13 95000 5000 100000\n4 14 95001 5000 100000\n' | core/bin/charter-core
+4 13 ok
+4 14 no cap
 ```
 
 The numbers of kind 1 are: kind, id, price, amount asked, charged when this tick first signed, charged now, highest voucher booked
@@ -27,13 +30,15 @@ price for a tick that owns (50000, 55000] already. It answers `take <what the ti
 `no order`, `no many` (over 8 parts) or `no too_big`. The numbers of kind 3 are: kind, id, the deposit for the host's standing
 (passed a probe, or not), that standing's cap, what the door has at risk with all hosts of that standing, and what it has at
 risk with this host. It answers `give <deposit>`, or `no host` (the host has a deposit at risk already, as in the last line),
-`no cap` or `no too_big`. It runs on x86-64 Linux with AVX2 only.
+`no cap` or `no too_big`. The numbers of kind 4 are: kind, id, what deposits lost to timeouts have cost the door so far
+that UTC day, what this one may have cost, and the day's cap. It answers `ok`, `no cap` or `no too_big`. It runs on x86-64
+Linux with AVX2 only.
 
 | Path | What it is |
 |---|---|
 | `src/main.rt` | The program and its contracts: it reads a line, and its kind says which rule answers |
-| `src/rules/` | A rule for each kind, and its contracts. `tick.rt` is kind 1, `ranges.rt` kind 2, `deposit.rt` kind 3 |
-| `specs/` | What the contracts mean. **To know what is promised, read these.** `specs/Tick.antt` is kind 1's rule, `specs/Ranges.antt` kind 2's, `specs/Deposit.antt` kind 3's. |
+| `src/rules/` | A rule for each kind, and its contracts. `tick.rt` is kind 1, `ranges.rt` kind 2, `deposit.rt` kind 3, `timeout.rt` kind 4 |
+| `specs/` | What the contracts mean. **To know what is promised, read these.** `specs/Tick.antt` is kind 1's rule, `specs/Ranges.antt` kind 2's, `specs/Deposit.antt` kind 3's, `specs/Timeout.antt` kind 4's. |
 | `proofs/` | Why it holds. Rattle checks these, so you need not. `Guarantee.antt` has worked examples. |
 | `bin/` | The proved program, and what it was built from |
 | `build.sh` | Proves it, checks that broken versions are refused, and writes `bin/` |
@@ -44,18 +49,20 @@ write its output; no voucher it allows is over `max(start, unanswered) + price` 
 it answers `take` only when no later tick is on record, the tick's parts are well ordered and at most 8, and what the tick
 then owns, with what it owns elsewhere, is at most its price (kind 2); and given the numbers it is sent, it answers `give` only
 when this host has less than one deposit at risk and the standing's total with the deposit is at most its cap, and the amount
-is that deposit (kind 3).
+is that deposit (kind 3); and given the numbers it is sent, it answers `ok` only when the day's losses to timeouts with
+this one are at most the cap (kind 4).
 
 **What that does not say:** that the process makes only those system calls, since Rattle's runtime makes its own to start, to get
 memory and to exit; that the door sends true numbers, or obeys; that the door's book of which tick owns each part
 (`src/door/tick-ranges.ts`, `ticks.json`) is kept truly, or that the totals it sends are its sums, which is TypeScript, tested and not
-proved; that what the door has at risk with a host or a standing (`capitalAllocator`, the capital book) is true; that the program is fast, or answers at all; or that
+proved; that what the door has at risk with a host or a standing (`capitalAllocator`, the capital book) is true, or the day's losses to
+timeouts in the ledger; that the program is fast, or answers at all; or that
 Rattle, a research preview, has no bugs. See `docs/superpowers/specs/2026-12-21-charter-core-design.md`.
 
 ## Changing it
 
-`src/door/tick-voucher.ts` (kind 1), `src/door/tick-range-rule.ts` (kind 2) and `src/door/deposit-rule.ts` (kind 3) hold the same
-rules: change both sides. The program is proved on the Rattle server, in a minute or two:
+`src/door/tick-voucher.ts` (kind 1), `src/door/tick-range-rule.ts` (kind 2) and `src/door/deposit-rule.ts` (kinds 3 and 4) hold the
+same rules: change both sides. The program is proved on the Rattle server, in a minute or two:
 
 ```sh
 tar cf - --exclude bin core | ssh root@<server> 'rm -rf /root/charter-core/core && mkdir -p /root/charter-core && tar xf - -C /root/charter-core && /root/charter-core/core/build.sh'

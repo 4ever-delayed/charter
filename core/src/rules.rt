@@ -8,3 +8,6 @@ pub mod ranges;
 
 /// Kind 3: how much the door deposits into a host's channel.
 pub mod deposit;
+
+/// Kind 4: deposits lost to timeouts stay inside the day's cap.
+pub mod timeout;

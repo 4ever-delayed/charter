@@ -146,3 +146,21 @@ deposit_too_big = refl
 
 a_deposit_field_missing : answer (bytes "3 13 100000 1000000 0") ≡ bytes "1 0 no unreadable\n"
 a_deposit_field_missing = refl
+
+-- ---- Kind 4: `4 <id> <spent> <lost> <cap>`
+
+-- The default cap of 0.10 USDC a day, and a tick of 5000 that may have been paid without an answer.
+a_first_timeout : answer (bytes "4 7 0 5000 100000") ≡ bytes "4 7 ok\n"
+a_first_timeout = refl
+
+the_day_filled : answer (bytes "4 8 95000 5000 100000") ≡ bytes "4 8 ok\n"
+the_day_filled = refl
+
+past_the_day : answer (bytes "4 9 95001 5000 100000") ≡ bytes "4 9 no cap\n"
+past_the_day = refl
+
+timeout_too_big : answer (bytes "4 10 18446744073709551615 1 18446744073709551615") ≡ bytes "4 10 no too_big\n"
+timeout_too_big = refl
+
+a_timeout_field_missing : answer (bytes "4 11 0 5000") ≡ bytes "1 0 no unreadable\n"
+a_timeout_field_missing = refl

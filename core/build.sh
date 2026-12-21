@@ -83,6 +83,8 @@ refused takes-a-late-tick "$(goals rules-ranges-decide)" src/rules/ranges.rt 'if
 # Kind 3: a deposit that leaves itself out of its standing's total; a second deposit to a host that holds exactly one.
 refused over-the-tier-cap "$(goals rules-deposit-decide)" src/rules/deposit.rt 'if tier + deposit > cap {' 'if tier > cap {'
 refused second-deposit-one-host "$(goals rules-deposit-decide)" src/rules/deposit.rt 'if locked >= deposit {' 'if locked > deposit {'
+# Kind 4: a loss to a timeout weighed against the cap without what the day has spent already.
+refused forgets-the-days-spend "$(goals rules-timeout-decide)" src/rules/timeout.rt 'if spent + lost > cap {' 'if lost > cap {'
 # The worked examples and the written-out claim are checked too.
 refused a-false-example proofs/Guarantee.antt proofs/Guarantee.antt 'bytes "1 7 sign 55000\n"' 'bytes "1 7 sign 55001\n"'
 
