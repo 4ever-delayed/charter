@@ -147,7 +147,7 @@ function readOffer(o: unknown): Offer | undefined {
  * - `opened`: 200, a lease is open and its first hour paid.
  * - `lost`: no answer (network error or the client's timeout); the door may still have opened and settled.
  * - `held`: `home_in_use` after an unanswered open: that open may be the running home. Nothing more is paid.
- * - `in_use`: `home_in_use` on a first try: another home with these keys is running.
+ * - `in_use`: `home_in_use` on a first try: another home with these keys is running, paid by somebody else.
  * - `refused`: a definite refusal; nothing of this grant's runs on that host.
  * - `refused_still_unknown`: a door-level refusal of a retry (it never reached the host), so the earlier
  *   unanswered open is still unknown.
@@ -602,6 +602,7 @@ class Pass {
         return !rec || (rec.leaseId === undefined && rec.endedAt === undefined && rec.watchUntil === undefined && rec.openUnknown === undefined);
       })
       .filter((w) => !this.s.stopped.includes(w.grantId))
+      .filter((w) => (this.s.grants[w.grantId]?.ownHomeUntil ?? 0) <= this.t)
       .sort((a, b) => approvedAt(a) - approvedAt(b));
     const w = ready[0];
     if (!w) return;
@@ -661,9 +662,10 @@ class Pass {
         this.d.save();
         return this.heldProblem(g);
       case 'in_use':
+        // The grantee pays its own home while it waits. The grant is kept, and opens once that home has closed.
         delete g.opening;
-        this.problem('open', `grant ${short(g.grantId)}: a home with these keys is already running; the grant ends`);
-        return this.end(g, 'ended_early');
+        g.ownHomeUntil = this.t + READ_EVERY_MS;
+        return this.d.save();
       case 'refused':
         delete g.opening;
         this.backOff(g);

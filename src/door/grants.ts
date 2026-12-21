@@ -184,6 +184,14 @@ export class GrantStore {
     return this.all().some((g) => g.homeId === homeId && g.state !== 'queued' && g.state !== 'declined');
   }
 
+  /**
+   * True while the fund pays this home. An approved grant still waiting for a place pays nothing: its grantee may
+   * pay the home meanwhile, and must not be told that somebody else does.
+   */
+  homeIdPaid(homeId: string): boolean {
+    return this.all().some((g) => g.homeId === homeId && g.state === 'active');
+  }
+
   /** True while a grant on this home is approved or being paid by the fund. */
   homeIdOnGrant(homeId: string): boolean {
     return this.all().some((g) => g.homeId === homeId && (g.state === 'approved_waiting' || g.state === 'active'));

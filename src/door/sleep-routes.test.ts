@@ -160,6 +160,8 @@ test('what the door refuses: a bad body, an unknown lease, too few hours, a gran
     const g = d.grants.add({ name: 'x', image: 'charter-home', sshKeys: normalizeSshKeys([KEY])!, pitch: 'p' } as never, 'tok');
     assert.equal(g.homeId, HOME);
     d.grants.update(g.grantId, { state: 'approved_waiting' });
+    assert.equal((await sleep({ wakeAt: t + 24 * HOUR })).status, 200, 'its owner still pays: the grant waits for a place');
+    d.grants.update(g.grantId, { state: 'active' });
     assert.deepEqual(await sleep({}), { status: 409, body: { error: 'grant_home' } });
     for (let i = 0; i < SLEEP_CALLS_PER_HOUR; i++) await d.req('POST', `/v1/leases/${id}/wake`, {});
     assert.equal((await d.req('POST', `/v1/leases/${id}/wake`, {})).status, 429);

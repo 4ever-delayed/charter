@@ -344,17 +344,35 @@ test('the commitment counts hours left on live grants', async () => {
   assert.equal(r.door.paid().filter((p) => p.path === '/v1/rent').length, 1);
 });
 
-test('a first open answered home_in_use ends the grant early and pays nothing', async () => {
+test('a grantee that pays its own home while it waits keeps the grant, and it opens once that home has closed', async () => {
   const r = rig();
-  r.door.leases.set(hex(), { state: 'running', paidIntervals: 3, paidThrough: T0 + HOUR, keys: KEYS.join('\n') });
+  const own = hex();
+  r.door.leases.set(own, { state: 'running', paidIntervals: 3, paidThrough: T0 + HOUR, keys: KEYS.join('\n') });
   const id = r.door.grant();
   await r.run();
-  assert.equal(r.door.g(id).state, 'ended_early');
+  assert.equal(r.door.g(id).state, 'approved_waiting');
   assert.equal(r.door.paid().length, 0);
   assert.equal(r.state.spend.micro, '0');
-  r.clock.t += HOUR * 2;
+  assert.deepEqual(r.problems.filter((p) => p.key === 'open'), [], 'ordinary, so no alert');
+  r.clock.t += 60_000;
   await r.run();
-  assert.equal(r.door.pays.length, 1, 'never tried again');
+  assert.equal(r.door.pays.length, 1, 'not asked again every cycle');
+  r.door.leases.delete(own);
+  r.clock.t += HOUR;
+  await r.run();
+  assert.equal(r.door.g(id).state, 'active');
+  assert.equal(r.door.paid().length, 1);
+});
+
+test('a grantee with its own home running does not hold up the grant behind it', async () => {
+  const r = rig();
+  r.door.leases.set(hex(), { state: 'running', paidIntervals: 3, paidThrough: T0 + HOUR, keys: KEYS.join('\n') });
+  const first = r.door.grant();
+  const second = r.door.grant({ sshKeys: [KEYS[0]!.replace('AAAAI', 'AAAAJ')] });
+  await r.run();
+  r.clock.t += 60_000;
+  await r.run();
+  assert.deepEqual([r.door.g(first).state, r.door.g(second).state], ['approved_waiting', 'active']);
 });
 
 test('an open refused for another reason backs off and tries again later', async () => {
