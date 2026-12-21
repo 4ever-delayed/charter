@@ -3,6 +3,9 @@
  *
  * Kind 3 (core/src/rules/deposit.rt, core/specs/Deposit.antt): how much the door deposits into a host's channel.
  * `capitalAllocator` (src/door/hosts.ts) builds the question from the registry and the capital book; this answers it.
+ *
+ * Kind 4 (core/src/rules/timeout.rt, core/specs/Timeout.antt): whether a deposit lost to a timeout is the door's own wait,
+ * inside the day's cap on such losses (server.ts, `payHostTick`). The ledger gives what the day has spent so far.
  */
 
 /** The largest number a line may carry. */
@@ -37,3 +40,15 @@ export const depositAnswerText = (a: DepositAnswer): string => ('give' in a ? `g
 
 /** A question's fields, in the order of its line: `<deposit> <cap> <tier> <locked>`. */
 export const depositFields = (q: DepositQuestion): bigint[] => [q.deposit, q.cap, q.tier, q.locked];
+
+/** Kind 4's answer, as charter-core writes it after its kind and id. */
+export type TimeoutAnswer = 'ok' | 'no cap' | 'no too_big';
+
+/**
+ * Kind 4: `ok` when a deposit timeout that may have cost `lost` keeps the day's door-wide such spend, `spent` so far, at or
+ * under `cap` (CHARTER_DEPOSIT_TIMEOUT_DAILY_CAP).
+ */
+export function timeoutOk(spent: bigint, lost: bigint, cap: bigint): TimeoutAnswer {
+  if (!fits(spent, lost, cap) || spent + lost > TOP) return 'no too_big';
+  return spent + lost <= cap ? 'ok' : 'no cap';
+}

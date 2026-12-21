@@ -10,12 +10,15 @@ import { coreRunsHere, FAKE_CORE, nodeProgram } from '../door/test-core.js';
 const TICK = RULES[0]!;
 const RANGES = RULES[1]!;
 const DEPOSIT = RULES[2]!;
+const TIMEOUT = RULES[3]!;
 /** A kind that no program answers yet. */
 const LATER: CoreRule = { kind: 10, name: 'later', setting: 'CHARTER_CORE_LATER', check: { fields: [1n], answer: 'yes' } };
 /** A program from before kind 2: it answers kind 1 alone. */
-const KIND_1_ONLY = FAKE_CORE.replace("if (l.startsWith('2 '))", 'if (false)').replace("if (l.startsWith('3 '))", 'if (false)');
+const KIND_1_ONLY = FAKE_CORE.replace("if (l.startsWith('2 '))", 'if (false)').replace("if (l.startsWith('3 '))", 'if (false)').replace("if (l.startsWith('4 '))", 'if (false)');
 /** A program from before kind 3: it answers kinds 1 and 2. */
-const KIND_2_ONLY = FAKE_CORE.replace("if (l.startsWith('3 '))", 'if (false)');
+const KIND_2_ONLY = FAKE_CORE.replace("if (l.startsWith('3 '))", 'if (false)').replace("if (l.startsWith('4 '))", 'if (false)');
+/** A program from before kind 4: it answers kinds 1 to 3. */
+const KIND_3_ONLY = FAKE_CORE.replace("if (l.startsWith('4 '))", 'if (false)');
 
 const client = (o: Partial<ConstructorParameters<typeof CoreClient>[0]> = {}) => {
   const dataDir = mkdtempSync(join(tmpdir(), 'core-client-'));
@@ -33,6 +36,7 @@ test('RULES: kind 1 is the tick rule under CHARTER_CORE, with the first example 
   assert.deepEqual(TICK, { kind: 1, name: 'tick', setting: 'CHARTER_CORE', check: { fields: [5000n, 5000n, 50_000n, 50_000n, 0n], answer: 'sign 55000' } });
   assert.deepEqual(RANGES, { kind: 2, name: 'ranges', setting: 'CHARTER_CORE_RANGES', check: { fields: [5000n, 0n, 50_000n, 55_000n, 0n, 0n], answer: 'take 5000' } });
   assert.deepEqual(DEPOSIT, { kind: 3, name: 'deposit', setting: 'CHARTER_CORE_DEPOSIT', check: { fields: [100_000n, 1_000_000n, 0n, 0n], answer: 'give 100000' } });
+  assert.deepEqual(TIMEOUT, { kind: 4, name: 'timeout', setting: 'CHARTER_CORE_TIMEOUT', check: { fields: [0n, 5000n, 100_000n], answer: 'ok' } });
   assert.deepEqual(RULES.map((r) => r.kind), RULES.map((_, i) => i + 1), 'kinds count up from 1');
 });
 
@@ -160,9 +164,16 @@ test('a setting ahead of the binary stops the process', async () => {
   } finally {
     two.core.stop();
   }
+  const three = client(nodeProgram(KIND_3_ONLY));
+  try {
+    await requireRules(three.core, { CHARTER_CORE_DEPOSIT: 'on', CHARTER_CORE_TIMEOUT: 'off' });
+    for (const mode of ['shadow', 'on']) await assert.rejects(requireRules(three.core, { CHARTER_CORE_TIMEOUT: mode }), /^Error: CHARTER_CORE_TIMEOUT needs a newer charter-core$/);
+  } finally {
+    three.core.stop();
+  }
   const now = client();
   try {
-    await requireRules(now.core, { CHARTER_CORE: 'on', CHARTER_CORE_RANGES: 'on', CHARTER_CORE_DEPOSIT: 'on' });
+    await requireRules(now.core, { CHARTER_CORE: 'on', CHARTER_CORE_RANGES: 'on', CHARTER_CORE_DEPOSIT: 'on', CHARTER_CORE_TIMEOUT: 'on' });
   } finally {
     now.core.stop();
   }
@@ -183,6 +194,7 @@ test('the real program answers kind 1 as before, and kind 2', { skip: coreRunsHe
     assert.equal(await core.supports(TICK), true);
     assert.equal(await core.supports(RANGES), true);
     assert.equal(await core.supports(DEPOSIT), true);
+    assert.equal(await core.supports(TIMEOUT), true);
     assert.equal(await core.supports(LATER), false);
     assert.equal(await core.decide(TICK, 'h', [5000n, 5000n, 50_000n, 55_000n, 0n], 'no charged'), true);
   } finally {

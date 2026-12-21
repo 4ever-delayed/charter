@@ -1,15 +1,16 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync } from 'node:fs';
+import { mkdtempSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { CORE_PROGRAM } from '../core/client.js';
 import { capitalAtRisk, CapitalBook } from './capital.js';
-import { CoreShadow, type DepositCore } from './core-shadow.js';
+import { CoreShadow, type DepositCore, type TimeoutCore } from './core-shadow.js';
 import { capitalAllocator, HostRegistry } from './hosts.js';
 import { coreRunsHere, FAKE_CORE, nodeProgram } from './test-core.js';
-import { depositAnswerText, depositFields, depositVerdict, type DepositQuestion } from './deposit-rule.js';
+import { depositAnswerText, depositFields, depositVerdict, timeoutOk, type DepositQuestion } from './deposit-rule.js';
+import { DoorLedger, type OfferSnapshot } from './ledger.js';
 
 const TOP = (1n << 64n) - 1n;
 const q = (o: Partial<DepositQuestion>): DepositQuestion => ({ deposit: 100_000n, cap: 1_000_000n, tier: 0n, locked: 0n, ...o });
@@ -236,5 +237,168 @@ test('deposit runs, the real charter-core in charge: the same deposits as the do
     console.log(`${CORE_PROGRAM}, deposit on: ${without.length} runs, ${core.counts.asked} deposits asked, all as the door alone`);
   } finally {
     await core.stop();
+  }
+});
+
+// ---- Kind 4: deposits lost to timeouts stay inside the day's cap
+
+test('a timeout loss inside the day\'s cap is ok, one past it is not', () => {
+  assert.equal(timeoutOk(0n, 5000n, 100_000n), 'ok');
+  assert.equal(timeoutOk(95_000n, 5000n, 100_000n), 'ok', 'filling the cap exactly');
+  assert.equal(timeoutOk(95_001n, 5000n, 100_000n), 'no cap');
+  assert.equal(timeoutOk(0n, 5000n, 0n), 'no cap');
+  assert.equal(timeoutOk(0n, 0n, 0n), 'ok');
+});
+
+test('timeout numbers at the top of 64 bits: no too_big, never a wrapped sum', () => {
+  assert.equal(timeoutOk(TOP, 1n, TOP), 'no too_big');
+  assert.equal(timeoutOk(TOP - 1n, 1n, TOP), 'ok');
+  assert.equal(timeoutOk(1n, TOP, TOP), 'no too_big');
+  assert.equal(timeoutOk(TOP + 1n, 0n, TOP), 'no too_big', 'a number no line can carry');
+  assert.equal(timeoutOk(-1n, 5n, 10n), 'no too_big');
+});
+
+test('100,000 random questions: timeoutOk says ok exactly where the door\'s comparison did', () => {
+  let s = 5;
+  const below = (n: number): number => ((s = (Math.imul(s, 1_103_515_245) + 12_345) >>> 0) >>> 8) % n;
+  const capOf = (): bigint => [0n, 1n, 10n ** 18n - 1n][below(30)] ?? BigInt(below(200));
+  const num = (): bigint => [0n, 1n, TOP, TOP - 1n][below(40)] ?? BigInt(below(200));
+  const counts = { ok: 0, 'no cap': 0, 'no too_big': 0 };
+  for (let run = 0; run < 100_000; run++) {
+    const [spent, lost, cap] = [num(), num(), capOf()];
+    const said = timeoutOk(spent, lost, cap);
+    counts[said]++;
+    // server.ts before kind 4: `ledger.depositTimeoutSpendToday(now()) + lost <= depositTimeoutDailyCap`.
+    assert.equal(said === 'ok', spent + lost <= cap, `${spent} ${lost} ${cap}`);
+  }
+  for (const [k, v] of Object.entries(counts)) assert.ok(v > 100, `${k}: ${v}`);
+});
+
+test('charter-core answers 200,000 random questions of kind 4 as timeoutOk does', { skip: coreRunsHere() }, () => {
+  let s = 17;
+  const rnd = (): number => (s = (Math.imul(s, 1_103_515_245) + 12_345) >>> 0) >>> 8;
+  const clip = (v: bigint): bigint => (v < 0n ? 0n : v > TOP ? TOP : v);
+  const any = (): bigint => clip(((BigInt(rnd()) << 48n) | (BigInt(rnd()) << 24n) | BigInt(rnd())) >> BigInt(rnd() % 72));
+  const qs = Array.from({ length: 200_000 }, () => {
+    const spent = rnd() % 8 === 0 ? TOP - BigInt(rnd() % 3) : rnd() % 2 ? BigInt(rnd() % 30) : any();
+    const lost = rnd() % 8 === 0 ? TOP - BigInt(rnd() % 3) : rnd() % 2 ? BigInt(rnd() % 30) : any();
+    return [spent, lost, rnd() % 6 === 0 ? any() : clip(spent + lost + BigInt(rnd() % 7) - 3n)] as const;
+  });
+  const got = ask(qs.map((x, i) => `4 ${i} ${x.join(' ')}\n`).join('')).split('\n');
+  const kinds = new Map<string, number>();
+  qs.forEach((x, i) => {
+    const want = timeoutOk(...x);
+    kinds.set(want, (kinds.get(want) ?? 0) + 1);
+    assert.equal(got[i], `4 ${i} ${want}`, x.join(' '));
+  });
+  assert.equal(got.length, qs.length + 1);
+  for (const k of ['ok', 'no cap', 'no too_big']) assert.ok((kinds.get(k) ?? 0) > 500, `${k}: ${kinds.get(k)}`);
+});
+
+test('charter-core never answers a kind 4 line it cannot read but as unreadable', { skip: coreRunsHere() }, () => {
+  const good = '4 7 95000 5000 100000';
+  assert.equal(ask(`${good}\n4 8 95001 5000 100000\n`), '4 7 ok\n4 8 no cap\n');
+  const bad = [good + ' ', good + ' 1', '4 7 95000 5000', good.replace(' 5000', ' 05000'), good.replace(' 100000', ' 18446744073709551616'), '4 7 95000 -5000 100000'];
+  assert.equal(ask(bad.map((l) => l + '\n').join('')), '1 0 no unreadable\n'.repeat(bad.length));
+});
+
+const DAY = 86_400_000;
+
+/**
+ * Random days of deposit timeouts, booked as server.ts books them: a host's first of the UTC day is the door's own wait
+ * while the day's such spend stays inside the cap (asked of `timeouts` in charge), else the host's; some deposits lapse
+ * unlanded and are credited back. Checks after each booking that the day's spend is inside the cap.
+ * CHARTER_TIMEOUT_SEEDS=1-2000 (or one seed) runs those instead.
+ */
+async function timeoutRuns(timeouts?: TimeoutCore): Promise<string[]> {
+  const story: string[] = [];
+  const [from, to] = (process.env.CHARTER_TIMEOUT_SEEDS ?? `1-${RUNS}`).split('-').map(Number) as [number, number?];
+  for (let seed = from; seed <= (to ?? from); seed++) {
+    const below = seeded(seed);
+    const ledger = new DoorLedger(join(mkdtempSync(join(tmpdir(), 'timeout-runs-')), 'ledger.json'));
+    const cap = BigInt(below(8)) * 5000n + BigInt(below(3)) * 1000n;
+    const hosts = Array.from({ length: 2 + below(6) }, (_, i) => `${seed}`.padStart(8, '0') + `${i}`.repeat(56));
+    let at = Date.UTC(2027, 0, 1) + below(DAY);
+    const log: string[] = [];
+    for (let step = 0; step < STEPS; step++) {
+      at += below(5) === 0 ? DAY / 3 : below(600_000);
+      const host = hosts[below(hosts.length)]!;
+      if (below(4) === 0) {
+        ledger.depositLapsed(host, at);
+        log.push('lapse');
+        continue;
+      }
+      const lease = `l${step}`;
+      ledger.open({ leaseId: lease, offerId: 'o', createdAt: at, offer: { hostId: host } as OfferSnapshot });
+      const lost = BigInt(1 + below(4)) * 2500n;
+      let doorWait = ledger.countDepositTimeout(host, at) === 1;
+      if (doorWait) {
+        const spent = ledger.depositTimeoutSpendToday(at);
+        const ours = timeoutOk(spent, lost, cap);
+        doorWait = ours === 'ok' && (timeouts ? await timeouts.decide(host, spent, lost, cap, ours) : true);
+        log.push(`${ours}${ours === 'ok' && !doorWait ? ' held' : ''}`);
+      } else log.push('again');
+      ledger.loss(lease, lost, doorWait ? 'deposit_timeout' : 'host_refused', at);
+      assert.ok(ledger.depositTimeoutSpendToday(at) <= cap, `seed ${seed}: ${log.join(' ')}`);
+    }
+    story.push(`seed ${seed}: ${log.join(', ')}`);
+  }
+  return story;
+}
+
+let timeoutsAlone: Promise<string[]> | undefined;
+const timeoutDoorAlone = (): Promise<string[]> => (timeoutsAlone ??= timeoutRuns());
+
+test('timeout runs: the day\'s deposit timeout spend never passes its cap', async () => {
+  const all = (await timeoutDoorAlone()).join(' ');
+  for (const k of ['ok', 'no cap', 'again', 'lapse']) assert.ok(all.split(k).length > 20, `${k}: ${all.split(k).length - 1}`);
+});
+
+const timeoutInCharge = (o: { program: string; args?: string[] }) => {
+  const dir = mkdtempSync(join(tmpdir(), 'timeout-core-'));
+  return new CoreShadow({ file: join(dir, 'core.jsonl'), stateFile: join(dir, 'state.json'), timeout: 'on', answerMs: 10_000, waitMs: 10_000, log: () => undefined, ...o });
+};
+
+test('timeout runs with kind 4 in charge: the same bookings as the door alone, every ok asked', async () => {
+  const core = timeoutInCharge(nodeProgram(FAKE_CORE));
+  try {
+    assert.deepEqual(await timeoutRuns(core.timeouts), await timeoutDoorAlone());
+    assert.ok(core.counts.asked > 100, String(core.counts.asked));
+    assert.deepEqual({ ...core.counts, asked: 0, same: 0, lost: 0 }, { asked: 0, same: 0, different: 0, otherVoucher: 0, unanswered: 0, lost: 0 });
+  } finally {
+    await core.stop();
+  }
+});
+
+test('timeout runs, the real charter-core in charge: the same bookings as the door alone, every answer the same', { skip: coreRunsHere(), timeout: 600_000 }, async () => {
+  const core = timeoutInCharge({ program: CORE_PROGRAM });
+  try {
+    const without = await timeoutDoorAlone();
+    assert.deepEqual(await timeoutRuns(core.timeouts), without);
+    assert.deepEqual({ ...core.counts, asked: 0, same: 0, lost: 0 }, { asked: 0, same: 0, different: 0, otherVoucher: 0, unanswered: 0, lost: 0 });
+    console.log(`${CORE_PROGRAM}, timeout on: ${without.length} runs, ${core.counts.asked} timeouts asked, all as the door alone`);
+  } finally {
+    await core.stop();
+  }
+});
+
+test('kinds 3 and 4 in charge, a program that is silent or refuses: no yes, and the state file counts each', async () => {
+  const silent = nodeProgram("process.stdin.on('data', () => {})");
+  const refuses = nodeProgram(FAKE_CORE.replace("' ok') + '", "' no cap') + '").replace("(no ? ' no ' + no : ' give ' + deposit)", "' no cap'"));
+  for (const [name, how] of Object.entries({ silent, refuses })) {
+    const dir = mkdtempSync(join(tmpdir(), 'deposit-unfit-'));
+    const core = new CoreShadow({ file: join(dir, 'core.jsonl'), stateFile: join(dir, 'state.json'), deposit: 'on', timeout: 'on', answerMs: 100, waitMs: 200, log: () => undefined, ...how });
+    try {
+      const q = { deposit: 100_000n, cap: 1_000_000n, tier: 0n, locked: 0n };
+      assert.equal(await core.deposits!.decide('h', q, depositVerdict(q)), false, name);
+      assert.equal(await core.timeouts!.decide('h', 0n, 5000n, 100_000n, 'ok'), false, name);
+      // A refusal of its own needs no yes, and is no yes either.
+      assert.equal(await core.timeouts!.decide('h', 99_000n, 5000n, 100_000n, 'no cap'), false, name);
+      const state = JSON.parse(readFileSync(join(dir, 'state.json'), 'utf8')) as { blocked: number; why: string };
+      assert.equal(state.blocked, 3, name);
+      assert.match(state.why, /deposit timeout of 5000 for host h/, name);
+    } finally {
+      await core.stop();
+    }
   }
 });

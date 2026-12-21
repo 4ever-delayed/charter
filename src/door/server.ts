@@ -17,6 +17,8 @@ import { DeadlinePassedError, SendTimeoutError } from '../errors.js';
 import { socialView, type SocialOptin } from './optin-codes.js';
 import { offerOfSnapshot, snapshotOffer, type DoorLedger, type LeaseOutcome, type LossKind } from './ledger.js';
 import { CapitalCapError, DepositPendingError, DepositTimeoutError, MAX_OUTPUT_PARTS, NotCheckedError } from './host-http.js';
+import type { TimeoutCore } from './core-shadow.js';
+import { timeoutOk } from './deposit-rule.js';
 import { publicRecord, rankOffers, type HostRecord, type HostRegistry } from './hosts.js';
 import { hostRoutes } from './hosts-routes.js';
 import { slidingLimit } from './limit.js';
@@ -51,6 +53,12 @@ export interface DoorDeps {
   hostDailyLoss?: Micro;
   /** Door-wide `deposit_timeout` spend allowed in a UTC day (CHARTER_DEPOSIT_TIMEOUT_DAILY_CAP); past it they go to the host's budget. Default 100000. */
   depositTimeoutDailyCap?: Micro;
+  /**
+   * CHARTER_CORE_TIMEOUT, kind 4 of charter-core. Unset: a deposit timeout is booked by the door's own rule (`timeoutOk`) as
+   * before. In shadow the program is also told each decision. In charge a deposit timeout is the door's own wait only on the
+   * program's yes to the door's own `ok`; with none it is booked as neither the door's wait nor the host's fault.
+   */
+  timeouts?: TimeoutCore;
   /** A proven host the door cannot fund now: listed with `funding: 'waiting'`, never picked. Default: none. */
   fundingWaiting?: (hostId: string) => boolean;
   /** fetch for a registering host's offer. Default: safeFetch. */
@@ -300,6 +308,8 @@ export function doorApp(deps: DoorDeps): express.Express {
   const waiting = deps.fundingWaiting ?? (() => false);
   const hostDailyLoss = deps.hostDailyLoss ?? HOST_DAILY_LOSS;
   const depositTimeoutDailyCap = deps.depositTimeoutDailyCap ?? DEPOSIT_TIMEOUT_DAILY_CAP;
+  /** Kind 4 in charge: deposit timeouts are booked one at a time, so two cannot both fit under the cap while the program is waited for. */
+  let timeoutTurn: Promise<unknown> = Promise.resolve();
   const listed = (hostId: string): boolean => registry.get(hostId)?.state === 'listed';
   const webDir = deps.webDir ?? fileURLToPath(new URL('../../web/dist', import.meta.url));
 
@@ -1217,17 +1227,45 @@ export function doorApp(deps: DoorDeps): express.Express {
         // A host's first deposit timeout in a UTC day is the door's own wait: door spend, credited back if the
         // deposit lapses unlanded, while all hosts' such spend that day stays within its sub-cap. A second one that
         // day, or one past the sub-cap, is the host's: it counts against its budget like a refusal.
-        const doorWait =
-          e instanceof DepositTimeoutError &&
-          ledger.countDepositTimeout(offer.hostId, now()) === 1 &&
-          ledger.depositTimeoutSpendToday(now()) + lost <= depositTimeoutDailyCap;
-        if (doorWait) ledger.loss(id, lost, 'deposit_timeout', now(), payer);
-        else hostRefused(id, lost, payer);
+        if (e instanceof DepositTimeoutError && deps.timeouts?.inCharge) {
+          await timeoutChecked(id, offer.hostId, lost, payer);
+        } else {
+          const doorWait = e instanceof DepositTimeoutError && ledger.countDepositTimeout(offer.hostId, now()) === 1 && timeoutRule(offer.hostId, lost);
+          if (doorWait) ledger.loss(id, lost, 'deposit_timeout', now(), payer);
+          else hostRefused(id, lost, payer);
+        }
         ledger.stop(id);
       }
       if (over) return void res.status(409).json({ error: (e as HostError).error, ...extra });
       res.status(502).json({ error: hostMessage(e), ...extra });
     }
+  };
+
+  /** Kind 4 off or in shadow: the door's own rule decides; in shadow the program is told. */
+  const timeoutRule = (hostId: string, lost: Micro): boolean => {
+    const spent = ledger.depositTimeoutSpendToday(now());
+    const ours = timeoutOk(spent, lost, depositTimeoutDailyCap);
+    deps.timeouts?.ask(hostId, spent, lost, depositTimeoutDailyCap, ours);
+    return ours === 'ok';
+  };
+
+  /**
+   * Kind 4 in charge: a deposit timeout is the door's own wait only on the program's yes to the door's own `ok`. With
+   * none (no answer in 3 s, a refusal or another answer) it is not booked as a loss at all: not the door's wait, which the
+   * day's cap is about, and not the host's fault. What it may have cost counts as the door's own spend, under its daily
+   * cap, and is not credited back if the deposit lapses; the state file says so, and the ops check alerts.
+   */
+  const timeoutChecked = (id: string, hostId: string, lost: Micro, payer: string | undefined): Promise<void> => {
+    const run = timeoutTurn.then(async () => {
+      if (ledger.countDepositTimeout(hostId, now()) !== 1) return hostRefused(id, lost, payer);
+      const spent = ledger.depositTimeoutSpendToday(now());
+      const ours = timeoutOk(spent, lost, depositTimeoutDailyCap);
+      if (ours !== 'ok') return hostRefused(id, lost, payer);
+      if (await deps.timeouts!.decide(hostId, spent, lost, depositTimeoutDailyCap, ours)) return ledger.loss(id, lost, 'deposit_timeout', now(), payer);
+      ledger.addUnpaid(lost, now());
+    });
+    timeoutTurn = run.catch(() => undefined);
+    return run;
   };
 
   app.post('/v1/leases/:id/ticks', tickGuard, paidTick, tick);

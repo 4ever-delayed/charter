@@ -24,6 +24,8 @@ export const RULES: readonly CoreRule[] = [
   { kind: 2, name: 'ranges', setting: 'CHARTER_CORE_RANGES', check: { fields: [5000n, 0n, 50_000n, 55_000n, 0n, 0n], answer: 'take 5000' } },
   // A first probe deposit into an empty tier (src/door/deposit-rule.test.ts): deposit, cap, tier, locked.
   { kind: 3, name: 'deposit', setting: 'CHARTER_CORE_DEPOSIT', check: { fields: [100_000n, 1_000_000n, 0n, 0n], answer: 'give 100000' } },
+  // A first deposit timeout of the day, inside the default cap (src/door/deposit-rule.test.ts): spent, lost, cap.
+  { kind: 4, name: 'timeout', setting: 'CHARTER_CORE_TIMEOUT', check: { fields: [0n, 5000n, 100_000n], answer: 'ok' } },
 ];
 
 /** The longest line the program reads, without its line feed. */
