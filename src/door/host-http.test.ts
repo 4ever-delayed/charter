@@ -1446,3 +1446,26 @@ test('in charge: what is left of a call that timed out says nothing about the ne
     t.done();
   }
 });
+
+test('in charge: a call that timed out before the check began asks nothing and raises no alert', async () => {
+  // The host answers "mismatch", and the client's chain read outlasts the call.
+  const g = ledgerGate((n, v) => (n === 1 ? { do: 'mismatch', under: v } : { do: 'settle' }));
+  const t = await funded(g.gate);
+  let asked = 0;
+  const heldBack: string[] = [];
+  const core = { inCharge: true, ask: () => void asked++, signed: () => undefined, held: (why: string) => void heldBack.push(why), decide: async () => (asked++, true) } as unknown as CoreShadow;
+  let read!: () => void;
+  const readContract: ReadContract = async () => (await new Promise<void>((r) => (read = r)), [500_000n, 0n]);
+  try {
+    const api = t.apiFor({ timeoutMs: 300, payer: t.payerFor({ readContract, core }) });
+    await assert.rejects(api.tick(await opened(api), 0), SendTimeoutError);
+    assert.equal(asked, 1);
+    read();
+    await new Promise((r) => setTimeout(r, 50));
+    assert.equal(asked, 1);
+    assert.deepEqual(heldBack, []);
+    assert.equal(g.vouchers.length, 1);
+  } finally {
+    t.done();
+  }
+});

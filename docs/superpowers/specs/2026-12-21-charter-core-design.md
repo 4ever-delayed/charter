@@ -128,6 +128,8 @@ A tick found to have had its price is booked as the host's loss and its lease is
 
 This part is TypeScript, held by tests and **not proved**. What it does not do: when a host claims for a tick it failed and
 nobody tries that tick again, the price is lost and not booked against the host. It is still one price for that tick.
+And a host that changes its receiver authorizer between two attempts at one tick, after a first deposit that never landed, is refused
+and blamed for that tick, though it was never paid.
 
 ## Tests
 

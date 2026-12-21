@@ -572,6 +572,11 @@ export function doorPayer(o: {
          */
         const mayPay = async (r: PaymentRequirements): Promise<boolean> => {
           approved = undefined;
+          // The call timed out before this check began, and its caller has the answer: no payment is held back here.
+          if (inCharge && gone()) {
+            refused.notChecked = true;
+            return false;
+          }
           const id = channelOf(r);
           if (id === undefined) return false;
           // With no record the client would read the chain by itself after this check, and build on what it finds. Read first.
