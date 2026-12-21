@@ -66,7 +66,7 @@ A job tool waits up to 40 seconds by default, under most clients' tool timeout. 
 
 ## Rattle
 
-[Rattle](https://github.com/anthropics/rattle) is Anthropic's research-preview language whose programs carry machine-checked proofs. `charter_run_rattle` (or `charter-mcp run-rattle <crate folder>`) sends one crate to a host that takes Rattle jobs and returns what Rattle reported. Needs a release later than 0.13.0. Charter is not affiliated with Anthropic, and the report is Rattle's word as an unvetted host sent it back: not a security guarantee.
+[Rattle](https://github.com/anthropics/rattle) is Anthropic's research-preview language whose programs carry machine-checked proofs. `charter_run_rattle` (or `charter-mcp run-rattle <crate folder>`) sends one crate to a host that takes Rattle jobs and returns what Rattle reported. Needs a release 0.14.0 or later. Charter is not affiliated with Anthropic, and the report is Rattle's word as an unvetted host sent it back: not a security guarantee.
 
 - Give the tool `crateDir`, the crate's folder on this machine, or `files`, the crate inline as a path to its text. From a folder only `.rt` and `.rs` files under `src/` and `.antt` files under `specs/`, `proofs/` and `lemmas/` are read and sent; the rest is left out and named in `leftOut`, and a symlink is refused.
 - `prove: false` (`--unproved` in a shell) builds and runs the crate without checking its proofs.
