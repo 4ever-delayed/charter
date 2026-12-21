@@ -264,3 +264,24 @@ a_sweep_too_big = refl
 
 a_sweep_field_missing : answer (bytes "9 30 40000000 15000000") ≡ bytes "1 0 no unreadable\n"
 a_sweep_field_missing = refl
+
+-- ---- Kind 10: `10 <id> <from> <interval> <rate>`
+
+-- A sleeping home's tick at an hour's interval: 12 hours on.
+asleep_twelve_hours : answer (bytes "10 31 1000 3600000 12") ≡ bytes "10 31 until 43201000\n"
+asleep_twelve_hours = refl
+
+-- Awake: one interval on.
+awake_one_interval : answer (bytes "10 32 1000 3600000 1") ≡ bytes "10 32 until 3601000\n"
+awake_one_interval = refl
+
+-- A rate of 0.
+no_rate : answer (bytes "10 33 1000 3600000 0") ≡ bytes "10 33 no rate\n"
+no_rate = refl
+
+-- The paid time with the interval is over 2^64.
+paid_too_big : answer (bytes "10 34 18446744073709551615 1 1") ≡ bytes "10 34 no too_big\n"
+paid_too_big = refl
+
+a_paid_field_missing : answer (bytes "10 35 1000 3600000") ≡ bytes "1 0 no unreadable\n"
+a_paid_field_missing = refl

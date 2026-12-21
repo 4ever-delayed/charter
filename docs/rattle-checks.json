@@ -101,12 +101,13 @@
   {
     "id": "paid-time",
     "rule": "Paid time grows by exactly one interval at the rate in force.",
-    "state": "typescript",
+    "state": "proved",
     "kind": 10,
     "setting": "CHARTER_CORE_PAID",
+    "spec": "core/specs/Paid.antt",
     "source": "src/lease.ts",
-    "says": "A lease's paid time grows by one interval for each paid tick at the rate in force.",
-    "doesNotSay": "Rattle has not checked this rule; the TypeScript beside it decides, and its tests are the only check."
+    "says": "Rattle checked this rule: given the numbers it is sent (the paid time so far, the interval and the rate), it answers a new paid time only when the rate is more than 0, and then exactly the paid time so far plus the interval times the rate.",
+    "doesNotSay": "It does not say that the numbers it is sent are the lease's: which interval, rate and starting time are sent is decided by TypeScript from the host's own lease record (src/host/paid-rule.ts, tested and not proved), and the rate in force (awake or asleep) is the host's own record too. The door's handling of a held tick is not part of what Rattle checked: the host asks before it answers the door, so with no yes nothing settles and nothing is credited, and the door treats that host as any host that fails a tick. Nor does it say that the host obeys the answer, that the program is fast or answers at all, or that Rattle, a research preview, has no bugs. The rule decides only with CHARTER_CORE_PAID on; off or in shadow the host's own rule decides as before, and in shadow a difference is only recorded."
   },
   {
     "id": "tick-price-limits",

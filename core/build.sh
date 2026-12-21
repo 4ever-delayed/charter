@@ -101,6 +101,9 @@ refused spends-the-float "$(goals rules-payout-decide)" src/rules/payout.rt 'if 
 refused sweeps-the-float "$(goals rules-sweep-decide)" src/rules/sweep.rt 'let held = keep + reserve;' 'let held = reserve;'
 refused sweeps-what-is-owed "$(goals rules-sweep-decide)" src/rules/sweep.rt 'let held = keep + reserve;' 'let held = keep;'
 refused sweeps-nothing "$(goals rules-sweep-decide)" src/rules/sweep.rt 'if balance <= held {' 'if balance < held {'
+# Kind 10: a tick credited twice over; a sleeping home's tick credited at the awake rate.
+refused credits-two-intervals "$(goals rules-paid-decide)" src/rules/paid.rt 'let Some(add) = interval.checked_mul(rate) else { return Credited::UntilBig; };' 'let Some(once) = interval.checked_mul(rate) else { return Credited::UntilBig; }; let Some(add) = once.checked_mul(2) else { return Credited::UntilBig; };'
+refused sleeps-at-the-awake-rate "$(goals rules-paid-decide)" src/rules/paid.rt 'let Some(add) = interval.checked_mul(rate) else { return Credited::UntilBig; };' 'let Some(add) = interval.checked_mul(1) else { return Credited::UntilBig; };'
 # The worked examples and the written-out claim are checked too.
 refused a-false-example proofs/Guarantee.antt proofs/Guarantee.antt 'bytes "1 7 sign 55000\n"' 'bytes "1 7 sign 55001\n"'
 

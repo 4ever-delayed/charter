@@ -1494,6 +1494,56 @@ The full 100,000 random runs and the replay of the live door's recorded question
 and the `sweep:` lines of the door's log) through both sides are still to do before `CHARTER_CORE_SWEEP` may be set to
 `on`. The sweep runs once a day, so this is a rule that fires less than once a day: both are required.
 
+### Kind 10: paid time, asked by a host (`CHARTER_CORE_PAID`)
+
+A host credits a paid tick by moving the lease's paid time on by one interval at the rate in force: one paid hour lasts an
+hour awake and 12 asleep (`paidThroughAfter` in `src/lease.ts`). The host runs its own `charter-core`, from `core/bin` in its
+install (`npm install -g` of the repository carries it, as `npm pack` shows), and asks kind 10 (`src/host/paid-rule.ts`,
+`core/specs/Paid.antt`) in its tick handler with the paid time so far (or now, for the first tick), the interval and the rate.
+It answers `until <paid time>`, `no rate` or `no too_big`.
+
+**Where it is asked.** In the tick handler, before the host answers the door, so before the x402 gate settles the door's
+voucher: the gate settles only a 2xx answer (`src/host/x402.ts`). So when the host asks, no money has arrived for that
+tick, and a "no" costs the renter nothing.
+
+- **Off (unset):** no program runs and the host credits ticks exactly as before; an old `core-state.json` is removed at start.
+- **`shadow`:** the host credits its own number at once and answers as before, and also asks without waiting. Both answers
+  go to `core-shadow.jsonl` in `CHARTER_DATA_DIR` as `"rule":"paid"`, and an answer other than the host's to
+  `core-differs.json` there.
+- **`on`:** a tick is credited only on the program's yes to the very number the host would credit. With no yes (no answer
+  within 3 s, a refusal, another number, a program that will not start) the host answers the door 500 `{"error":"internal"}`,
+  the answer of a host whose handler failed: nothing is credited, the job is not started (on a first tick), the door's
+  voucher is not settled, and `core-state.json` says "a paid tick was not credited". The door does not change: it treats
+  that answer as any failed tick (the renter's payment does not settle, the host is blamed for it, the same index may be
+  sent again). While on, one lease's ticks take turns from reading the lease to the answer, and a lease that another
+  writer changed during the wait (it fell asleep, say) is answered 500 too.
+  **With `CHARTER_CORE_PAID=on`, a program that is down makes this host fail ticks, so the door will treat it as a failing
+  host until the program is back.** Its homes then run out of paid time and close as any home whose ticks fail.
+
+**A machine that cannot run the program.** At start the host asks kind 10's known question. A host with no answer (a CPU
+without AVX2, a machine that is not x86-64 Linux, or a binary without kind 10) logs `charter-core cannot answer kind 10 on
+this machine ... CHARTER_CORE_PAID=<mode> is not used` and runs as with the setting off, its offer unchanged. This is the
+one setting ahead of the program that does not stop its process. Any value but `off`, `shadow` or `on` stops the host.
+
+The undo is the setting: remove it from `~/.config/charter/env`, or set `shadow`, then `systemctl --user restart charter-host`.
+
+**The watch (not installed).** `CHARTER_CORE_KEY=host-core charter-core-check.sh` reads `$CHARTER_DATA_DIR` (or
+`~/.local/share/charter`) and alerts under `host-core` and `host-core-shadow`. Before `CHARTER_CORE_PAID` is set to `shadow`
+on a host, install `deploy/host/charter-host-core-watch.service` as the host user (its first lines say how).
+
+**Checked so far (2026-12-21, x86-64 Linux, the real program).** 200,000 random questions of kind 10 answered as
+`paidVerdict` answers them, and 2,000 random host runs of 16 steps each (seeds 1 to 2000,
+`CHARTER_PAID_SEEDS=1-2000 node --import tsx --test --test-name-pattern='the real charter-core in charge' src/host/paid-rule.test.ts`,
+run in chunks of at most 450 seeds, about 8 minutes each on 4 CPUs): a lease on a host with kind 10 in charge and the same
+lease on a host with it off are sent the same ticks (in order, repeated, ahead), while time passes, the home falls asleep and
+wakes, the program goes down and comes back, and the host in charge restarts. 21,267 ticks were sent; 4,468 were
+answered 500, and each of those changed nothing and was not settled; every other answer, the lease after it, and what was
+settled were exactly those of the host with kind 10 off.
+
+The full 100,000 random runs and a replay of a host's recorded questions (`core-shadow.jsonl` from a shadow period) are still
+to do before `CHARTER_CORE_PAID` may be set to `on`, and it goes on the Rattle server's host (`charter-rattle-hel1`) before
+any other.
+
 ## The Rattle host
 
 `charter-rattle-hel1`, 2.30.148.119: 12 shared CPUs, 24 GB of memory, 40 GB of swap, 451 GB of disk, Ubuntu 24.04. Log in

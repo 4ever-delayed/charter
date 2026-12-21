@@ -17,7 +17,7 @@
 - Kind `1` lines and answers do not change by one byte. `core/proofs/Guarantee.antt`'s examples must still pass.
 - Every number is micro-USDC or milliseconds, a decimal from 0 to 2^64 - 1 with no leading zeros. A sum or product that does not fit in 64 bits answers `no too_big`; it never wraps.
 - A line is ASCII, single spaces, one line feed, at most 512 bytes (was 160). Anything else: `1 0 no unreadable`.
-- The program down, slow (over 3 s in charge, 250 ms in shadow) or unreadable means nothing is paid, signed or sent. The one exception is paid time (Task 10).
+- The program down, slow (over 3 s in charge, 250 ms in shadow) or unreadable means nothing is paid, signed or sent. The one exception is paid time (Task 10) (superseded, see Changed during Task 10).
 - While TypeScript and Rattle both exist, both must allow and the numbers must match. The TypeScript side is not deleted in this plan.
 - The four gates of `docs/superpowers/plans/2026-12-20-rattle.md` apply to every rule. Shadow is seven days unless Drew waives it for that rule. A rule that fires less than once a day also needs every recorded question replayed and 100,000 random hostile runs before it may go in charge.
 - **Each of these needs Drew's yes, each time:** merging a task that touches payment, building on or deploying to a server, turning a setting to `on`, publishing the page, any post.
@@ -26,7 +26,7 @@
 
 ## Review Focus
 
-1. **A rule's program is down when a renter's payment has already arrived** (Task 10). Expected: the payment stays recorded, time is credited when the program answers, nothing is dropped.
+1. **A rule's program is down when a renter's payment has already arrived** (Task 10) (superseded, see Changed during Task 10). Expected: the payment stays recorded, time is credited when the program answers, nothing is dropped.
 2. **A tick with more than 8 ranges** (Task 3). Expected: refused as `no many`, the renter gets 503 `retry_later`, the host is not blamed and the lease is not stopped, an alert fires.
 3. **Numbers at the top of 64 bits** in every kind (for example `tier + deposit`, `live * 24 * tick * 3`). Expected: `no too_big`, never a wrapped sum that allows a payment.
 4. **A fund or biller process that cannot start the program** (Tasks 6, 7). Expected: renewals wait, an alert within 15 s, and no home is closed by the process itself in that window.
@@ -45,6 +45,10 @@ Decisions not on the table below, listed in `docs/rattle-checks.json` as `typesc
 - `host-tick-gate`: `src/host/x402.ts`
 - `door-paid-routes`: `src/door/x402.ts`
 - `fit-payments`: `src/fit/pay.ts`
+
+## Changed during Task 10
+
+- The pending-payment design for paid time (`PaidPending`, `paid-pending.jsonl`) was dropped. The host's tick handler runs before the x402 gate settles the door's voucher, and a non-2xx answer is never settled, so when the host asks kind 10 no money has arrived: with no yes it answers 500, nothing is paid and nothing is credited.
 
 ---
 

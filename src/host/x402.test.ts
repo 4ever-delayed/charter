@@ -377,6 +377,6 @@ test('kind 10 in charge: a tick the program gives no yes to is answered 500 befo
     assert.deepEqual(yes.started, [LEASE]);
   } finally {
     fac.close();
-    for (const d of dirs) rmSync(d, { recursive: true, force: true });
+    for (const d of dirs) rmSync(d, { recursive: true, force: true, maxRetries: 10, retryDelay: 20 });
   }
 });

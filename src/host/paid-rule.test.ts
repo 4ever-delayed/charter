@@ -47,7 +47,7 @@ const tempDir = (): string => {
   return d;
 };
 test.after(() => {
-  for (const d of dirs) rmSync(d, { recursive: true, force: true });
+  for (const d of dirs) rmSync(d, { recursive: true, force: true, maxRetries: 10, retryDelay: 20 });
 });
 
 function core(dataDir: string, mode: 'shadow' | 'on', program: { program: string; args: string[] }, o: { waitMs?: number; answerMs?: number } = {}): ServiceCore {
@@ -479,9 +479,11 @@ async function hostRun(seed: number, real: boolean): Promise<{ asked: number; he
     return { asked, held };
   } finally {
     await on.close();
+    // Its last records reach the disk before the folder goes.
+    await on.paid?.settled();
     on.paid?.stop();
     await off.close();
-    rmSync(dir, { recursive: true, force: true });
+    rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 20 });
   }
 }
 
@@ -512,4 +514,16 @@ test('paid runs, the real charter-core in charge: the same', { skip: coreRunsHer
   }
   assert.ok(asked > held && held > 0, `${asked} ticks, ${held} held`);
   if (process.env.CHARTER_PAID_SEEDS) console.log(`paid runs (real program): ${seedsOf(RUNS).length} runs, ${asked} ticks, ${held} held`);
+});
+
+test('a host install carries the program: npm packs core/bin with the host (README.md, "Run a host": npm install -g .)', () => {
+  const root = new URL('../../', import.meta.url);
+  const pkg = JSON.parse(readFileSync(new URL('package.json', root), 'utf8')) as { files?: string[]; bin?: Record<string, string> };
+  assert.equal(pkg.bin?.['charter-host'], 'dist/host/main.js');
+  assert.ok(pkg.files === undefined || pkg.files.some((f) => f === 'core' || f === 'core/bin' || f.startsWith('core/bin/')), 'package.json files leaves core/bin out');
+  assert.equal(existsSync(new URL('.npmignore', root)), false, 'an .npmignore would replace .gitignore for npm');
+  assert.ok(!/^\/?core(\/bin)?\/?$/m.test(readFileSync(new URL('.gitignore', root), 'utf8')), '.gitignore leaves core/bin out');
+  assert.ok(existsSync(new URL('core/bin/charter-core', root)));
+  // CORE_PROGRAM is found from dist/core/client.js as from src/core/client.ts: two folders up.
+  assert.ok(CORE_PROGRAM.endsWith(join('core', 'bin', 'charter-core')));
 });

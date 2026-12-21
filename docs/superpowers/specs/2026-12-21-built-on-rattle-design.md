@@ -99,9 +99,10 @@ Settled after a reviewer's questions (all Claude's calls, for Drew to check):
   the totals TypeScript sends. The public list must say exactly that ("given the totals it is sent"), never "grants can
   never pay past their caps". The records themselves move into Rattle with the door and the fund (stages 4 and 5), and
   only then does the wording get stronger.
-- **Paid time is the one rule where "no" could hurt a renter**, because their money has already arrived. If the two
-  sides disagree or the program is down: the payment stays recorded, the time is credited when the program answers,
-  an alert fires, and nothing is ever dropped. A renter never pays and gets nothing.
+- **Paid time is asked by the host before the payment settles.** The host asks in its tick handler, before it answers
+  the door, and the door's voucher settles only on a 2xx answer. So if the two sides disagree or the program is down,
+  the host answers 500: nothing is paid and nothing is credited, an alert fires, and the door treats that host as it
+  treats any host that fails a tick. A renter never pays and gets nothing.
 - **Grants and allowances are decided in their own processes** (`src/fund/paymaster.ts`, `src/allow/biller.ts`). They
   get the same treatment and fail closed: with the program down, renewals wait and an alert fires within 15 s, as for
   the door. A home that lapses in that window is covered by the existing disk hold.
