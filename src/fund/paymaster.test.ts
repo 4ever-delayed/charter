@@ -1820,14 +1820,8 @@ test('grant runs, the real charter-core in charge: the same as the fund alone, e
 
 /** A grant opened, then its tick held by a program that cannot start, then its lease closed at the host. */
 async function heldThenClosed(reopened: boolean) {
-  const r = rig({ balance: 100_000_000n });
-  const { id, leaseId } = await opened(r);
-  r.state.grants[id]!.reopened = reopened;
-  const down = grantCore('on', { program: '/no/such/charter-core', args: [], waitMs: 200 });
+  const { r, id, leaseId, down } = await held(reopened);
   try {
-    r.clock.t += 40 * 60_000;
-    await cycle({ ...r.deps, core: down.core });
-    assert.equal(typeof r.state.grants[id]!.coreHeldAt, 'number', 'the held tick is on record');
     r.door.close(leaseId);
     r.clock.t += 60_000;
     await cycle({ ...r.deps, core: down.core });
@@ -1836,6 +1830,67 @@ async function heldThenClosed(reopened: boolean) {
   }
   return { r, id, leaseId };
 }
+
+/** A grant opened, then its tick held by a program that cannot start. The caller stops `down`. */
+async function held(reopened: boolean) {
+  const r = rig({ balance: 100_000_000n });
+  const { id, leaseId } = await opened(r);
+  r.state.grants[id]!.reopened = reopened;
+  const down = grantCore('on', { program: '/no/such/charter-core', args: [], waitMs: 200 });
+  r.clock.t += 40 * 60_000;
+  await cycle({ ...r.deps, core: down.core });
+  assert.equal(typeof r.state.grants[id]!.coreHeldAt, 'number', 'the held tick is on record');
+  return { r, id, leaseId, down };
+}
+
+test('a held tick that the grantee then pays itself: the hold is over, and a later close is the grant\'s own', async () => {
+  // Also when the grantee had paid hours before the hold: those say nothing about the held one.
+  for (const paidBefore of [false, true]) {
+    const { r, id, leaseId, down } = await held(true);
+    down.core.stop();
+    const never = { ruled: async () => assert.fail('nothing is due') };
+    if (paidBefore) {
+      // The fund's own count is one behind the host's, as after an hour of the grantee's; the held tick is still unpaid.
+      r.state.grants[id]!.leaseTicks!--;
+      r.clock.t += 60_000;
+      await cycle({ ...r.deps, core: { ruled: async () => false } });
+      assert.equal(r.door.g(id).renewedByGrantee, true);
+      assert.equal(typeof r.state.grants[id]!.coreHeldAt, 'number', 'an earlier hour of the grantee\'s does not end the hold');
+    }
+    r.door.granteeTick(leaseId);
+    r.clock.t += 60_000;
+    await cycle({ ...r.deps, core: never });
+    assert.equal(r.state.grants[id]!.coreHeldAt, undefined);
+    r.door.close(leaseId);
+    r.clock.t += 2 * HOUR;
+    await cycle({ ...r.deps, core: never });
+    assert.equal(r.door.g(id).state, 'ended_early', 'no extra free re-open');
+  }
+});
+
+test('a held tick, then the setting back to off or a yes, and the payment fails: the hold is over, and the close is the grant\'s own', async () => {
+  const yes = { ruled: async () => true };
+  for (const core of [undefined, yes]) {
+    const { r, id, leaseId, down } = await held(true);
+    down.core.stop();
+    r.door.onPay = () => ({ status: 502, body: { error: 'host_unreachable' } });
+    r.clock.t += 60_000;
+    await cycle({ ...r.deps, ...(core ? { core } : {}) });
+    assert.equal(r.state.grants[id]!.coreHeldAt, undefined);
+    r.door.onPay = undefined;
+    r.door.close(leaseId);
+    r.clock.t += 2 * HOUR;
+    await cycle({ ...r.deps, ...(core ? { core } : {}) });
+    assert.equal(r.door.g(id).state, 'ended_early', 'no extra free re-open');
+  }
+});
+
+test('a held tick whose lease closed before the setting went back to off is still the fund\'s own doing', async () => {
+  const { r, id } = await heldThenClosed(true);
+  r.clock.t += 60_000;
+  await cycle(r.deps);
+  assert.equal(r.door.g(id).state, 'active', 're-opened, not ended');
+});
 
 test('a tick held for core, then the lease closes: a grant that had re-opened is not ended', async () => {
   const { r, id } = await heldThenClosed(true);

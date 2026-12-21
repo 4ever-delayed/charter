@@ -65,9 +65,12 @@ export interface FundGrant {
   /**
    * When a tick of this grant was last held because charter-core, in charge, gave no yes (epoch ms). A close of its lease
    * while this is set is the fund's own doing: it does not end the grant, and the re-open after it is not the grant's
-   * one re-open. Cleared when an hour of the grant is paid again.
+   * one re-open. Cleared when that hold is over: the fund pays, or may pay, or refuses by its own rule, or the held tick
+   * was paid by the grantee.
    */
   coreHeldAt?: number;
+  /** The index of that tick: once the host has counted it, somebody has paid it. */
+  coreHeldTick?: number;
   /** What the fund paid on this grant on one UTC day (`day` YYYY-MM-DD, `micro` decimal), for its day cap. */
   daySpend?: { day: string; micro: string };
   pending?: DoorPatch;
@@ -105,6 +108,7 @@ function check(s: unknown): string | undefined {
     if (!isCount(g.fundTicks) || typeof g.reopened !== 'boolean') return `grant ${id} counts`;
     if (g.leaseId !== undefined && typeof g.leaseId !== 'string') return `grant ${id} leaseId`;
     if (g.leaseTicks !== undefined && !isCount(g.leaseTicks)) return `grant ${id} leaseTicks`;
+    if (g.coreHeldTick !== undefined && !isCount(g.coreHeldTick)) return `grant ${id} coreHeldTick`;
     if (![g.lastPaidAt, g.endedAt, g.watchUntil, g.backoffUntil, g.ownHomeUntil, g.nextReadAt, g.openUnknown, g.coreHeldAt].every(isTime)) return `grant ${id} times`;
     const o = g.opening;
     if (o !== undefined && !(isObj(o) && typeof o.offerId === 'string' && typeof o.at === 'number' && Number.isFinite(o.at))) return `grant ${id} opening`;

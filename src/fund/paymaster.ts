@@ -371,6 +371,12 @@ class Pass {
     this.problem('core', `grant ${short(grantId)}: charter-core gave no yes to ${what}; nothing paid, nothing ended, tried again next cycle (docs/ops.md, "charter-core in charge")`);
   }
 
+  /** No tick of this grant is held for charter-core any more: a later close of its lease is the grant's own (FundGrant.coreHeldAt). */
+  private holdOver(g: FundGrant): void {
+    delete g.coreHeldAt;
+    delete g.coreHeldTick;
+  }
+
   /** Kind 5 for one grant: its own spend today, one live grant, and `tick` as the cost. */
   private dayCap(g: FundGrant, tick: bigint, what: string): Promise<{ ours: GrantAnswer; yes: boolean }> {
     const fields = dayCapFields(this.spent(g), 1n, tick, tick);
@@ -573,7 +579,7 @@ class Pass {
     g.leaseTicks = (g.leaseTicks ?? 0) + 1;
     g.lastPaidAt = this.t;
     delete g.backoffUntil;
-    delete g.coreHeldAt;
+    this.holdOver(g);
     this.addSpend(g, price);
     const patch: DoorPatch = { ...extra, paidHours: g.fundTicks };
     if (g.fundTicks >= GRANT_HOURS) {
@@ -749,6 +755,12 @@ class Pass {
       await this.change(g, { renewedByGrantee: true });
     }
 
+    // The host has counted the held tick, and the fund did not pay it: the grantee did.
+    if (g.coreHeldTick !== undefined && paid > g.coreHeldTick) {
+      this.holdOver(g);
+      this.d.save();
+    }
+
     if (lease.state === 'closed' || lease.state === 'done') {
       // A re-open whose answer was lost is tried again on its offer; otherwise the second close ends it.
       // A close after a tick held for charter-core is the fund's own doing: never the grant's second close.
@@ -770,6 +782,11 @@ class Pass {
       return;
     }
     const cap = await this.dayCap(g, offer.tick, `tick ${paid}`);
+    // The lease is open and its tick is decided without a hold (a yes, the setting off again, or the fund's own refusal).
+    if (g.coreHeldAt !== undefined && (cap.yes || cap.ours !== 'ok')) {
+      this.holdOver(g);
+      this.d.save();
+    }
     if (cap.ours !== 'ok') {
       g.nextReadAt = this.t + BACKOFF_MS;
       return this.problem('daycap', `grant ${short(g.grantId)}: its day cap is reached; tick ${paid} not paid`);
@@ -777,6 +794,7 @@ class Pass {
     if (!cap.yes) {
       // Saved: if the lease closes for want of this tick, that close is not counted against the grant (FundGrant.coreHeldAt).
       g.coreHeldAt = this.t;
+      g.coreHeldTick = paid;
       this.d.save();
       return this.coreHeld(g.grantId, `its day cap; tick ${paid} not paid`);
     }

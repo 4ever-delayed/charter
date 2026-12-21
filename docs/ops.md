@@ -1370,7 +1370,8 @@ hours itself and sends one total. Each answers `ok`, `no cap`, `no input` or `no
   hour is due half an interval before it runs out, so homes start to close about 30 minutes after the program stops
   answering, not before.
   **What an outage never does:** a hold never ends a grant. A grant whose tick was held is marked (`coreHeldAt` in
-  `state.json`, kept across restarts, cleared when an hour of it is paid again), so when its lease then closes that close
+  `state.json`, kept across restarts, cleared once that hold is over: the tick is paid, by the fund or the grantee, or is
+  decided with no hold, as with the setting off again), so when its lease then closes that close
   does not end the grant, even one that has re-opened before, and the re-open after it, once the program answers, is not
   counted as the grant's one re-open. A close with no held tick ends a re-opened grant as before.
   **What still runs:** an approved grant that has not opened expires `WAIT_MS` (14 days) after its approval, outage or not.
