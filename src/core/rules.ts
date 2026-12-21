@@ -30,6 +30,8 @@ export const RULES: readonly CoreRule[] = [
   { kind: 5, name: 'day_cap', setting: 'CHARTER_CORE_GRANT', check: { fields: [0n, 1n, 5000n, 5000n], answer: 'ok' } },
   // A first grant at 5000, with the balance that covers it exactly: balance, hours, tick.
   { kind: 6, name: 'commitment', setting: 'CHARTER_CORE_GRANT', check: { fields: [3_960_000n, 720n, 5000n], answer: 'ok' } },
+  // A first pull for a tick of 5000 with nothing in credit (src/allow/pull-rule.test.ts): credit, tick, remaining.
+  { kind: 7, name: 'pull', setting: 'CHARTER_CORE_PULL', check: { fields: [0n, 5000n, 1_000_000n], answer: 'pull 120000' } },
 ];
 
 /** The longest line the program reads, without its line feed. */

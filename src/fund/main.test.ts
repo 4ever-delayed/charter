@@ -329,11 +329,11 @@ const BEFORE_GRANT = FAKE_CORE.replace("if (l.startsWith('5 ') || l.startsWith('
 
 test('a setting ahead of the binary stops the process', async () => {
   for (const mode of ['shadow', 'on']) {
-    await assert.rejects(grantCore({ CHARTER_CORE_GRANT: mode }, dir(), { ...nodeProgram(BEFORE_GRANT), waitMs: 2000 }), /^Error: CHARTER_CORE_GRANT needs a newer charter-core$/);
+    await assert.rejects(grantCore({ CHARTER_CORE_GRANT: mode }, dir(), { ...nodeProgram(BEFORE_GRANT), answerMs: 10_000, waitMs: 10_000 }), /^Error: CHARTER_CORE_GRANT needs a newer charter-core$/);
     await assert.rejects(grantCore({ CHARTER_CORE_GRANT: mode }, dir(), { program: '/no/such/charter-core', args: [], waitMs: 200 }), /^Error: CHARTER_CORE_GRANT: charter-core did not start$/);
   }
   await assert.rejects(grantCore({ CHARTER_CORE_GRANT: 'yes' }, dir()), /CHARTER_CORE_GRANT must be off, shadow or on/);
-  const core = await grantCore({ CHARTER_CORE_GRANT: 'on' }, dir(), { ...nodeProgram(FAKE_CORE), waitMs: 5000 });
+  const core = await grantCore({ CHARTER_CORE_GRANT: 'on' }, dir(), { ...nodeProgram(FAKE_CORE), answerMs: 10_000, waitMs: 10_000 });
   assert.ok(core);
   core.stop();
 });

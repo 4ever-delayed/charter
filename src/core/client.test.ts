@@ -45,6 +45,10 @@ test('RULES: kinds 5 and 6 are the grant fund\'s day cap and commitment, both un
   assert.deepEqual(RULES[5], { kind: 6, name: 'commitment', setting: 'CHARTER_CORE_GRANT', check: { fields: [3_960_000n, 720n, 5000n], answer: 'ok' } });
 });
 
+test('RULES: kind 7 is the allowance biller\'s pull, under CHARTER_CORE_PULL', () => {
+  assert.deepEqual(RULES[6], { kind: 7, name: 'pull', setting: 'CHARTER_CORE_PULL', check: { fields: [0n, 5000n, 1_000_000n], answer: 'pull 120000' } });
+});
+
 test('modeOf: off when unset, and any other value than off, shadow or on is refused by name', () => {
   assert.equal(modeOf(LATER, {}), 'off');
   assert.equal(modeOf(RANGES, { CHARTER_CORE_RANGES: ' ' }), 'off');

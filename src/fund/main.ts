@@ -153,7 +153,7 @@ export function grantHomesPerHost(env: NodeJS.ProcessEnv): number {
 export async function grantCore(
   env: NodeJS.ProcessEnv,
   dir: string,
-  o: { program?: string; args?: string[]; waitMs?: number; log?: (m: string) => void } = {},
+  o: { program?: string; args?: string[]; answerMs?: number; waitMs?: number; log?: (m: string) => void } = {},
 ): Promise<ServiceCore | undefined> {
   const core = ServiceCore.create({ service: 'charter-fund', dataDir: dir, rules: [DAY_CAP, COMMITMENT], env, held: 'a grant payment was not made', ...o });
   await core?.require(env);
