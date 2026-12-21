@@ -32,13 +32,17 @@ function renderRow(c: Check, commit: string): string {
   if (c.doesNotSay) parts.push(`<p>${esc(c.doesNotSay)}</p>`);
   if (c.state === 'proved') {
     if (!c.spec) throw new Error(`rattle-checks: proved row "${c.id}" has no spec link`);
+    if (!c.setting) throw new Error(`rattle-checks: proved row "${c.id}" has no setting`);
+    if (!commit) throw new Error(`rattle-checks: proved row "${c.id}" has no compiler commit to name`);
     parts.push(
-      `<p><a href="${esc(REPO_BLOB + c.spec)}">${esc(c.spec)}</a>, checked by the Rattle binary built at commit <code>${esc(commit)}</code>.</p>`,
+      `<p>This check decides only while the setting <code>${esc(c.setting)}</code> is <code>on</code>.</p>`,
+      `<p>What was checked is in <a href="${esc(REPO_BLOB + c.spec)}">${esc(c.spec)}</a>. The commit of the Rattle compiler that built the program: <code>${esc(commit)}</code>.</p>`,
     );
   }
   return `<li>${parts.join('')}</li>`;
 }
 
+/** `commit`: the Rattle compiler's commit (core/bin/built.json, `rattle`). A proved row cannot be shown without it. */
 export function renderChecks(rows: Check[], commit = ''): string {
   const out: string[] = [];
   for (const s of SECTIONS) {

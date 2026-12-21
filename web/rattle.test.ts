@@ -38,6 +38,30 @@ test('a proved row with no spec link throws, naming the row', () => {
   assert.throws(() => renderChecks([proved({ id: 'empty-spec', spec: '' })], COMMIT), /empty-spec/);
 });
 
+test('a proved row with no compiler commit throws, naming the row; other rows need none', () => {
+  assert.throws(() => renderChecks([proved({ id: 'no-commit' })]), /no-commit/);
+  assert.throws(() => renderChecks([proved({ id: 'no-commit' })], ''), /no-commit/);
+  assert.match(renderChecks([row({ rule: 'TS rule.' })]), /TS rule\./);
+});
+
+test('a proved row with no setting throws, naming the row', () => {
+  assert.throws(() => renderChecks([proved({ id: 'no-setting', setting: undefined })], COMMIT), /no-setting/);
+});
+
+test('a proved row names its setting, and says whose commit is shown', () => {
+  const html = renderChecks([proved()], COMMIT);
+  assert.match(html, /only while the setting <code>CHARTER_CORE<\/code> is <code>on<\/code>/);
+  assert.match(html, /commit of the Rattle compiler that built the program/);
+});
+
+test('the page says near its top that a listed rule is not necessarily switched on, and does not promise a check on every row', () => {
+  const page = read('./rattle.html');
+  const top = page.slice(0, page.indexOf('<!--checks-->'));
+  assert.match(top, /not necessarily switched on/);
+  assert.doesNotMatch(top, /what the check says/);
+  assert.doesNotMatch(top, /Anthropic/);
+});
+
 test('a proved row shows rule, says, doesNotSay, a GitHub spec link and the binary commit', () => {
   const html = renderChecks([proved()], COMMIT);
   assert.match(html, /Proved rule\./);

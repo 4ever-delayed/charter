@@ -48,6 +48,14 @@ test('every says of a proved row contains "given the"', () => {
   for (const c of proved) assert.ok(c.says.includes('given the'), c.id);
 });
 
+test("the headlines of the pull, payout and deposit rows claim only what their contracts state", () => {
+  const rule = (id: string) => checks.find((c) => c.id === id)!.rule;
+  for (const id of ['allowance-pull', 'referral-payout', 'host-deposit']) {
+    assert.match(rule(id), /^For the numbers the program is sent, /, id);
+    assert.doesNotMatch(rule(id), /never|one deposit/, id);
+  }
+});
+
 test('ids are unique', () => {
   const ids = checks.map((c) => c.id);
   assert.equal(new Set(ids).size, ids.length);
