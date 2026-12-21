@@ -196,3 +196,25 @@ a_balance_too_big = refl
 
 a_commitment_field_missing : answer (bytes "6 14 6468000 840") ≡ bytes "1 0 no unreadable\n"
 a_commitment_field_missing = refl
+
+-- ---- Kind 7: `7 <id> <credit> <tick> <remaining>`
+
+-- Nothing in credit, a tick of 7000: a day of ticks.
+a_first_pull : answer (bytes "7 15 0 7000 5208000") ≡ bytes "7 15 pull 168000\n"
+a_first_pull = refl
+
+-- The credit covers the tick: nothing.
+credit_enough : answer (bytes "7 16 7000 7000 5208000") ≡ bytes "7 16 pull 0\n"
+credit_enough = refl
+
+-- Less left than a day of ticks: what is left.
+what_is_left : answer (bytes "7 17 0 7000 50000") ≡ bytes "7 17 pull 50000\n"
+what_is_left = refl
+
+-- Less left than the one tick needed: nothing.
+short_of_a_tick : answer (bytes "7 18 0 7000 6999") ≡ bytes "7 18 pull 0\n"
+short_of_a_tick = refl
+
+-- 24 x 768614336404564651 is over 2^64.
+a_pull_too_big : answer (bytes "7 19 0 768614336404564651 0") ≡ bytes "7 19 no too_big\n"
+a_pull_too_big = refl

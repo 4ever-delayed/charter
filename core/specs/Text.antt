@@ -7,10 +7,11 @@ from Rattle.job.specs.Deposit use decide as decide_deposit
 from Rattle.job.specs.Deposit use question as deposit_question
 from Rattle.job.specs.Timeout use decide as decide_timeout
 from Rattle.job.specs.Grant use decide_commitment, decide_day_cap
+from Rattle.job.specs.Pull use decide_pull
 from Rattle.job.specs.Tick use decide
 from Rattle.job.types use
     Amount, Ask, Big, Charged, DepositBig, Deposited, Give, GrantBig, GrantCap, GrantInput, GrantOk, Granted, Holds, InCap,
-    Late, LostBig, Many, Order, OverCap, PastCap, Price, Ranged, Sign, Take, Timed, TooBig, Verdict
+    Late, LostBig, Many, Order, OverCap, PastCap, Price, Pull, PullBig, Pulled, Ranged, Sign, Take, Timed, TooBig, Verdict
 from RattleGenerated.Prelude use
     Bool, List, None, Option, Some, [], cond, drop, eqb, leb, length, ltb, ℕ,
     ◌&&◌, ◌*◌, ◌++◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌∷◌, ◌≡◌
@@ -196,6 +197,23 @@ reply_commitment (Some numbers) =
         ∷ granted_text (decide_commitment (field numbers 2) (field numbers 3) (field numbers 4)) ++ [ 10 ])
       unread
 
+-- ---- Kind 7: `7 <id> <credit> <tick> <remaining>`
+
+abbrev pub pulled_text : Pulled → List ℕ
+pulled_text (Pull amount) = bytes "pull " ++ of_natural amount
+pulled_text PullBig = bytes "no too_big"
+
+abbrev pub is_pull : List ℕ → Bool
+is_pull numbers = eqb (length numbers) 5 && eqb (field numbers 0) 7
+
+abbrev pub reply_pull : Option (List ℕ) → List ℕ
+reply_pull None = unread
+reply_pull (Some numbers) =
+    cond (is_pull numbers)
+      (bytes "7 " ++ of_natural (field numbers 1) ++ 32
+        ∷ pulled_text (decide_pull (field numbers 2) (field numbers 3) (field numbers 4)) ++ [ 10 ])
+      unread
+
 -- ---- Which kind of question a line is
 
 -- Its first number, which ends at the first space. A line with no space has none.
@@ -212,7 +230,8 @@ kind_of line = kind_from None line
 
 -- Each kind has its own answer. Kind 1 is the tick (specs/Tick.antt), kind 2 its ranges (specs/Ranges.antt), kind 3 a
 -- deposit (specs/Deposit.antt), kind 4 a deposit lost to a timeout (specs/Timeout.antt), kinds 5 and 6 the grant fund's
--- day cap and commitment (specs/Grant.antt); any other kind is unreadable.
+-- day cap and commitment (specs/Grant.antt), kind 7 the allowance biller's pull (specs/Pull.antt); any other kind is
+-- unreadable.
 abbrev pub dispatch : List ℕ → List ℕ
 dispatch line = elim (kind_of line) [
   | None ↦ unread
@@ -222,7 +241,8 @@ dispatch line = elim (kind_of line) [
           (cond (eqb kind 3) (reply_deposit (numbers line))
             (cond (eqb kind 4) (reply_timeout (numbers line))
               (cond (eqb kind 5) (reply_day_cap (numbers line))
-                (cond (eqb kind 6) (reply_commitment (numbers line)) unread)))))
+                (cond (eqb kind 6) (reply_commitment (numbers line))
+                  (cond (eqb kind 7) (reply_pull (numbers line)) unread))))))
 ]
 
 -- A line without its line feed.

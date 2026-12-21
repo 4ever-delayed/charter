@@ -1365,6 +1365,49 @@ questions was answered as the fund answered it, and every cycle came out as with
 The full 100,000 random runs and the replay of the fund's recorded questions (`core-shadow.jsonl` from a shadow period, and
 `state.json`'s day spends) through both sides are still to do before `CHARTER_CORE_GRANT` may be set to `on`.
 
+### Kind 7: the allowance biller's pull (`CHARTER_CORE_PULL`)
+
+The allowance biller (`charter-allow`) runs its own `charter-core`, from `/app/core/bin` in its image, and asks it kind 7
+(`src/allow/pull-rule.ts`, `core/specs/Pull.antt`) before every pull from a person's spend permission: with the credit it
+holds for the allowance, the tick and what the permission has left this period, how much to pull. It answers `pull <n>`
+(nothing when the credit covers a tick, or when what is left does not make one; else a day of ticks less the credit, or what
+is left when that is less) or `no too_big`. What a permission has left past 2^64 - 1 is sent as 2^64 - 1, which changes no
+answer.
+
+- **Off (unset):** the biller decides exactly as before; no program runs, and an old `core-state.json` is removed at start.
+- **`shadow`:** the biller's own rule decides. The biller also asks and writes both answers to
+  `/root/charter-allow/data/core-shadow.jsonl` as `"rule":"pull"`; an answer other than the biller's is written to
+  `/root/charter-allow/data/core-differs.json`.
+- **`on`:** the biller pulls exactly the program's amount, and only when it is the biller's own; `pull 0` too must be
+  agreed before the allowance is marked `spent_for_period`. With no yes (no answer within 3 s, another amount, a program
+  that will not start): nothing is pulled and no tick that needed the pull is paid, **no allowance is ended or marked**,
+  the biller's `health.json` gets the problem `core` (so `charter-allow-check.sh` alerts), and the next cycle, a minute
+  later, asks again; no 5-minute backoff is set. `core-state.json` in the biller's data folder says what was held back
+  ("an allowance pull was not made"). A tick paid from credit already held asks nothing.
+
+A program without kind 7 stops the biller at start with `CHARTER_CORE_PULL needs a newer charter-core`, and one that does
+not start with `CHARTER_CORE_PULL: charter-core did not start`. The undo is the setting: remove it from `allow.env`, or set
+`shadow`, and recreate `charter-allow`.
+
+**The watch (not installed).** `CHARTER_CORE_KEY=allow-core charter-core-check.sh` reads `/root/charter-allow/data` and
+alerts under `allow-core` and `allow-core-shadow`. Before `CHARTER_CORE_PULL` is set to `shadow` on the box, install its
+unit by hand:
+
+```sh
+install -m 644 /opt/charter/deploy/ops/charter-allow-core-watch.service /etc/systemd/system/
+systemctl daemon-reload && systemctl enable --now charter-allow-core-watch.service
+```
+
+**Checked so far (2026-12-21, x86-64 Linux, the real program).** 200,000 random questions of kind 7 answered as
+`pullVerdict` answers them (`src/allow/pull-rule.test.ts`), and 100 random runs of the biller of 20 cycles each, 2,000
+cycles in all (`CHARTER_PULL_SEEDS=1-100 node --import tsx --test --test-name-pattern='pull runs' src/allow/biller.test.ts`):
+allowances arrive, ticks come due, prices, the permission's allowance and spend move, accounts are short and credit is
+held. With kind 7 in charge every one of 1,188 pulls asked was answered as the biller answered it, and every cycle came out
+as with the biller alone.
+
+The full 100,000 random runs and the replay of the biller's recorded questions (`core-shadow.jsonl` from a shadow period,
+and `state.json`'s pulls) through both sides are still to do before `CHARTER_CORE_PULL` may be set to `on`.
+
 ## The Rattle host
 
 `charter-rattle-hel1`, 2.30.148.119: 12 shared CPUs, 24 GB of memory, 40 GB of swap, 451 GB of disk, Ubuntu 24.04. Log in

@@ -14,3 +14,6 @@ pub mod timeout;
 
 /// Kinds 5 and 6: the grant fund's day cap, and whether its balance covers a new grant.
 pub mod grant;
+
+/// Kind 7: how much the allowance biller pulls from a person's spend permission.
+pub mod pull;

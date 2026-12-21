@@ -68,12 +68,13 @@
   {
     "id": "allowance-pull",
     "rule": "An allowance pull never passes what the permission has left.",
-    "state": "typescript",
+    "state": "proved",
     "kind": 7,
     "setting": "CHARTER_CORE_PULL",
-    "source": "src/allow/biller.ts",
-    "says": "The biller pulls no more than the permission has left.",
-    "doesNotSay": "Rattle has not checked this rule; the TypeScript beside it decides, and its tests are the only check."
+    "spec": "core/specs/Pull.antt",
+    "source": "src/allow/pull-rule.ts",
+    "says": "Rattle checked this rule: given the numbers it is sent (the credit the biller holds for the allowance, the tick, and what the permission has left this period), every pull it answers is at most what the permission has left and at most 24 ticks, and a pull of more than 0 leaves the credit with at least a tick.",
+    "doesNotSay": "It does not say that the numbers it is sent are true: the credit is a sum TypeScript keeps in the biller's own state.json from the pulls and ticks it booked, and what the permission has left is read from the chain, tested and not proved. Nor that the biller obeys the answer, that the program is fast or answers at all, or that Rattle, a research preview, has no bugs. The rule decides only with CHARTER_CORE_PULL on; off or in shadow the biller's own rule decides as before, and in shadow a difference is only recorded."
   },
   {
     "id": "referral-payout",

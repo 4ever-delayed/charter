@@ -90,6 +90,9 @@ refused forgets-the-cost "$(goals rules-grant-day_cap)" src/rules/grant.rt 'let 
 refused wraps-the-day "$(goals rules-grant-day_cap)" src/rules/grant.rt 'let Some(day) = price.checked_mul(3) else { return Granted::GrantBig; };' 'let day = price.wrapping_mul(3);'
 # Kind 6: a balance weighed against the hours without the tenth more.
 refused forgets-the-margin "$(goals rules-grant-commitment)" src/rules/grant.rt 'let Some(owe) = cost.checked_mul(11)' 'let Some(owe) = cost.checked_mul(10)'
+# Kind 7: a pull past what the permission has left; a pull that does not make the tick.
+refused pulls-past-the-permission "$(goals rules-pull-decide)" src/rules/pull.rt 'if remaining < want {' 'if remaining < want && false {'
+refused pulls-short-of-a-tick "$(goals rules-pull-decide)" src/rules/pull.rt 'if remaining < tick - credit {' 'if remaining < tick - credit && false {'
 # The worked examples and the written-out claim are checked too.
 refused a-false-example proofs/Guarantee.antt proofs/Guarantee.antt 'bytes "1 7 sign 55000\n"' 'bytes "1 7 sign 55001\n"'
 
