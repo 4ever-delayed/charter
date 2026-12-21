@@ -2,7 +2,8 @@
 //! door may sign for one tick (src/rules/tick.rt), kind 2 whether a tick keeps one price across attempts
 //! (src/rules/ranges.rt), kind 3 how much the door deposits into a host's channel (src/rules/deposit.rt), kind 4 whether a deposit lost to a
 //! timeout stays inside the day's cap (src/rules/timeout.rt), kinds 5 and 6 the grant fund's day cap and commitment
-//! (src/rules/grant.rt), kind 7 how much the allowance biller pulls (src/rules/pull.rt). It reads questions from its input,
+//! (src/rules/grant.rt), kind 7 how much the allowance biller pulls (src/rules/pull.rt), kind 8 what one referral payout may
+//! send (src/rules/payout.rt). It reads questions from its input,
 //! a line each, and
 //! writes the answers to its output. It does nothing else, apart from
 //! the calls that Rattle's runtime makes to start, get memory and exit, and remembers nothing between lines.
@@ -24,6 +25,7 @@ use rules::deposit;
 use rules::timeout;
 use rules::grant;
 use rules::pull;
+use rules::payout;
 
 const INPUT: u32 = 0;
 const OUTPUT: u32 = 1;
@@ -120,6 +122,17 @@ pub enum Pulled {
     Pull(u64),
     /// A day of ticks is over 64 bits.
     PullBig,
+}
+
+/// The answer to a question of kind 8.
+#[derive(Clone, Copy)]
+pub enum Paid {
+    /// The amount to send: this number and no other.
+    Pay(u64),
+    /// What is owed, or what the day's cap has left, is nothing or under the minimum.
+    UnderMin,
+    /// The payout would take the wallet under its float.
+    Short,
 }
 
 /// Reads one line of kind 1. `means` says that it takes exactly the lines that some question is written as.
@@ -245,6 +258,8 @@ fn answer(line: &[u8], out: &mut Vec<u8>)
                 answer_commitment(line, out);
             } else if kind == 7 {
                 answer_pull(line, out);
+            } else if kind == 8 {
+                answer_payout(line, out);
             } else {
                 unreadable(out);
             }
@@ -451,6 +466,34 @@ fn answer_pull(line: &[u8], out: &mut Vec<u8>)
             put_number(out, amount);
         }
         Pulled::PullBig => out.extend_from_slice(b"no too_big"),
+    }
+    out.push(b'\n');
+}
+
+/// Adds the answer to a line of kind 8.
+#[total]
+fn answer_payout(line: &[u8], out: &mut Vec<u8>)
+    ensures { out.new ≡ out.old ++ specs.reply_payout (specs.numbers line.now) }
+{
+    let Some(nums) = numbers(line) else {
+        unreadable(out);
+        return;
+    };
+    if nums.len() != 7 || nums[0] != 8 {
+        unreadable(out);
+        return;
+    }
+    let (head, _) = nums.as_slice().split_at(7);
+    out.extend_from_slice(b"8 ");
+    put_number(out, head[1]);
+    out.push(b' ');
+    match payout::decide(head[2], head[3], head[4], head[5], head[6]) {
+        Paid::Pay(amount) => {
+            out.extend_from_slice(b"pay ");
+            put_number(out, amount);
+        }
+        Paid::UnderMin => out.extend_from_slice(b"no min"),
+        Paid::Short => out.extend_from_slice(b"no short"),
     }
     out.push(b'\n');
 }

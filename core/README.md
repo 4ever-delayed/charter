@@ -1,13 +1,14 @@
 # charter-core
 
-Answers several kinds of question; today seven: what the door may sign for one tick (kind 1), whether one more voucher
+Answers several kinds of question; today eight: what the door may sign for one tick (kind 1), whether one more voucher
 keeps a tick at one price over all of a host's channels (kind 2), how much the door deposits into a host's channel
 (kind 3), whether a deposit lost to a timeout stays inside the day's cap (kind 4), and for the grant fund whether a grant's
 spend today stays inside its day cap (kind 5) and whether its balance covers a new grant (kind 6), and for the allowance
-biller how much it pulls from a person's spend permission (kind 7). A small [Rattle](https://github.com/anthropics/rattle)
+biller how much it pulls from a person's spend permission (kind 7), and for the door what one referral payout may send
+(kind 8). A small [Rattle](https://github.com/anthropics/rattle)
 program: a service writes a question on a line, and it writes the answer on a line. The first number of a line is its kind,
 and a kind it has no rule for is answered `1 0 no unreadable`, as is any line it cannot read or over 512 bytes.
-Services ask it through `src/core/client.ts`, whose `RULES` (`src/core/rules.ts`) lists each kind: the door asks kinds 1 to 4, the
+Services ask it through `src/core/client.ts`, whose `RULES` (`src/core/rules.ts`) lists each kind: the door asks kinds 1 to 4 and 8, the
 grant fund runs its own copy and asks kinds 5 and 6, and the allowance biller its own and asks kind 7 (`src/core/service.ts`).
 
 ```
@@ -29,6 +30,9 @@ $ printf '5 15 245000 1 7000 7000\n6 16 6467999 840 7000\n' | core/bin/charter-c
 $ printf '7 17 0 7000 5208000\n7 18 0 7000 6999\n' | core/bin/charter-core
 7 17 pull 168000
 7 18 pull 0
+$ printf '8 19 200000 5000000 100000 100000000 5000000\n8 20 200000 5000000 100000 5199999 5000000\n' | core/bin/charter-core
+8 19 pay 200000
+8 20 no short
 ```
 
 The numbers of kind 1 are: kind, id, price, amount asked, charged when this tick first signed, charged now, highest voucher booked
@@ -49,13 +53,16 @@ the hours at the tick with a tenth more), `no input` (no price) or `no too_big`.
 must fit in 64 bits, or the answer is `no too_big`. The numbers of kind 7 are: kind, id, the credit the biller holds for the
 allowance, the tick, and what the permission has left this period (sent as 2^64 - 1 when it has more). It answers
 `pull <amount>` (0 when the credit covers a tick, or when what is left does not make one) or `no too_big` (24 x tick past 64
-bits). It runs on x86-64 Linux with AVX2 only.
+bits). The numbers of kind 8 are: kind, id, what the referrer is owed, what the day's cap on payouts has left (at least 0),
+the least a payout may be, the wallet's balance as re-read before the send, and what the wallet must keep. It answers
+`pay <amount>` (the lesser of what is owed and what the cap has left), `no min` (that is nothing or under the least) or
+`no short` (the wallet would keep less). It runs on x86-64 Linux with AVX2 only.
 
 | Path | What it is |
 |---|---|
 | `src/main.rt` | The program and its contracts: it reads a line, and its kind says which rule answers |
-| `src/rules/` | A rule for each kind, and its contracts. `tick.rt` is kind 1, `ranges.rt` kind 2, `deposit.rt` kind 3, `timeout.rt` kind 4, `grant.rt` kinds 5 and 6, `pull.rt` kind 7 |
-| `specs/` | What the contracts mean. **To know what is promised, read these.** `specs/Tick.antt` is kind 1's rule, `specs/Ranges.antt` kind 2's, `specs/Deposit.antt` kind 3's, `specs/Timeout.antt` kind 4's, `specs/Grant.antt` kinds 5 and 6, `specs/Pull.antt` kind 7. |
+| `src/rules/` | A rule for each kind, and its contracts. `tick.rt` is kind 1, `ranges.rt` kind 2, `deposit.rt` kind 3, `timeout.rt` kind 4, `grant.rt` kinds 5 and 6, `pull.rt` kind 7, `payout.rt` kind 8 |
+| `specs/` | What the contracts mean. **To know what is promised, read these.** `specs/Tick.antt` is kind 1's rule, `specs/Ranges.antt` kind 2's, `specs/Deposit.antt` kind 3's, `specs/Timeout.antt` kind 4's, `specs/Grant.antt` kinds 5 and 6, `specs/Pull.antt` kind 7, `specs/Payout.antt` kind 8. |
 | `proofs/` | Why it holds. Rattle checks these, so you need not. `Guarantee.antt` has worked examples. |
 | `bin/` | The proved program, and what it was built from |
 | `build.sh` | Proves it, checks that broken versions are refused, and writes `bin/` |
@@ -70,7 +77,9 @@ is that deposit (kind 3); and given the numbers it is sent, it answers `ok` only
 this one are at most the cap (kind 4); and given the numbers it is sent, it answers `ok` only when the grant's spend that day
 with this cost, times two, is at most `live` x 24 x tick x 3 (kind 5), and only when the balance times ten is at least the
 hours times the tick times eleven (kind 6); and given the numbers it is sent, every pull it answers is at most what the
-permission has left, at most 24 ticks, and when it is more than 0 leaves the credit with at least a tick (kind 7).
+permission has left, at most 24 ticks, and when it is more than 0 leaves the credit with at least a tick (kind 7); and given
+the numbers it is sent, every payout it answers is more than 0, at least the least, at most what is owed and what the day's
+cap has left, and with what the wallet must keep at most the balance (kind 8).
 
 **What that does not say:** that the process makes only those system calls, since Rattle's runtime makes its own to start, to get
 memory and to exit; that the door sends true numbers, or obeys; that the door's book of which tick owns each part
@@ -78,13 +87,14 @@ memory and to exit; that the door sends true numbers, or obeys; that the door's 
 proved; that what the door has at risk with a host or a standing (`capitalAllocator`, the capital book) is true, or the day's losses to
 timeouts in the ledger; that what the fund has paid on a grant that day (its `state.json`), its balance (read from the chain),
 or the hours it counts for its live grants are true; that the biller's credit (its `state.json`) or what the chain says a
-permission has left are true; that the program is fast, or answers at all; or that
+permission has left are true; that what a referrer is owed (the referral store), what the day's payouts have taken (the
+payout log) or the wallet's balance (read from the chain) are true, or which address is paid; that the program is fast, or answers at all; or that
 Rattle, a research preview, has no bugs. See `docs/superpowers/specs/2026-12-21-charter-core-design.md`.
 
 ## Changing it
 
 `src/door/tick-voucher.ts` (kind 1), `src/door/tick-range-rule.ts` (kind 2), `src/door/deposit-rule.ts` (kinds 3 and 4) and
-`src/fund/grant-rule.ts` (kinds 5 and 6) and `src/allow/pull-rule.ts` (kind 7) hold the same rules: change both sides. The program is proved on the Rattle server, in a minute or two:
+`src/fund/grant-rule.ts` (kinds 5 and 6), `src/allow/pull-rule.ts` (kind 7) and `src/door/payout-rule.ts` (kind 8) hold the same rules: change both sides. The program is proved on the Rattle server, in a minute or two:
 
 ```sh
 tar cf - --exclude bin core | ssh root@<server> 'rm -rf /root/charter-core/core && mkdir -p /root/charter-core && tar xf - -C /root/charter-core && /root/charter-core/core/build.sh'

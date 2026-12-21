@@ -17,3 +17,6 @@ pub mod grant;
 
 /// Kind 7: how much the allowance biller pulls from a person's spend permission.
 pub mod pull;
+
+/// Kind 8: what one referral payout may send.
+pub mod payout;

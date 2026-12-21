@@ -1419,6 +1419,41 @@ as with the biller alone.
 The full 100,000 random runs and the replay of the biller's recorded questions (`core-shadow.jsonl` from a shadow period,
 and `state.json`'s pulls) through both sides are still to do before `CHARTER_CORE_PULL` may be set to `on`.
 
+### Kind 8: a referral payout (`CHARTER_CORE_REFERRAL`)
+
+Each referral payout run (just before the daily sweep, `src/door/referral-payouts.ts`) sizes every payout with `payoutVerdict`
+(`src/door/payout-rule.ts`): the lesser of what the referrer is owed and what `CHARTER_REFERRAL_DAILY_CAP` has left that UTC
+day, when that is more than 0 and at least `CHARTER_REFERRAL_MIN_PAYOUT`, and only when the wallet keeps
+`CHARTER_REFERRAL_KEEP`. The balance is the lower of the run's own running balance and the one re-read just before the send,
+and the question is asked after that re-read; nothing is read again before the send. `charter-core` answers the same question
+as kind 8: `pay <amount>`, `no min` or `no short`. A cap lowered during the day is sent as 0 left.
+
+- **Off (unset) or `shadow`:** the door's own rule decides, exactly as before (the payout runs in
+  `src/door/payout-rule.test.ts` compare every read, send and alert with a copy of the old loop). In `shadow` the door also
+  asks `charter-core` and writes both answers to `core-shadow.jsonl` as `"rule":"referral"`; a difference is written to
+  `core-differs.json` and alerted on under the key `core-shadow`.
+- **`on`:** a payout's intent is written to `referral-payouts.jsonl`, and the payout is sent, only on the program's yes to the
+  door's own `pay`, for exactly that amount. With no yes (no answer within 3 s, a refusal, another amount) nothing is sent,
+  no intent is written (so nothing is left open that the next start would hold as a send in flight), what is owed stays
+  owed with its `owedSince`, the address is not held, and the run ends with the alert `referral payout held: charter-core
+  gave no yes to ...; still owed, tried again next run`; `core-state.json` says "a referral payout was not sent". The next
+  run (the next sweep, a day later, or a restart) asks again. The door's own `no min` and `no short` ask nothing, as before.
+
+A program without kind 8 stops the door at start with `CHARTER_CORE_REFERRAL needs a newer charter-core`. The undo is the
+setting: remove it, or set `shadow`, and recreate the door.
+
+**Checked so far (2026-12-21, x86-64 Linux, the real program).** 200,000 random questions of kind 8 answered as
+`payoutVerdict` answers them, and 2,000 random payout runs (seeds 1 to 2000,
+`CHARTER_PAYOUT_SEEDS=1-2000 node --import tsx --test --test-name-pattern='payout runs' src/door/payout-rule.test.ts`):
+referrers earn, days pass, the balance falls between reads and is topped up, reads fail, sends are sent, revert, are not sent
+or are unknown, and the operator releases addresses and closes intents. Every payout was checked against what was owed, the
+day's cap and the float; with kind 8 off every run read, sent and alerted exactly as the old loop; with kind 8 in charge every
+one of 9,260 payouts asked was answered as the door answered it, and every run came out as with the door alone.
+
+The full 100,000 random runs and the replay of the live door's records (`core-shadow.jsonl` from a shadow period, and
+`referral-payouts.jsonl` with the referral store) through both sides are still to do before `CHARTER_CORE_REFERRAL` may be
+set to `on`. Payouts run once a day, so this is a rule that fires less than once a day: both are required.
+
 ## The Rattle host
 
 `charter-rattle-hel1`, 2.30.148.119: 12 shared CPUs, 24 GB of memory, 40 GB of swap, 451 GB of disk, Ubuntu 24.04. Log in

@@ -79,12 +79,13 @@
   {
     "id": "referral-payout",
     "rule": "A referral payout never passes what is owed, the day's cap, or the wallet's float.",
-    "state": "typescript",
+    "state": "proved",
     "kind": 8,
     "setting": "CHARTER_CORE_REFERRAL",
-    "source": "src/door/referral-payouts.ts",
-    "says": "The door pays a referral no more than what is owed, the day's cap and the wallet's float allow.",
-    "doesNotSay": "Rattle has not checked this rule; the TypeScript beside it decides, and its tests are the only check."
+    "spec": "core/specs/Payout.antt",
+    "source": "src/door/payout-rule.ts",
+    "says": "Rattle checked this rule: given the numbers it is sent (what the referrer is owed, what the day's cap has left, the least a payout may be, the wallet's balance and what the wallet must keep), every payout it answers is more than 0, at least the least, at most what is owed and at most what the day's cap has left, and leaves the balance at least what the wallet must keep.",
+    "doesNotSay": "It does not say that the numbers it is sent are true: the balance is read from the chain by TypeScript, and what is owed and what the day's payouts have taken come from the door's own records (the referral store and the payout log), tested and not proved. The address the money goes to is not part of the question. Nor does it say that the door obeys the answer, that the program is fast or answers at all, or that Rattle, a research preview, has no bugs. The rule decides only with CHARTER_CORE_REFERRAL on; off or in shadow the door's own rule decides as before, and in shadow a difference is only recorded."
   },
   {
     "id": "sweep",

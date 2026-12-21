@@ -93,6 +93,10 @@ refused forgets-the-margin "$(goals rules-grant-commitment)" src/rules/grant.rt 
 # Kind 7: a pull past what the permission has left; a pull that does not make the tick.
 refused pulls-past-the-permission "$(goals rules-pull-decide)" src/rules/pull.rt 'if remaining < want {' 'if remaining < want && false {'
 refused pulls-short-of-a-tick "$(goals rules-pull-decide)" src/rules/pull.rt 'if remaining < tick - credit {' 'if remaining < tick - credit && false {'
+# Kind 8: a payout past the day's cap; one under the minimum; one that leaves the wallet less than its float.
+refused pays-past-the-cap "$(goals rules-payout-decide)" src/rules/payout.rt 'let amount = if owed < left { owed } else { left };' 'let amount = owed;'
+refused pays-under-the-minimum "$(goals rules-payout-decide)" src/rules/payout.rt 'if amount == 0 || amount < min {' 'if amount == 0 {'
+refused spends-the-float "$(goals rules-payout-decide)" src/rules/payout.rt 'if balance < keep || balance - keep < amount {' 'if balance < amount {'
 # The worked examples and the written-out claim are checked too.
 refused a-false-example proofs/Guarantee.antt proofs/Guarantee.antt 'bytes "1 7 sign 55000\n"' 'bytes "1 7 sign 55001\n"'
 

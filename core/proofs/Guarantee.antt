@@ -218,3 +218,28 @@ short_of_a_tick = refl
 -- 24 x 768614336404564651 is over 2^64.
 a_pull_too_big : answer (bytes "7 19 0 768614336404564651 0") ≡ bytes "7 19 no too_big\n"
 a_pull_too_big = refl
+
+-- ---- Kind 8: `8 <id> <owed> <left> <min> <balance> <keep>`
+
+-- A first payout of the day at the door's defaults: what is owed.
+a_first_payout : answer (bytes "8 20 200000 5000000 100000 100000000 5000000") ≡ bytes "8 20 pay 200000\n"
+a_first_payout = refl
+
+-- The day's cap has less room than is owed: what it has left.
+what_the_cap_has_left : answer (bytes "8 21 200000 150000 100000 100000000 5000000") ≡ bytes "8 21 pay 150000\n"
+what_the_cap_has_left = refl
+
+-- What the cap has left is under the minimum: nothing.
+under_the_minimum : answer (bytes "8 22 200000 99999 100000 100000000 5000000") ≡ bytes "8 22 no min\n"
+under_the_minimum = refl
+
+-- The wallet keeps its float exactly.
+the_float_exactly : answer (bytes "8 23 200000 5000000 100000 5200000 5000000") ≡ bytes "8 23 pay 200000\n"
+the_float_exactly = refl
+
+-- One micro-USDC less, and it would not.
+under_the_float : answer (bytes "8 24 200000 5000000 100000 5199999 5000000") ≡ bytes "8 24 no short\n"
+under_the_float = refl
+
+a_payout_field_missing : answer (bytes "8 25 200000 5000000 100000 5200000") ≡ bytes "1 0 no unreadable\n"
+a_payout_field_missing = refl
