@@ -1,0 +1,159 @@
+[
+  {
+    "id": "tick-one-price",
+    "rule": "One attempt at a tick signs at most one price.",
+    "state": "proved",
+    "kind": 1,
+    "setting": "CHARTER_CORE",
+    "spec": "core/specs/Rule.antt",
+    "source": "src/door/tick-voucher.ts",
+    "says": "Rattle checked this rule: given the numbers it is sent, no voucher it allows is over the larger of the start and the unanswered amount, plus the price.",
+    "doesNotSay": "It does not say the door sends true numbers or obeys the answer, that the program is fast or answers at all, anything about several attempts at one tick, or that Rattle, a research preview, has no bugs."
+  },
+  {
+    "id": "tick-ranges",
+    "rule": "One price per tick across attempts, restarts and channels.",
+    "state": "typescript",
+    "kind": 2,
+    "setting": "CHARTER_CORE_RANGES",
+    "source": "src/door/tick-ranges.ts",
+    "says": "The door holds a tick to one price across attempts and restarts, and its tests cover that.",
+    "doesNotSay": "Rattle has not checked this rule; the TypeScript beside it decides, and its tests are the only check."
+  },
+  {
+    "id": "host-deposit",
+    "rule": "A deposit stays inside its tier's cap, one deposit per host.",
+    "state": "typescript",
+    "kind": 3,
+    "setting": "CHARTER_CORE_DEPOSIT",
+    "source": "src/door/hosts.ts",
+    "says": "The door keeps each deposit inside its tier's cap and opens one deposit per host.",
+    "doesNotSay": "Rattle has not checked this rule; the TypeScript beside it decides, and its tests are the only check."
+  },
+  {
+    "id": "timeout-losses",
+    "rule": "Deposits lost to timeouts stay inside the day's cap.",
+    "state": "typescript",
+    "kind": 4,
+    "setting": "CHARTER_CORE_TIMEOUT",
+    "source": "src/door/server.ts",
+    "says": "The door stops taking deposit risk once a day's timeout losses reach the cap.",
+    "doesNotSay": "Rattle has not checked this rule; the TypeScript beside it decides, and its tests are the only check."
+  },
+  {
+    "id": "grant-day-cap",
+    "rule": "A grant's spend today stays inside its day cap.",
+    "state": "typescript",
+    "kind": 5,
+    "setting": "CHARTER_CORE_GRANT",
+    "source": "src/fund/paymaster.ts",
+    "says": "The fund keeps a grant's spend today inside its day cap.",
+    "doesNotSay": "Rattle has not checked this rule; the TypeScript beside it decides, and its tests are the only check."
+  },
+  {
+    "id": "grant-commitment",
+    "rule": "The fund opens a grant only if its balance covers every grant's remaining hours.",
+    "state": "typescript",
+    "kind": 6,
+    "setting": "CHARTER_CORE_GRANT",
+    "source": "src/fund/paymaster.ts",
+    "says": "The fund opens a grant only when its balance covers the remaining hours of every grant.",
+    "doesNotSay": "Rattle has not checked this rule; the TypeScript beside it decides, and its tests are the only check."
+  },
+  {
+    "id": "allowance-pull",
+    "rule": "An allowance pull never passes what the permission has left.",
+    "state": "typescript",
+    "kind": 7,
+    "setting": "CHARTER_CORE_PULL",
+    "source": "src/allow/biller.ts",
+    "says": "The biller pulls no more than the permission has left.",
+    "doesNotSay": "Rattle has not checked this rule; the TypeScript beside it decides, and its tests are the only check."
+  },
+  {
+    "id": "referral-payout",
+    "rule": "A referral payout never passes what is owed, the day's cap, or the wallet's float.",
+    "state": "typescript",
+    "kind": 8,
+    "setting": "CHARTER_CORE_REFERRAL",
+    "source": "src/door/referral-payouts.ts",
+    "says": "The door pays a referral no more than what is owed, the day's cap and the wallet's float allow.",
+    "doesNotSay": "Rattle has not checked this rule; the TypeScript beside it decides, and its tests are the only check."
+  },
+  {
+    "id": "sweep",
+    "rule": "The sweep sends exactly the balance less the float and the reserve.",
+    "state": "typescript",
+    "kind": 9,
+    "setting": "CHARTER_CORE_SWEEP",
+    "source": "src/door/sweep.ts",
+    "says": "The sweep sends the balance less the float and the reserve, and nothing else.",
+    "doesNotSay": "Rattle has not checked this rule; the TypeScript beside it decides, and its tests are the only check."
+  },
+  {
+    "id": "paid-time",
+    "rule": "Paid time grows by exactly one interval at the rate in force.",
+    "state": "typescript",
+    "kind": 10,
+    "setting": "CHARTER_CORE_PAID",
+    "source": "src/lease.ts",
+    "says": "A lease's paid time grows by one interval for each paid tick at the rate in force.",
+    "doesNotSay": "Rattle has not checked this rule; the TypeScript beside it decides, and its tests are the only check."
+  },
+  {
+    "id": "tick-price-limits",
+    "rule": "A tick price over the limit is refused before any question is asked.",
+    "state": "typescript",
+    "source": "src/door/server.ts",
+    "says": "The door compares each tick price against a constant limit before it asks anything.",
+    "doesNotSay": "Rattle has not checked this comparison, and it is not planned to, because it is a single comparison against a constant."
+  },
+  {
+    "id": "channel-withdrawals",
+    "rule": "A channel withdrawal moves the amount the chain decides.",
+    "state": "typescript",
+    "source": "src/door/channel-chain.ts",
+    "says": "The door asks the channel contract to start and finish a withdrawal, and the chain decides the amount.",
+    "doesNotSay": "Rattle has not checked this, and cannot, because the amount is the chain's to decide."
+  },
+  {
+    "id": "allowance-refund",
+    "rule": "An allowance's unused credit is sent back to the permission's account when it ends.",
+    "state": "typescript",
+    "source": "src/allow/biller.ts",
+    "says": "The biller sends an ended allowance's credit back to the account that granted the permission.",
+    "doesNotSay": "Rattle has not checked this rule; the TypeScript beside it decides, and its tests are the only check."
+  },
+  {
+    "id": "bounty-payouts",
+    "rule": "A bounty is paid out by a person.",
+    "state": "by_hand",
+    "source": "src/door/bounties.ts",
+    "says": "A person pays each bounty by hand from the grant fund's wallet and records it.",
+    "doesNotSay": "No program decides or checks this payment."
+  },
+  {
+    "id": "door-records",
+    "rule": "The door's records of leases, deposits and signed ticks are kept in its own files.",
+    "state": "typescript",
+    "source": "src/door/ledger.ts",
+    "says": "The door keeps its own record of what it signed and what it holds.",
+    "doesNotSay": "Rattle's program keeps no records and opens no file, so it has not checked this record."
+  },
+  {
+    "id": "fund-records",
+    "rule": "The fund's records of grants and spend are kept in its own state file.",
+    "state": "typescript",
+    "source": "src/fund/state.ts",
+    "says": "The fund keeps its own record of grants and what each has spent.",
+    "doesNotSay": "Rattle's program keeps no records and opens no file, so it has not checked this record."
+  },
+  {
+    "id": "signing",
+    "rule": "The door signs a voucher with its own key.",
+    "state": "typescript",
+    "source": "src/door/host-http.ts",
+    "says": "The door's own code signs each voucher with its key.",
+    "doesNotSay": "Rattle has not checked the signing, and a signed voucher is not a statement that the numbers behind it are true."
+  }
+]
