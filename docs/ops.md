@@ -150,6 +150,22 @@ cannot point the door at itself; loopback and private addresses are refused anyw
 where it reads channels and sends withdrawals. Capital in use: `capital.json` in the data dir; hosts and
 their records: `hosts.json`, or `GET /v1/hosts`.
 
+### A host that answers a voucher by asking again
+
+One tick, one voucher. When a host answers a voucher with a second 402 (x402's corrective "mismatch"), the door
+may sign again only on top of what the host had charged before the call. If it will not or cannot pay that
+second request, the tick ends as `unexpected_payment`: the lease stops, the host counts a failure, and the
+tick's whole price is booked as a loss against that host, because it still holds a voucher good for that price.
+This holds whatever stopped the second payment, including the door's own limits (the first deposit still
+unconfirmed, or no capital for a top-up), and whatever the host says it charged (0, or 1 micro-USDC). Before
+this rule those two limits answered the renter 503 `capacity` with nothing booked, and a host that said it
+charged 1 was booked 1.
+
+The trade-off: an honest host that reports a genuine mismatch on a tick that carried the door's deposit is
+blamed the same way, and the door books one tick price it may never lose. The door cannot tell that host from
+one keeping the voucher. A refusal before any voucher has left in the call is unchanged: 503 `capacity`,
+nothing booked, no blame.
+
 ## Daily sweep
 
 The door's payer wallet is the renters' payTo and funds host channels. Once a day (and at boot) the door sends
