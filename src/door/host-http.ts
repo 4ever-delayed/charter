@@ -626,7 +626,7 @@ export function doorPayer(o: {
             return false;
           }
           const told = ranges.check(id, tick, { price: tickPrice, charged, unanswered: question.unanswered, voucher: ruled.sign });
-          if (o.ranges && !o.ranges.inCharge) {
+          if (o.ranges && !o.ranges.inCharge && told.question && told.answer) {
             o.ranges.ask(offer.hostId, told.question, told.answer);
             if (told.allows && !('take' in told.answer)) o.ranges.differs(offer.hostId, told.question, told.answer);
           }
@@ -658,7 +658,7 @@ export function doorPayer(o: {
          * records, not the host's doing: nothing is signed, nobody is blamed, and it alerts.
          */
         const refusedBy = ({ answer: a }: RangeCheck): void => {
-          if (o.ranges?.inCharge && 'no' in a && (a.no === 'many' || a.no === 'order')) {
+          if (o.ranges?.inCharge && a && 'no' in a && (a.no === 'many' || a.no === 'order')) {
             refused.notChecked = true;
             held(`tick ${tick.index} of lease ${tick.lease}: ${rangeAnswerText(a)}`);
           } else refused.spent = true;
@@ -668,6 +668,7 @@ export function doorPayer(o: {
           let agreed: RangeQuestion | undefined;
           try {
             if (o.ranges?.inCharge) {
+              // In charge the book is strict, so it always has a question.
               const told = ranges.check(channelId, tick, v);
               if (!told.allows) return told;
               // The wait is the door's own: a call that runs out of time in it is not the host's fault (httpHostApi).
@@ -675,7 +676,7 @@ export function doorPayer(o: {
               let yes: boolean;
               try {
                 // A no from `decide` is told to the state file there.
-                yes = !gone() && (await o.ranges.decide(offer.hostId, told.question, told.answer));
+                yes = !gone() && (await o.ranges.decide(offer.hostId, told.question!, told.answer!));
               } finally {
                 call.onChecking?.(tick, false);
               }

@@ -1510,6 +1510,24 @@ test('off: nine parts for one tick are decided as before this rule existed', asy
   }
 });
 
+test('off and in shadow: a late tick over a damaged ticks.json is already_paid, as before this rule existed', async () => {
+  for (const mode of ['off', 'shadow'] as const) {
+    const g = ledgerGate(() => ({ do: 'settle' }));
+    const t = await funded(g.gate);
+    const core = mode === 'off' ? undefined : new CoreShadow({ file: join(t.channelDir, 'shadow.jsonl'), ...nodeProgram(FAKE_CORE), answerMs: 10_000, ranges: 'shadow', log: () => undefined });
+    try {
+      const api = t.apiFor({ payer: t.payerFor({ readContract: fakeChain(new Map([[askChannelId(), [500_000n, 0n]]])).readContract, ...(core?.ranges ? { ranges: core.ranges } : {}) }) });
+      const leaseId = await opened(api);
+      writeFileSync(join(t.channelDir, HOST_ID, 'ticks.json'), JSON.stringify({ [askChannelId()]: { charged: 'x', leases: { [leaseId]: { index: 1, ranges: [] } } } }));
+      await assert.rejects(api.tick(leaseId, 0), (e: unknown) => e instanceof HostError && e.error === 'already_paid', mode);
+      assert.equal(g.vouchers.length, 0);
+    } finally {
+      await core?.stop();
+      t.done();
+    }
+  }
+});
+
 test('shadow: nine parts are decided as before, a difference is recorded and an alert is raised', async () => {
   const g = ledgerGate(() => ({ do: 'settle' }));
   const t = await funded(g.gate);

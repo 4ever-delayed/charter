@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { CORE_PROGRAM } from '../core/client.js';
@@ -74,6 +74,23 @@ function bookOf(question: RangeQuestion, file: string): void {
 
 // The book keeps a tick's parts in any order (they were appended), and TickRanges sorts them before it asks. Strict
 // (CHARTER_CORE_RANGES=on) it decides by rangeVerdict; otherwise exactly as before the rule existed, many parts and all.
+test('not strict: a late tick over a file with an unreadable part is refused as before kind 2 existed, not thrown', () => {
+  const file = join(mkdtempSync(join(tmpdir(), 'ranges-')), 'ticks.json');
+  const v = { price: 5000n, charged: 50_000n, unanswered: 0n, voucher: 55_000n };
+  // The channel's own entry comes first and says a later tick is on record; what is unreadable is behind it.
+  const book = JSON.stringify({ ch: { charged: 'x', leases: { a: { index: 3, ranges: [['0', '1']] } } }, other: { charged: '0', leases: { a: { index: 2, ranges: [['zero', '1']] } } } });
+  writeFileSync(file, book);
+  const off = new TickRanges(file);
+  assert.equal(off.may('ch', { lease: 'a', index: 2 }, v), false);
+  assert.equal(off.take('ch', { lease: 'a', index: 2 }, v), false);
+  assert.equal(off.check('ch', { lease: 'a', index: 2 }, v).question, undefined, 'no question can be built, so none is asked');
+  assert.equal(readFileSync(file, 'utf8'), book);
+  // Not late: unreadable as before.
+  assert.throws(() => off.may('ch', { lease: 'a', index: 3 }, v));
+  // In charge the door's own records decide nothing they cannot say.
+  assert.throws(() => new TickRanges(file, { strict: true }).may('ch', { lease: 'a', index: 2 }, v));
+});
+
 test('100,000 random questions: TickRanges.may on a book of the same numbers answers as rangeVerdict when strict, and as before when not', () => {
   let s = 7;
   const below = (n: number): number => ((s = (Math.imul(s, 1_103_515_245) + 12_345) >>> 0) >>> 8) % n;

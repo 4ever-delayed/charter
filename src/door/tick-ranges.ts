@@ -42,11 +42,8 @@ function without(rs: Range[], from: bigint, to: bigint): Range[] {
 /** A tick's parts by where they start. The rule wants them in order; a book written before it was a function may not have them so. */
 const sorted = (rs: Range[]): Range[] => [...rs].sort(([a], [b]) => (BigInt(a) < BigInt(b) ? -1 : BigInt(a) > BigInt(b) ? 1 : 0));
 
-/**
- * What the book says about one more voucher for `tick` on `channelId`: the question `rangeVerdict` is asked, the tick's
- * parts as the book has them, and the decision as it was made before `rangeVerdict` existed (no limit on parts, any order).
- */
-function questionOf(all: Record<string, Channel>, channelId: string, tick: TickId, v: TickVoucher): { question: RangeQuestion; parts: Range[]; before: boolean } {
+/** The question `rangeVerdict` is asked about one more voucher for `tick` on `channelId`. Throws when the file holds what is not a number. */
+function questionOf(all: Record<string, Channel>, channelId: string, tick: TickId, v: TickVoucher): RangeQuestion {
   const ch = Object.hasOwn(all, channelId) ? all[channelId]! : { charged: '0', leases: {} };
   const last = Object.hasOwn(ch.leases, tick.lease) ? ch.leases[tick.lease] : undefined;
   let elsewhere = 0n;
@@ -60,19 +57,54 @@ function questionOf(all: Record<string, Channel>, channelId: string, tick: TickI
   let floor = BigInt(ch.charged);
   for (const n of [v.charged, v.unanswered]) if (n > floor) floor = n;
   const parts = last && last.index === tick.index ? last.ranges : [];
-  const mine = sorted(parts).map(([a, b]) => [BigInt(a), BigInt(b)] as const);
-  const next = v.voucher > floor ? [...without(parts, floor, v.voucher), [String(floor), String(v.voucher)] as Range] : parts;
-  const before = late === 0n && elsewhere + size(next) <= v.price;
-  return { question: { price: v.price, elsewhere, floor, voucher: v.voucher, late, mine }, parts, before };
+  return { price: v.price, elsewhere, floor, voucher: v.voucher, late, mine: sorted(parts).map(([a, b]) => [BigInt(a), BigInt(b)] as const) };
+}
+
+/**
+ * The decision as it was made before `rangeVerdict` existed: no limit on parts, any order, and step for step in the same order,
+ * so a damaged file is refused or throws exactly where it did. Undefined: refused. Else the tick's parts once it is signed.
+ */
+function decideBefore(all: Record<string, Channel>, channelId: string, tick: TickId, v: TickVoucher): { floor: bigint; next: Range[] } | undefined {
+  const ch = Object.hasOwn(all, channelId) ? all[channelId]! : { charged: '0', leases: {} };
+  const last = Object.hasOwn(ch.leases, tick.lease) ? ch.leases[tick.lease] : undefined;
+  let elsewhere = 0n;
+  for (const other of Object.values(all)) {
+    const l = Object.hasOwn(other.leases, tick.lease) ? other.leases[tick.lease]! : undefined;
+    // The door pays a lease's ticks in order, so an earlier one is over.
+    if (l && tick.index < l.index) return undefined;
+    if (l && l !== last && l.index === tick.index) elsewhere += size(l.ranges);
+  }
+  let floor = BigInt(ch.charged);
+  for (const n of [v.charged, v.unanswered]) if (n > floor) floor = n;
+  const mine = last && last.index === tick.index ? last.ranges : [];
+  const next = v.voucher > floor ? [...without(mine, floor, v.voucher), [String(floor), String(v.voucher)] as Range] : mine;
+  return elsewhere + size(next) > v.price ? undefined : { floor, next };
 }
 
 /** What the book decides: by `rangeVerdict` when `strict` (CHARTER_CORE_RANGES=on), else as it did before. */
 export interface RangeCheck {
-  question: RangeQuestion;
-  /** `rangeVerdict`'s answer. */
-  answer: RangeAnswer;
+  /** Absent only when not strict, and the file holds what no question can be built from: the book's own decision stands. */
+  question?: RangeQuestion;
+  /** `rangeVerdict`'s answer to it. */
+  answer?: RangeAnswer;
   /** Whether the voucher may be signed and written down. */
   allows: boolean;
+}
+
+/** Strict: `rangeVerdict` decides. */
+function strictly(question: RangeQuestion): RangeCheck & Required<Pick<RangeCheck, 'question' | 'answer'>> {
+  const answer = rangeVerdict(question);
+  return { question, answer, allows: 'take' in answer };
+}
+
+/** Not strict: the question and `rangeVerdict`'s answer, for the shadow record alone. Never throws. */
+function asked(all: Record<string, Channel>, channelId: string, tick: TickId, v: TickVoucher): Pick<RangeCheck, 'question' | 'answer'> {
+  try {
+    const question = questionOf(all, channelId, tick, v);
+    return { question, answer: rangeVerdict(question) };
+  } catch {
+    return {};
+  }
 }
 
 /**
@@ -103,11 +135,11 @@ export class TickRanges {
     return this.record(channelId, tick, v).allows;
   }
 
-  /** The question `rangeVerdict` is asked for `v`, from the file, its answer, and what the book decides. Changes nothing. */
+  /** What the book decides for `v`, with the question `rangeVerdict` is asked and its answer. Changes nothing. */
   check(channelId: string, tick: TickId, v: TickVoucher): RangeCheck {
-    const { question, before } = questionOf(this.read(), channelId, tick, v);
-    const answer = rangeVerdict(question);
-    return { question, answer, allows: this.o.strict ? 'take' in answer : before };
+    const all = this.read();
+    if (this.o.strict) return strictly(questionOf(all, channelId, tick, v));
+    return { ...asked(all, channelId, tick, v), allows: decideBefore(all, channelId, tick, v) !== undefined };
   }
 
   /**
@@ -116,25 +148,32 @@ export class TickRanges {
    */
   record(channelId: string, tick: TickId, v: TickVoucher, agreed?: RangeQuestion): RangeCheck {
     const all = this.read();
-    const { question, parts, before } = questionOf(all, channelId, tick, v);
+    if (!this.o.strict) {
+      const before = decideBefore(all, channelId, tick, v);
+      const told = { ...asked(all, channelId, tick, v), allows: before !== undefined };
+      if (before) this.write(all, channelId, tick, v, before.floor, before.next);
+      return told;
+    }
+    const question = questionOf(all, channelId, tick, v);
     if (agreed && rangeFields(agreed).join(' ') !== rangeFields(question).join(' ')) throw new Error(`the tick records of channel ${channelId} changed while the voucher was checked`);
-    const answer = rangeVerdict(question);
-    const allows = this.o.strict ? 'take' in answer : before;
-    if (!allows) return { question, answer, allows };
-    const ch = Object.hasOwn(all, channelId) ? all[channelId]! : { charged: '0', leases: {} };
+    const told = strictly(question);
+    if (!told.allows) return told;
     const { floor, voucher } = question;
     // Strict, the parts are kept in order; otherwise exactly as before.
-    const mine: Range[] = this.o.strict ? question.mine.map(([a, b]) => [String(a), String(b)]) : parts;
-    const added: Range[] = voucher > floor ? [...without(mine, floor, voucher), [String(floor), String(voucher)]] : mine;
-    const next = this.o.strict ? sorted(added) : added;
-    if (voucher > floor) for (const l of Object.values(ch.leases)) l.ranges = without(l.ranges, floor, voucher);
+    const mine: Range[] = question.mine.map(([a, b]) => [String(a), String(b)]);
+    this.write(all, channelId, tick, v, floor, sorted(voucher > floor ? [...without(mine, floor, voucher), [String(floor), String(voucher)]] : mine));
+    return told;
+  }
+
+  private write(all: Record<string, Channel>, channelId: string, tick: TickId, v: TickVoucher, floor: bigint, next: Range[]): void {
+    const ch = Object.hasOwn(all, channelId) ? all[channelId]! : { charged: '0', leases: {} };
+    if (v.voucher > floor) for (const l of Object.values(ch.leases)) l.ranges = without(l.ranges, floor, v.voucher);
     ch.leases[tick.lease] = { index: tick.index, ranges: next };
     if (v.charged > BigInt(ch.charged)) ch.charged = String(v.charged);
     all[channelId] = ch;
     mkdirSync(dirname(this.file), { recursive: true, mode: 0o700 });
     writeFileSync(`${this.file}.tmp`, JSON.stringify(all), { mode: 0o600 });
     renameSync(`${this.file}.tmp`, this.file);
-    return { question, answer, allows };
   }
 
   private read(): Record<string, Channel> {
