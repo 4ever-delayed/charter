@@ -30,6 +30,11 @@ export interface FundGrant {
   /** No open or tick for this grant before this time (epoch ms), after a refused one. */
   backoffUntil?: number;
   /**
+   * The grantee runs a home on these keys and pays it: the grant keeps waiting, and is not opened before this time
+   * (epoch ms). Grants behind it may open meanwhile.
+   */
+  ownHomeUntil?: number;
+  /**
    * The lease is not read before this time (epoch ms). A door lease read is a host status call the door
    * pays for, so the fund reads when the next tick is due (about once an hour), not every cycle.
    */
@@ -94,7 +99,7 @@ function check(s: unknown): string | undefined {
     if (!isCount(g.fundTicks) || typeof g.reopened !== 'boolean') return `grant ${id} counts`;
     if (g.leaseId !== undefined && typeof g.leaseId !== 'string') return `grant ${id} leaseId`;
     if (g.leaseTicks !== undefined && !isCount(g.leaseTicks)) return `grant ${id} leaseTicks`;
-    if (![g.lastPaidAt, g.endedAt, g.watchUntil, g.backoffUntil, g.nextReadAt, g.openUnknown].every(isTime)) return `grant ${id} times`;
+    if (![g.lastPaidAt, g.endedAt, g.watchUntil, g.backoffUntil, g.ownHomeUntil, g.nextReadAt, g.openUnknown].every(isTime)) return `grant ${id} times`;
     const o = g.opening;
     if (o !== undefined && !(isObj(o) && typeof o.offerId === 'string' && typeof o.at === 'number' && Number.isFinite(o.at))) return `grant ${id} opening`;
     if (g.offerId !== undefined && typeof g.offerId !== 'string') return `grant ${id} offerId`;

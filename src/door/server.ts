@@ -545,14 +545,14 @@ export function doorApp(deps: DoorDeps): express.Express {
   };
 
   /**
-   * 'grant' while a live grant pays this lease or its home, 'allowance' while an approved or active allowance
+   * 'grant' while the fund pays this lease or its home (a grant still waiting for a place pays nothing), 'allowance' while an approved or active allowance
    * pays the home this lease runs (the biller pays the home's own lease, whatever its id); else undefined. A second
    * payer on the same lease would only race the first for the door's per-lease lock (409 busy). An allowance
    * that is short or spent for its period may stop paying, so it is not named: the home's renew may pay then.
    */
   const paidBy = (id: string): 'grant' | 'allowance' | undefined => {
     const homeId = ledger.get(id)?.homeId;
-    if (deps.grants?.all().some((g) => (g.leaseId === id || g.homeId === homeId) && (g.state === 'active' || g.state === 'approved_waiting'))) return 'grant';
+    if (deps.grants?.all().some((g) => (g.leaseId === id || g.homeId === homeId) && g.state === 'active')) return 'grant';
     if (homeId === undefined || !deps.allowances || !deps.allowAddress || !deps.allowToken) return undefined;
     const a = deps.allowances.claimedForHome(homeId);
     return a && (a.state === 'approved' || a.state === 'active') ? 'allowance' : undefined;
@@ -876,7 +876,7 @@ export function doorApp(deps: DoorDeps): express.Express {
         // The lease to pay and the offer to re-open on are the home's own host's.
         const holder = registry.homeHost(homeId);
         const own = ownLease(homeId);
-        const grantLive = deps.grants?.all().some((g) => g.homeId === homeId && (g.state === 'active' || g.state === 'approved_waiting')) ?? false;
+        const grantLive = deps.grants?.homeIdPaid(homeId) ?? false;
         res.json({ leaseId: own?.leaseId ?? null, offerId: own?.offerId ?? null, hostKnown: holder !== undefined, grantLive });
       });
     }
