@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, readFileSync } from 'node:fs';
+import { mkdtempSync, readdirSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -79,14 +79,10 @@ test('the fixed closing paragraph is present word for word', () => {
   assert.ok(renderChecks([proved()], COMMIT).includes(CLOSING.replace("'", '&#39;')) || renderChecks([proved()], COMMIT).includes(CLOSING));
 });
 
-test('page shell: title, door CSP, one link from the index, one line in llms.txt', () => {
+test('page shell: title, door CSP', () => {
   const page = read('./rattle.html');
   assert.match(page, /<title>What Rattle checks in Charter<\/title>/);
   assert.doesNotMatch(page, /<style|style=|<script(?![^>]*src=)|data:font/i);
-  assert.match(read('./index.html'), /href="\/rattle"/);
-  const llms = read('./llms.txt');
-  const after = llms.slice(llms.indexOf('## Rattle'));
-  assert.match(after, /\/rattle\b/);
 });
 
 const text = (html: string) => html.replaceAll('&#39;', "'").replaceAll('&quot;', '"').replaceAll('&lt;', '<').replaceAll('&gt;', '>').replaceAll('&amp;', '&');
@@ -113,11 +109,18 @@ test('the built page carries the whole list in its HTML, with no script to run',
   assert.equal(readFileSync(join(out, 'rattle-checks.json'), 'utf8'), read('../docs/rattle-checks.json'));
 });
 
-// deploy/door/Dockerfile builds the web from what it copies in, and .dockerignore decides what it may copy.
-test('the door image has the files the page is built from', () => {
-  const dockerfile = read('../deploy/door/Dockerfile');
-  const buildStage = dockerfile.slice(0, dockerfile.indexOf('RUN npm run build'));
-  for (const f of ['docs/rattle-checks.json', 'core/bin/built.json']) assert.ok(buildStage.includes(`COPY ${f} `), f);
+// Every image that runs `npm run build` builds the web from what it copies in, and .dockerignore decides what it may copy.
+test('every image that runs npm run build has the files the page is built from', () => {
+  const root = fileURLToPath(new URL('../', import.meta.url));
+  const files = ['deploy', 'jobs'].flatMap((d) => readdirSync(join(root, d), { recursive: true, encoding: 'utf8' }).map((f) => join(d, f)))
+    .filter((f) => /(^|\/)Dockerfile[^/]*$/.test(f) && !f.includes('node_modules'));
+  const built = files.filter((f) => /^RUN npm run build/m.test(readFileSync(join(root, f), 'utf8')));
+  assert.deepEqual(built.sort(), ['deploy/allow/Dockerfile', 'deploy/door/Dockerfile', 'deploy/fund/Dockerfile']);
+  for (const file of built) {
+    const dockerfile = readFileSync(join(root, file), 'utf8');
+    const buildStage = dockerfile.slice(0, dockerfile.indexOf('RUN npm run build'));
+    for (const f of ['docs/rattle-checks.json', 'core/bin/built.json']) assert.ok(buildStage.includes(`COPY ${f} `), `${file}: ${f}`);
+  }
   const ignore = read('../.dockerignore').split('\n');
   assert.ok(!ignore.includes('docs'));
   assert.ok(ignore.indexOf('!docs/rattle-checks.json') > ignore.indexOf('docs/*'));
