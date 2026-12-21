@@ -1225,6 +1225,28 @@ runs more random hostile hosts; run several ranges side by side.
 `ticks.json` beside each host's channel records says which tick each voucher was for. Never delete it: without it a host can be
 paid twice for a tick it failed. If it cannot be read, nothing is signed for that host.
 
+### Kind 2: one price per tick (`CHARTER_CORE_RANGES`)
+
+The door's book in `ticks.json` decides whether one more voucher keeps a tick at one price over all of a host's channels
+(`src/door/tick-range-rule.ts`). With `CHARTER_CORE_RANGES=shadow` the door also asks `charter-core` (kind 2) and writes both
+answers to `core-shadow.jsonl` as `"rule":"ranges"`. With `on` a voucher is written down as its tick's, and signed, only on the
+program's yes to the door's own `take`: no answer, a refusal or another number signs nothing, blames no host, and the renter gets
+503 `retry_later`. A program without kind 2 stops the door at start with `CHARTER_CORE_RANGES needs a newer charter-core`. The
+undo is the setting: remove it, or set `shadow`, and recreate the door.
+
+`no many` or `no order` in the door's log (`a voucher was not checked, so not signed`) means the book has more than 8 parts for one
+tick, or parts out of order. That is the door's own record, not the host's doing: nothing is signed for that tick, the host is not
+blamed, the lease is not stopped, and the renter gets 503 `retry_later` until it is mended. Mend `ticks.json` from the backup;
+never delete it.
+
+**Checked so far (2026-12-21, x86-64 Linux, the real program).** 4,000 random hostile hosts with restarts (seeds 1 to 4000 of
+`src/door/host-http.test.ts`'s generator, `CHARTER_HOSTILE_SEEDS=<from>-<to> node --import tsx --test --test-name-pattern='ranges, the real charter-core' src/door/host-http.test.ts`),
+each run three times: the door alone, both kinds in shadow, both kinds in charge. None failed: every payment and tick came out as
+with the door alone, and every one of 134,695 questions in shadow and 125,383 in charge was answered as the door answered it.
+
+The full 100,000 hostile runs and the replay of the live door's records (`ticks.json` history and `core-shadow.jsonl`) through both
+sides are still to do before `CHARTER_CORE_RANGES` may be set to `on`.
+
 ## The Rattle host
 
 `charter-rattle-hel1`, 2.30.148.119: 12 shared CPUs, 24 GB of memory, 40 GB of swap, 451 GB of disk, Ubuntu 24.04. Log in
