@@ -7,10 +7,24 @@ export function coreRunsHere(): false | string {
 }
 
 /**
- * charter-core's rules (kinds 1 and 2) in a few lines of JavaScript, by kind, for tests of what a service does with its answers. A kind
+ * charter-core's rules (kinds 1 to 4) in a few lines of JavaScript, by kind, for tests of what a service does with its answers. A kind
  * it does not have is answered `1 0 no unreadable`, as the program does. Not the program: that runs on Linux only.
  */
 export const FAKE_CORE = `require('readline').createInterface({ input: process.stdin }).on('line', (l) => { /*heard*/
+  const top = (1n << 64n) - 1n;
+  if (l.startsWith('3 ')) {
+    const n = l.split(' ').map((x) => BigInt(x));
+    if (n.length !== 6) return process.stdout.write('1 0 no unreadable\\n');
+    const [, id, deposit, cap, tier, locked] = n;
+    const no = locked >= deposit ? 'host' : tier + deposit > top ? 'too_big' : tier + deposit > cap ? 'cap' : '';
+    return process.stdout.write('3 ' + id + (no ? ' no ' + no : ' give ' + deposit) + '\\n');
+  }
+  if (l.startsWith('4 ')) {
+    const n = l.split(' ').map((x) => BigInt(x));
+    if (n.length !== 5) return process.stdout.write('1 0 no unreadable\\n');
+    const [, id, spent, lost, cap] = n;
+    return process.stdout.write('4 ' + id + (spent + lost > top ? ' no too_big' : spent + lost > cap ? ' no cap' : ' ok') + '\\n');
+  }
   if (l.startsWith('2 ')) {
     const [, id, price, elsewhere, floor, voucher, late, n, ...ends] = l.split(' ').map((x) => BigInt(x));
     if (ends.length !== Number(n) * 2) return process.stdout.write('1 0 no unreadable\\n');

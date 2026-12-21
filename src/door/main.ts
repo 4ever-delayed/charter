@@ -17,7 +17,7 @@ import { checkReferralFund, doorFunding, referralConfig, parseSweepKeep, parseCd
 import { fetchHostOffer, listedOffers } from './host-offers.js';
 import { DEPOSIT_TICK_TIMEOUT_MS, doorPayer, httpHostApi, type DoorPayer, type ReadContract } from './host-http.js';
 import { HostQueue } from './host-queue.js';
-import { CORE_RANGES_FILE, CORE_SHADOW_FILE, CORE_STATE_FILE, coreMode, CoreShadow, RANGES } from './core-shadow.js';
+import { CORE_RANGES_FILE, CORE_SHADOW_FILE, CORE_STATE_FILE, coreMode, CoreShadow, DEPOSIT, RANGES } from './core-shadow.js';
 import { requireRules } from '../core/client.js';
 import { modeOf } from '../core/rules.js';
 import { capitalAllocator, hostFundingWaiting, HOSTS_FILE, HostRegistry, leasesTicking, startChannelReaper } from './hosts.js';
@@ -217,18 +217,22 @@ async function main(): Promise<void> {
   const mode = coreMode(env.CHARTER_CORE);
   // And, by CHARTER_CORE_RANGES, whether a tick keeps one price across attempts: the same program, asked kind 2.
   const rangesMode = modeOf(RANGES, env);
+  // By CHARTER_CORE_DEPOSIT, how much the door deposits into a host's channel: kind 3.
+  const depositMode = modeOf(DEPOSIT, env);
+  const modes = [mode, rangesMode, depositMode];
   const coreState = join(dataDir, CORE_STATE_FILE);
   // The ops check watches this file, so it is there only while charter-core is in charge.
-  if (mode !== 'on' && rangesMode !== 'on') rmSync(coreState, { force: true });
-  const core = mode === 'off' && rangesMode === 'off' ? undefined
-    : new CoreShadow({ file: join(dataDir, CORE_SHADOW_FILE), inCharge: mode === 'on', ranges: rangesMode, stateFile: coreState, rangesFile: join(dataDir, CORE_RANGES_FILE) });
+  if (!modes.includes('on')) rmSync(coreState, { force: true });
+  const core = modes.every((m) => m === 'off') ? undefined
+    : new CoreShadow({ file: join(dataDir, CORE_SHADOW_FILE), inCharge: mode === 'on', ranges: rangesMode, deposit: depositMode, stateFile: coreState, rangesFile: join(dataDir, CORE_RANGES_FILE) });
   // A setting ahead of the installed program stops the door here, before anything is paid. Kind 1 is not checked so:
   // every program has it, and in shadow a missing one changes nothing, as before.
-  if (core) await requireRules(core, env, [RANGES]).catch(async (e: unknown) => (await core.stop(), Promise.reject(e)));
+  if (core) await requireRules(core, env, [RANGES, DEPOSIT]).catch(async (e: unknown) => (await core.stop(), Promise.reject(e)));
   const payer = doorPayer({
     key,
     ...(core && mode !== 'off' ? { core } : {}),
     ...(core?.ranges ? { ranges: core.ranges } : {}),
+    ...(core?.deposits ? { deposits: core.deposits } : {}),
     channelDir: env.CHARTER_HOST_CHANNEL_DIR?.trim() || join(dataDir, 'host-channels'),
     depositFor,
     atRisk: locked,

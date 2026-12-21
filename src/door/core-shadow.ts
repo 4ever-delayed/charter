@@ -2,6 +2,7 @@ import { renameSync, writeFileSync } from 'node:fs';
 import { basename, dirname } from 'node:path';
 import { CORE_CHECK_MS, CORE_PROGRAM, CORE_WAIT_MS, CoreClient } from '../core/client.js';
 import { modeOf, RULES, type CoreMode, type CoreRule } from '../core/rules.js';
+import { depositAnswerText, depositFields, type DepositAnswer, type DepositQuestion } from './deposit-rule.js';
 import { rangeAnswerText, rangeFields, type RangeAnswer, type RangeQuestion } from './tick-range-rule.js';
 import { answerText, type TickAnswer, type TickQuestion } from './tick-voucher.js';
 
@@ -26,6 +27,8 @@ const HOUR_MS = 3_600_000;
 const TICK = RULES[0]!;
 /** Kind 2: one price per tick across attempts, restarts and channels. */
 export const RANGES = RULES[1]!;
+/** Kind 3: how much the door deposits into a host's channel. */
+export const DEPOSIT = RULES[2]!;
 
 /**
  * Kind 2 (CHARTER_CORE_RANGES), asked of the same program as kind 1. In shadow (`ask`) nothing waits for it. In charge
@@ -40,6 +43,19 @@ export interface RangesCore {
   held(why: string): void;
   /** Shadow: the book allows what kind 2 refuses (`no many`, `no order`). Written down, and alerted on. Never throws. */
   differs(host: string, q: RangeQuestion, said: RangeAnswer): void;
+}
+
+/**
+ * Kind 3 (CHARTER_CORE_DEPOSIT), asked of the same program. In shadow (`ask`) nothing waits for it and the door deposits
+ * what its own rule gives. In charge (`decide`) a deposit is signed only on its yes to the door's own `give`.
+ */
+export interface DepositCore {
+  inCharge: boolean;
+  ask(host: string, q: DepositQuestion, ours: DepositAnswer): void;
+  /** True only when `ours` is a `give` and the program says the same. Never throws. */
+  decide(host: string, q: DepositQuestion, ours: DepositAnswer): Promise<boolean>;
+  /** A deposit was not signed for want of a check: in charge, the state file says so. */
+  held(why: string): void;
 }
 
 /** CHARTER_CORE: unset or `off` (nothing runs), `shadow` (asked, and only logged), or `on` (in charge: no voucher without its yes). */
@@ -101,6 +117,8 @@ export class CoreShadow {
   private readonly charge: boolean;
   /** Kind 2, on this program; undefined while CHARTER_CORE_RANGES is off. */
   readonly ranges: RangesCore | undefined;
+  /** Kind 3, on this program; undefined while CHARTER_CORE_DEPOSIT is off. */
+  readonly deposits: DepositCore | undefined;
 
   constructor(
     private readonly o: {
@@ -112,6 +130,8 @@ export class CoreShadow {
       inCharge?: boolean;
       /** CHARTER_CORE_RANGES. */
       ranges?: CoreMode;
+      /** CHARTER_CORE_DEPOSIT. */
+      deposit?: CoreMode;
       /** CORE_RANGES_FILE, for `ranges.differs`. */
       rangesFile?: string;
       stateFile?: string;
@@ -122,7 +142,7 @@ export class CoreShadow {
     },
   ) {
     this.inCharge = o.inCharge === true;
-    this.charge = this.inCharge || o.ranges === 'on';
+    this.charge = this.inCharge || o.ranges === 'on' || o.deposit === 'on';
     this.client = new CoreClient({
       program: o.program ?? CORE_PROGRAM,
       args: o.args,
@@ -145,6 +165,17 @@ export class CoreShadow {
       },
       held: (why) => this.held(why),
       differs: (host, q, said) => this.differs(host, q, said),
+    };
+    const deposit = o.deposit ?? 'off';
+    this.deposits = deposit === 'off' ? undefined : {
+      inCharge: deposit === 'on',
+      ask: (host, q, ours) => this.client.ask(DEPOSIT, host, depositFields(q), depositAnswerText(ours)),
+      decide: async (host, q, ours) => {
+        if ('give' in ours && (await this.client.decide(DEPOSIT, host, depositFields(q), depositAnswerText(ours))) && !this.unfit) return true;
+        this.held(`charter-core gave no yes to a deposit of ${depositAnswerText(ours)} for host ${host}`);
+        return false;
+      },
+      held: (why) => this.held(why),
     };
     this.hourly = setInterval(() => this.summary(), HOUR_MS);
     this.hourly.unref();

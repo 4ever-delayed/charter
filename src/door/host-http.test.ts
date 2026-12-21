@@ -24,7 +24,8 @@ import { BASE_USDC, type Gate } from '../x402/seller.js';
 import { stubGate } from './x402.js';
 import { CapitalCapError, channelSalt, DepositPendingError, DepositTimeoutError, doorPayer, NotCheckedError, httpHostApi, DOOR_MAX_TIMEOUT_SECONDS, MAX_OUTPUT_PARTS, PENDING_CHECK_MS, paysOnly, UnexpectedPaymentError, type DepositFor, type DoorPayer, type ReadContract } from './host-http.js';
 import { CapitalBook } from './capital.js';
-import { CORE_PROGRAM, CORE_RANGES_FILE, CoreShadow, type RangesCore } from './core-shadow.js';
+import { CORE_PROGRAM, CORE_RANGES_FILE, CoreShadow, type DepositCore, type RangesCore } from './core-shadow.js';
+import { depositVerdict, type DepositQuestion } from './deposit-rule.js';
 import { DoorLedger } from './ledger.js';
 import { doorApp } from './server.js';
 import { coreRunsHere, FAKE_CORE, nodeProgram } from './test-core.js';
@@ -121,11 +122,11 @@ async function setup(tickGate: Gate = stubGate(() => PRICE), output?: Buffer) {
   const channelDir = mkdtempSync(join(tmpdir(), 'door-host-http-'));
   const offer = offerAt(base);
   type DepositHook = (hostId: string, channelId: string, amount: bigint) => void;
-  const payerFor = (o: { depositFor?: DepositFor; atRisk?: (hostId: string) => bigint; onDeposit?: DepositHook; onDepositLapsed?: DepositHook; readContract?: ReadContract; now?: () => number; core?: CoreShadow; ranges?: RangesCore } = {}) =>
+  const payerFor = (o: { depositFor?: DepositFor; atRisk?: (hostId: string) => bigint; onDeposit?: DepositHook; onDepositLapsed?: DepositHook; readContract?: ReadContract; now?: () => number; core?: CoreShadow; ranges?: RangesCore; deposits?: DepositCore } = {}) =>
     doorPayer({
       key: KEY, channelDir, depositFor: o.depositFor ?? (() => 500_000n), atRisk: o.atRisk ?? (() => 0n),
       ...(o.onDeposit ? { onDeposit: o.onDeposit } : {}), ...(o.onDepositLapsed ? { onDepositLapsed: o.onDepositLapsed } : {}), ...(o.readContract ? { readContract: o.readContract } : {}), ...(o.now ? { now: o.now } : {}), ...(o.core ? { core: o.core } : {}),
-      ...(o.ranges ? { ranges: o.ranges } : {}),
+      ...(o.ranges ? { ranges: o.ranges } : {}), ...(o.deposits ? { deposits: o.deposits } : {}),
     });
   const apiFor = (o: { depositFor?: DepositFor; timeoutMs?: number; depositTimeoutMs?: number; payer?: DoorPayer } = {}) =>
     httpHostApi(offer, {
@@ -1669,5 +1670,168 @@ test('ranges, the real charter-core beside the door: the same hostile hosts, eve
     } finally {
       await core.stop();
     }
+  }
+});
+
+// ---- Kind 3: how much the door deposits into a host's channel (CHARTER_CORE_DEPOSIT)
+
+/** A depositFor as capitalAllocator makes one: its number, and the question behind it. A first probe deposit by default. */
+const ruledDeposit = (question: DepositQuestion = { deposit: 300_000n, cap: 1_000_000n, tier: 0n, locked: 0n }): DepositFor => {
+  const answer = depositVerdict(question);
+  return Object.assign(() => ('give' in answer ? answer.give : ('over_cap' as const)), { ruling: () => ({ question, answer }) });
+};
+
+/** The fake program, whose kind 3 refuses every deposit, or gives one more than asked. */
+const DEPOSIT_REFUSES = nodeProgram(FAKE_CORE.replace("(no ? ' no ' + no : ' give ' + deposit)", "' no cap'"));
+const DEPOSIT_OTHER = nodeProgram(FAKE_CORE.replace("' give ' + deposit)", "' give ' + (deposit + 1n))"));
+
+test('deposit off: a first deposit is what depositFor gives, and nothing is asked', async () => {
+  const g = ledgerGate(() => ({ do: 'settle' }));
+  const t = await setup(g.gate);
+  const asked: string[] = [];
+  try {
+    const deposits: bigint[] = [];
+    const depositFor = Object.assign(() => 300_000n, { ruling: () => (asked.push('ruling'), undefined) });
+    const api = t.apiFor({ payer: t.payerFor({ depositFor, onDeposit: (_h, _c, a) => void deposits.push(a) }) });
+    await api.tick(await opened(api), 0);
+    assert.deepEqual(deposits, [300_000n]);
+    assert.deepEqual(asked, [], 'no question is built while CHARTER_CORE_DEPOSIT is off');
+  } finally {
+    t.done();
+  }
+});
+
+test('deposit in shadow: the door deposits what its own rule gives, and a program that refuses is only recorded', async () => {
+  const g = ledgerGate(() => ({ do: 'settle' }));
+  const t = await setup(g.gate);
+  const dir = mkdtempSync(join(tmpdir(), 'core-deposit-shadow-'));
+  const said: string[] = [];
+  const core = new CoreShadow({ file: join(dir, 'core.jsonl'), deposit: 'shadow', answerMs: 20_000, log: (m) => said.push(m), ...DEPOSIT_REFUSES });
+  try {
+    const deposits: bigint[] = [];
+    const api = t.apiFor({ payer: t.payerFor({ depositFor: ruledDeposit(), deposits: core.deposits!, onDeposit: (_h, _c, a) => void deposits.push(a) }) });
+    await api.tick(await opened(api), 0);
+    assert.deepEqual(deposits, [300_000n], 'deposited as before');
+    await core.settled();
+    const lines = readFileSync(join(dir, 'core.jsonl'), 'utf8').trim().split('\n').map((l) => JSON.parse(l) as Record<string, unknown>);
+    const answer = lines.find((l) => l.kind === 'answer' && l.rule === 'deposit');
+    assert.deepEqual([answer?.fields, answer?.ours, answer?.core, answer?.same], [['300000', '1000000', '0', '0'], 'give 300000', 'no cap', false], JSON.stringify(lines));
+    assert.ok(said.some((m) => /DIFFERS on deposit/.test(m)), said.join('; '));
+    assert.equal(core.counts.different, 1);
+  } finally {
+    await core.stop();
+    t.done();
+  }
+});
+
+test('deposit in charge: signed on its yes only; no answer, a refusal or another number signs nothing and books nothing', async () => {
+  const unfit = { silent: UNFIT.silent!, missing: UNFIT.missing!, refuses: DEPOSIT_REFUSES, other: DEPOSIT_OTHER };
+  await Promise.all(Object.entries(unfit).map(async ([name, how]) => {
+    const g = ledgerGate(() => ({ do: 'settle' }));
+    const t = await setup(g.gate);
+    const core = chargeCore({ ...how, inCharge: false, deposit: 'on', answerMs: 1000, waitMs: 100 });
+    const well = chargeCore({ ...nodeProgram(FAKE_CORE), inCharge: false, deposit: 'on' });
+    try {
+      const deposits: bigint[] = [];
+      const api = t.apiFor({ payer: t.payerFor({ depositFor: ruledDeposit(), deposits: core.deposits!, onDeposit: (_h, _c, a) => void deposits.push(a) }) });
+      const leaseId = await opened(api);
+      await assert.rejects(api.tick(leaseId, 0), NotCheckedError, name);
+      assert.deepEqual(deposits, [], `${name}: no deposit`);
+      assert.deepEqual(g.vouchers, [], `${name}: nothing was sent`);
+      assert.equal(api.spent(), 0n, name);
+      assert.equal(blockedOf(core), 1, name);
+      const again = t.apiFor({ payer: t.payerFor({ depositFor: ruledDeposit(), deposits: well.deposits!, onDeposit: (_h, _c, a) => void deposits.push(a) }) });
+      assert.equal((await again.tick(leaseId, 0)).paidIntervals, 1, name);
+      assert.deepEqual(deposits, [300_000n], `${name}: deposited once the program gives the same`);
+      assert.equal(blockedOf(well), 0, name);
+    } finally {
+      await core.stop();
+      await well.stop();
+      t.done();
+    }
+  }));
+});
+
+test('deposit in charge: a deposit the door\'s rule refuses is refused without a question', async () => {
+  const g = ledgerGate(() => ({ do: 'settle' }));
+  const t = await setup(g.gate);
+  let asked = 0;
+  const deposits: DepositCore = { inCharge: true, ask: () => void asked++, held: () => undefined, decide: async () => (asked++, true) };
+  try {
+    const api = t.apiFor({ payer: t.payerFor({ depositFor: ruledDeposit({ deposit: 300_000n, cap: 1_000_000n, tier: 800_000n, locked: 0n }), deposits }) });
+    await assert.rejects(api.tick(await opened(api), 0), CapitalCapError);
+    assert.equal(asked, 0);
+    assert.deepEqual(g.vouchers, []);
+  } finally {
+    t.done();
+  }
+});
+
+test('deposit in charge: a call that times out while kind 3 waits for the program is not the host\'s fault, and is sent again', async () => {
+  const g = ledgerGate(() => ({ do: 'settle' }));
+  const t = await setup(g.gate);
+  let answer!: (yes: boolean) => void;
+  let slow = true;
+  const held: string[] = [];
+  const deposits: DepositCore = {
+    inCharge: true, ask: () => undefined, held: (why) => void held.push(why),
+    decide: (_h, _q, ours) => (slow ? new Promise<boolean>((r) => (answer = r)) : Promise.resolve('give' in ours)),
+  };
+  try {
+    const paid: bigint[] = [];
+    const api = t.apiFor({ timeoutMs: 300, payer: t.payerFor({ depositFor: ruledDeposit(), deposits, onDeposit: (_h, _c, a) => void paid.push(a) }) });
+    const leaseId = await opened(api);
+    await assert.rejects(api.tick(leaseId, 0), NotCheckedError);
+    assert.equal(api.spent(), 0n, 'nothing booked against the host');
+    answer(true);
+    await new Promise((r) => setTimeout(r, 50));
+    assert.deepEqual([g.vouchers, paid], [[], []], 'and nothing signed later');
+    assert.ok(held.some((w) => /ran out of time/.test(w)), held.join('; '));
+    slow = false;
+    assert.equal((await api.tick(leaseId, 0)).paidIntervals, 1, 'the same tick is paid once the program answers');
+    assert.deepEqual(paid, [300_000n]);
+  } finally {
+    t.done();
+  }
+});
+
+test('deposit on: no yes: retry_later, host not blamed, lease running, alert raised', async () => {
+  const g = ledgerGate(() => ({ do: 'settle' }));
+  const t = await setup(g.gate);
+  const dir = mkdtempSync(join(tmpdir(), 'core-deposit-on-'));
+  const stateFile = join(dir, 'core-state.json');
+  const core = new CoreShadow({ file: join(dir, 'core.jsonl'), stateFile, deposit: 'on', answerMs: 20_000, waitMs: 20_000, log: () => undefined, ...DEPOSIT_REFUSES });
+  const registry = listedRegistry(dir, [HOST_ID]);
+  const ledger = new DoorLedger(join(dir, 'ledger.json'));
+  const api = t.apiFor({ payer: t.payerFor({ depositFor: ruledDeposit(), deposits: core.deposits! }) });
+  const server = doorApp({
+    offers: async () => [{ ...t.offer, expiresAt: T0 + 3_600_000 }], api: () => api, registry, ledger, x402: 'free-for-tests', now: () => T0,
+    webDir: join(dir, 'no-web'), dataDir: dir,
+  }).listen(0, '127.0.0.1');
+  await new Promise((r) => server.once('listening', r));
+  const door = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+  const post = async (path: string, body: unknown) => {
+    const r = await fetch(door + path, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
+    return { status: r.status, body: (await r.json()) as Record<string, unknown> };
+  };
+  try {
+    const open = await post('/v1/leases', { offerId: `${HOST_ID}:${t.offer.id}`, urls: ['https://example.com/a'] });
+    assert.equal(open.status, 200, JSON.stringify(open.body));
+    const leaseId = open.body.leaseId as string;
+    const tick = await post(`/v1/leases/${leaseId}/ticks`, { index: 0 });
+    assert.deepEqual(tick, { status: 503, body: { error: 'retry_later' } });
+    assert.deepEqual(g.vouchers, [], 'nothing was signed');
+    const rec = ledger.get(leaseId)!;
+    assert.deepEqual([rec.losses, rec.stopped, rec.ticksPaidToHost, rec.nextIndex], [0n, false, 0, 0], 'no loss, not stopped, the same index next');
+    assert.equal(registry.get(HOST_ID)!.leases.hostFailed, 0, 'the host is not blamed');
+    assert.equal(t.store.get(leaseId)?.state, 'awaiting_first_tick', "the host's lease goes on");
+    const state = JSON.parse(readFileSync(stateFile, 'utf8')) as { blocked: number; why: string };
+    assert.equal(state.blocked, 1);
+    assert.match(state.why, /no yes to a deposit of give 300000/);
+  } finally {
+    server.closeAllConnections();
+    server.close();
+    await core.stop();
+    t.done();
   }
 });

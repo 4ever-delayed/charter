@@ -16,7 +16,8 @@ import type { JobSpec, Lease, Micro, Offer } from '../types.js';
 import { BASE_USDC } from '../x402/seller.js';
 import type { DoorChannel } from './channel-chain.js';
 import type { HostQueue } from './host-queue.js';
-import type { CoreShadow, RangesCore } from './core-shadow.js';
+import type { CoreShadow, DepositCore, RangesCore } from './core-shadow.js';
+import { depositAnswerText, type DepositAnswer, type DepositQuestion } from './deposit-rule.js';
 import { rangeAnswerText, type RangeQuestion } from './tick-range-rule.js';
 import { TickRanges, type RangeCheck, type TickId, type TickVoucher } from './tick-ranges.js';
 import { tickVoucher, type TickAnswer } from './tick-voucher.js';
@@ -41,8 +42,18 @@ export const PENDING_CHECK_MS = 15_000;
 
 const HOST_ID = /^[0-9a-f]{64}$/;
 
-/** How much the door may deposit into this host's channel now, in micro-USDC, or `'over_cap'`: none. */
-export type DepositFor = (hostId: string) => bigint | 'over_cap';
+/** Kind 3's question for one host, and the door's own answer to it (src/door/deposit-rule.ts). */
+export interface DepositRuling {
+  question: DepositQuestion;
+  answer: DepositAnswer;
+}
+
+/**
+ * How much the door may deposit into this host's channel now, in micro-USDC, or `'over_cap'`: none. `ruling`, when there
+ * is one (capitalAllocator), gives the question behind that number, for charter-core's kind 3; undefined for a host that
+ * gets nothing without a question (unknown or dropped).
+ */
+export type DepositFor = ((hostId: string) => bigint | 'over_cap') & { ruling?: (hostId: string) => DepositRuling | undefined };
 
 /** The door's capital cap leaves nothing, or less than the channel needs, to deposit into this host's channel. Nothing was signed. */
 export class CapitalCapError extends Error {
@@ -380,6 +391,11 @@ export function doorPayer(o: {
    * by kind 2 (`rangeVerdict`), and a voucher is written down as its tick's, and signed, only on its yes to the door's `take`.
    */
   ranges?: RangesCore;
+  /**
+   * CHARTER_CORE_DEPOSIT. Unset: a deposit is sized by `depositFor` alone, as before kind 3 existed. `inCharge` false: the
+   * same, and charter-core is told each deposit decision. True: a deposit is signed only on its yes to the door's own `give`.
+   */
+  deposits?: DepositCore;
 }): DoorPayer {
   const account = privateKeyToAccount(o.key);
   const now = o.now ?? Date.now;
@@ -628,9 +644,9 @@ export function doorPayer(o: {
         const held = (e: unknown): void => {
           const why = `host ${offer.hostId}: ${e instanceof Error ? e.message : String(e)}`;
           console.error(`charter-door: a voucher was not checked, so not signed: ${why}`);
-          // One CoreShadow answers both kinds: told once, it counts once.
+          // One CoreShadow answers every kind: told once, it counts once.
           if (o.core?.held) o.core.held(why);
-          else o.ranges?.held(why);
+          else (o.ranges ?? o.deposits)?.held(why);
         };
         /**
          * The tick's ranges refuse a voucher: the tick has had its price. In charge, `many` and `order` are the door's own
@@ -672,6 +688,29 @@ export function doorPayer(o: {
             throw e;
           }
         };
+        /**
+         * Kind 3 in charge: the deposit the door's rule gives is signed only on charter-core's yes to it. Throws
+         * NotCheckedError for want of one. The wait is the door's own, as for kind 2.
+         */
+        const depositChecked = async (ruled: DepositRuling | undefined): Promise<void> => {
+          let yes = false;
+          let asked = false;
+          if (ruled && !gone()) {
+            call.onChecking?.(tick, true);
+            try {
+              asked = true;
+              yes = await o.deposits!.decide(offer.hostId, ruled.question, ruled.answer);
+            } finally {
+              call.onChecking?.(tick, false);
+            }
+          }
+          if (yes && !gone()) return;
+          refused.notChecked = true;
+          // A no from `decide` is told to the state file there; the rest here.
+          if (!ruled) held(new Error('a deposit with no question to check it by'));
+          else if (!asked || yes) held(new Error(`a deposit of ${depositAnswerText(ruled.answer)}: the call ran out of time`));
+          throw new NotCheckedError();
+        };
         /** The last step before the key: a voucher is written down as its tick's first, and in charge it must be the one allowed, once. */
         const guarded: ClientEvmSigner = {
           ...signer,
@@ -708,12 +747,15 @@ export function doorPayer(o: {
               refused.pending = true;
               throw new DepositPendingError(offer.hostId);
             }
-            const d = o.depositFor(offer.hostId);
+            const ruled = o.deposits ? o.depositFor.ruling?.(offer.hostId) : undefined;
+            const d = ruled ? ('give' in ruled.answer ? ruled.answer.give : 'over_cap') : o.depositFor(offer.hostId);
+            if (ruled && !o.deposits!.inCharge) o.deposits!.ask(offer.hostId, ruled.question, ruled.answer);
             // Never raised to the minimum: the door deposits no more than depositFor allows.
             if (d === 'over_cap' || d < BigInt(minimumDepositAmount)) {
               refused.capped = true;
               throw new CapitalCapError(offer.hostId);
             }
+            if (o.deposits?.inCharge) await depositChecked(ruled);
             return d;
           },
         });

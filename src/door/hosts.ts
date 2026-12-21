@@ -8,7 +8,8 @@ import type { Offer } from '../types.js';
 import { MAX_INTERVAL_SECONDS } from '../offer.js';
 import type { CapitalBook } from './capital.js';
 import type { ChannelChain, DoorChannel } from './channel-chain.js';
-import type { DepositFor } from './host-http.js';
+import type { DepositFor, DepositRuling } from './host-http.js';
+import { depositVerdict } from './deposit-rule.js';
 import { utcDay, type DoorLease } from './ledger.js';
 import { errorReason } from './redact.js';
 import { blockedAddress } from './safe-fetch.js';
@@ -412,16 +413,21 @@ export function capitalAllocator(o: {
   /** Hosts the operator lets charge more (CHARTER_LARGE_HOSTS): they get `hostDeposit` unproven too, still inside `probeCap`. */
   largeHosts?: ReadonlySet<string>;
 }): DepositFor {
-  return (hostId) => {
+  // The question for kind 3 of charter-core (src/door/deposit-rule.ts). None for an unknown or dropped host: it gets nothing.
+  const ruling = (hostId: string): DepositRuling | undefined => {
     const r = o.registry.get(hostId);
-    if (!r || r.state === 'dropped') return 'over_cap';
+    if (!r || r.state === 'dropped') return undefined;
     const proven = isProven(r);
     let tier = 0n;
     for (const h of o.registry.all()) if (isProven(h) === proven) tier += o.locked(h.hostId);
     const [deposit, cap] = proven ? [o.hostDeposit, o.hostCap] : [o.largeHosts?.has(hostId) ? o.hostDeposit : o.probeDeposit, o.probeCap];
-    if (o.locked(hostId) >= deposit) return 'over_cap';
-    return tier + deposit <= cap ? deposit : 'over_cap';
+    const question = { deposit, cap, tier, locked: o.locked(hostId) };
+    return { question, answer: depositVerdict(question) };
   };
+  return Object.assign((hostId: string): bigint | 'over_cap' => {
+    const a = ruling(hostId)?.answer;
+    return a && 'give' in a ? a.give : 'over_cap';
+  }, { ruling });
 }
 
 /**

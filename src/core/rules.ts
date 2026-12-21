@@ -22,6 +22,8 @@ export const RULES: readonly CoreRule[] = [
   { kind: 1, name: 'tick', setting: 'CHARTER_CORE', check: { fields: [5000n, 5000n, 50_000n, 50_000n, 0n], answer: 'sign 55000' } },
   // The first voucher of a tick (src/door/tick-range-rule.test.ts): price, elsewhere, floor, voucher, late, no parts yet.
   { kind: 2, name: 'ranges', setting: 'CHARTER_CORE_RANGES', check: { fields: [5000n, 0n, 50_000n, 55_000n, 0n, 0n], answer: 'take 5000' } },
+  // A first probe deposit into an empty tier (src/door/deposit-rule.test.ts): deposit, cap, tier, locked.
+  { kind: 3, name: 'deposit', setting: 'CHARTER_CORE_DEPOSIT', check: { fields: [100_000n, 1_000_000n, 0n, 0n], answer: 'give 100000' } },
 ];
 
 /** The longest line the program reads, without its line feed. */
