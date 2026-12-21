@@ -6,8 +6,12 @@ export function coreRunsHere(): false | string {
   return / avx2 /.test(readFileSync('/proc/cpuinfo', 'utf8')) ? false : 'charter-core needs AVX2';
 }
 
-/** charter-core's rule in a few lines of JavaScript, for tests of what the door does with its answers. Not the program: that runs on Linux only. */
+/**
+ * charter-core's rules in a few lines of JavaScript, by kind, for tests of what a service does with its answers. A kind
+ * it does not have is answered `1 0 no unreadable`, as the program does. Not the program: that runs on Linux only.
+ */
 export const FAKE_CORE = `require('readline').createInterface({ input: process.stdin }).on('line', (l) => { /*heard*/
+  if (!l.startsWith('1 ')) return process.stdout.write('1 0 no unreadable\\n');
   const [, id, price, amount, start, now, unanswered] = l.split(' ').map((x) => BigInt(x));
   const no = amount <= 0n || amount > price ? 'amount' : now > (start > unanswered ? start : unanswered) ? 'charged' : now + amount >= 1n << 64n ? 'too_big' : '';
   process.stdout.write('1 ' + id + (no ? ' no ' + no : ' sign ' + (now + amount)) + '\\n');

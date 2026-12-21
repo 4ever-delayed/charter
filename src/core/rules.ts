@@ -1,0 +1,36 @@
+/**
+ * The kinds of question that charter-core answers (core/README.md). A line is `<kind> <id> <field> ...`, and its answer
+ * `<kind> <id> <text>`, or `1 0 no unreadable` for a line it cannot read, a kind it does not know included.
+ */
+
+/** A rule's setting: unset or `off` (nothing runs), `shadow` (asked, and only logged), or `on` (in charge: nothing without its yes). */
+export type CoreMode = 'off' | 'shadow' | 'on';
+
+export interface CoreRule {
+  /** The first number of its lines. */
+  kind: number;
+  name: string;
+  /** The setting that says its mode. */
+  setting: string;
+  /** A question whose answer is known: a program that answers it otherwise does not have this rule. */
+  check: { fields: readonly bigint[]; answer: string };
+}
+
+/** Each rule's task adds its kind here, in order. */
+export const RULES: readonly CoreRule[] = [
+  // The first example in core/README.md.
+  { kind: 1, name: 'tick', setting: 'CHARTER_CORE', check: { fields: [5000n, 5000n, 50_000n, 50_000n, 0n], answer: 'sign 55000' } },
+];
+
+/** The longest line the program reads, without its line feed. */
+export const LONGEST_LINE = 512;
+
+export function modeOf(rule: CoreRule, env: NodeJS.ProcessEnv): CoreMode {
+  const t = env[rule.setting]?.trim();
+  if (!t || t === 'off') return 'off';
+  if (t === 'shadow' || t === 'on') return t;
+  throw new Error(`${rule.setting} must be off, shadow or on`);
+}
+
+/** One question, without its line feed. */
+export const askLine = (kind: number, id: bigint, fields: readonly bigint[]): string => [BigInt(kind), id, ...fields].join(' ');

@@ -1,0 +1,147 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtempSync, readFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { CORE_PROGRAM, CoreClient } from './client.js';
+import { askLine, modeOf, RULES, type CoreRule } from './rules.js';
+import { coreRunsHere, FAKE_CORE, nodeProgram } from '../door/test-core.js';
+
+const TICK = RULES[0]!;
+/** A kind that no program answers yet. */
+const RANGES: CoreRule = { kind: 2, name: 'ranges', setting: 'CHARTER_CORE_RANGES', check: { fields: [1n], answer: 'yes' } };
+
+const client = (o: Partial<ConstructorParameters<typeof CoreClient>[0]> = {}) => {
+  const dataDir = mkdtempSync(join(tmpdir(), 'core-client-'));
+  const said: string[] = [];
+  const core = new CoreClient({ dataDir, log: (m) => said.push(m), answerMs: 20_000, waitMs: 20_000, ...nodeProgram(FAKE_CORE), ...o });
+  return { core, said, dataDir };
+};
+
+test('askLine: the kind, the id and the fields, single spaces, no line feed', () => {
+  assert.equal(askLine(2, 7n, [1n, 2n]), '2 7 1 2');
+  assert.equal(askLine(1, 1n, TICK.check.fields), '1 1 5000 5000 50000 50000 0');
+});
+
+test('RULES: kind 1 is the tick rule under CHARTER_CORE, with the first example of core/README.md as its known answer', () => {
+  assert.deepEqual(TICK, { kind: 1, name: 'tick', setting: 'CHARTER_CORE', check: { fields: [5000n, 5000n, 50_000n, 50_000n, 0n], answer: 'sign 55000' } });
+  assert.deepEqual(RULES.map((r) => r.kind), RULES.map((_, i) => i + 1), 'kinds count up from 1');
+});
+
+test('modeOf: off when unset, and any other value than off, shadow or on is refused by name', () => {
+  assert.equal(modeOf(RANGES, {}), 'off');
+  assert.equal(modeOf(RANGES, { CHARTER_CORE_RANGES: ' ' }), 'off');
+  assert.equal(modeOf(RANGES, { CHARTER_CORE_RANGES: ' shadow ' }), 'shadow');
+  assert.equal(modeOf(RANGES, { CHARTER_CORE_RANGES: 'on', CHARTER_CORE: 'off' }), 'on');
+  assert.throws(() => modeOf(RANGES, { CHARTER_CORE_RANGES: 'yes' }), /CHARTER_CORE_RANGES must be off, shadow or on/);
+  assert.throws(() => modeOf(TICK, { CHARTER_CORE: 'ON' }), /CHARTER_CORE must be off, shadow or on/);
+});
+
+test('decide: true only for the answer the service has', async () => {
+  const { core } = client();
+  try {
+    assert.equal(await core.decide(TICK, 'h', TICK.check.fields, 'sign 55000'), true);
+    assert.equal(await core.decide(TICK, 'h', TICK.check.fields, 'sign 55001'), false);
+    assert.equal(await core.decide(TICK, 'h', [5000n, 5000n, 50_000n, 55_000n, 0n], 'no charged'), true);
+  } finally {
+    core.stop();
+  }
+});
+
+test('decide resolves false when the answer differs, when it is late, and when the program is missing', async () => {
+  const late = client({ ...nodeProgram("process.stdin.on('data', () => {})"), waitMs: 200, answerMs: 50 });
+  const missing = client({ program: '/no/such/charter-core', args: [], waitMs: 200 });
+  const differs = client();
+  try {
+    let t = Date.now();
+    assert.equal(await late.core.decide(TICK, 'h', TICK.check.fields, 'sign 55000'), false, 'late');
+    assert.ok(Date.now() - t < 5000);
+    t = Date.now();
+    assert.equal(await missing.core.decide(TICK, 'h', TICK.check.fields, 'sign 55000'), false, 'missing');
+    assert.ok(Date.now() - t < 5000);
+    assert.ok(missing.said.some((m) => /ENOENT/.test(m)), missing.said.join('; '));
+    assert.equal(await differs.core.decide(TICK, 'h', TICK.check.fields, 'no charged'), false, 'differs');
+    assert.ok(differs.said.some((m) => /DIFFERS/.test(m)));
+    await differs.core.settled();
+    const lines = readFileSync(join(differs.dataDir, 'core-shadow.jsonl'), 'utf8').trim().split('\n').map((l) => JSON.parse(l) as Record<string, unknown>);
+    assert.deepEqual(lines.map((l) => l.kind), ['start', 'answer', 'blocked']);
+    assert.deepEqual(lines[1], { ...lines[1], rule: 'tick', who: 'h', fields: ['5000', '5000', '50000', '50000', '0'], ours: 'no charged', core: 'sign 55000', same: false });
+  } finally {
+    for (const c of [late, missing, differs]) c.core.stop();
+  }
+});
+
+test('ask: does not wait, and writes down both answers', async () => {
+  const { core, dataDir } = client();
+  try {
+    assert.equal(core.ask(TICK, 'h', TICK.check.fields, 'sign 55000'), undefined);
+    core.ask(TICK, 'h', TICK.check.fields, 'sign 1');
+    await core.settled();
+    assert.deepEqual(core.counts, { asked: 2, same: 1, different: 1, unanswered: 0, lost: 0 });
+    const lines = readFileSync(join(dataDir, 'core-shadow.jsonl'), 'utf8').trim().split('\n').map((l) => JSON.parse(l) as Record<string, unknown>);
+    assert.deepEqual(lines.map((l) => [l.kind, l.same]), [['start', undefined], ['answer', true], ['answer', false]]);
+  } finally {
+    core.stop();
+  }
+});
+
+test('supports: true when the known question gets its known answer', async () => {
+  const { core } = client();
+  try {
+    assert.equal(await core.supports(TICK), true);
+  } finally {
+    core.stop();
+  }
+});
+
+test('supports is false for a kind the program answers "1 0 no unreadable" to', async () => {
+  const { core, said } = client();
+  try {
+    assert.equal(await core.supports(RANGES), false);
+    // That answer is the program's answer to that line, in order: it is not stopped for it.
+    assert.equal(await core.supports(TICK), true);
+    assert.ok(!said.some((m) => /stopped/.test(m)), said.join('; '));
+  } finally {
+    core.stop();
+  }
+});
+
+test('an answer of another kind is not taken for the answer', async () => {
+  const other = "require('readline').createInterface({ input: process.stdin }).on('line', (l) => { const n = l.split(' '); console.log('2 ' + n[1] + ' sign 55000') })";
+  const { core, said } = client({ ...nodeProgram(other), waitMs: 300 });
+  try {
+    assert.equal(await core.decide(TICK, 'h', TICK.check.fields, 'sign 55000'), false);
+    assert.ok(said.some((m) => /stopped \(unreadable\)/.test(m)), said.join('; '));
+  } finally {
+    core.stop();
+  }
+});
+
+test('a 513-byte line is not sent and counts as lost', async () => {
+  const kind9: CoreRule = { kind: 9, name: 'nine', setting: 'CHARTER_CORE_NINE', check: { fields: [], answer: 'yes' } };
+  const twenty = 10n ** 19n;
+  // `9 1` and `9 2`, then 24 fields of 20 digits and one more: 3 + 24 * 21 + 6 bytes.
+  const fields = (last: bigint) => [...Array<bigint>(24).fill(twenty), last];
+  assert.equal(askLine(9, 1n, fields(10_000n)).length, 513);
+  const { core, said } = client();
+  try {
+    assert.equal(await core.decide(kind9, 'h', fields(1000n), 'yes'), false, '512 bytes is sent, and answered');
+    assert.deepEqual({ ...core.counts }, { asked: 1, same: 0, different: 1, unanswered: 0, lost: 0 });
+    assert.equal(await core.decide(kind9, 'h', fields(10_000n), 'yes'), false);
+    assert.deepEqual({ ...core.counts }, { asked: 2, same: 0, different: 1, unanswered: 0, lost: 1 });
+    assert.ok(said.some((m) => /513 bytes/.test(m)), said.join('; '));
+  } finally {
+    core.stop();
+  }
+});
+
+test('the real program answers kind 1 as before, and refuses kind 2', { skip: coreRunsHere() }, async () => {
+  const { core } = client({ program: CORE_PROGRAM, args: [] });
+  try {
+    assert.equal(await core.supports(TICK), true);
+    assert.equal(await core.supports(RANGES), false);
+    assert.equal(await core.decide(TICK, 'h', [5000n, 5000n, 50_000n, 55_000n, 0n], 'no charged'), true);
+  } finally {
+    core.stop();
+  }
+});
