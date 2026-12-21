@@ -35,5 +35,9 @@ put '{'
 expect 1 'does not parse' fail 'an unreadable file'
 rm "$T/data/core-state.json"
 expect 0 'not in charge' ok 'taken out of charge: recovered'
-grep -c DOWN "$T/state/alerts.log" | grep -qx 3 || { echo "FAIL alerts sent: $(cat "$T/state/alerts.log")"; fails=1; }
+echo "{\"at\":$(ago 2),\"count\":1,\"why\":\"host ab: no many\"}" > "$T/data/core-ranges.json"
+expect 1 'kind 2 refuses a tick the door.s book allowed (1 since the door started): host ab: no many' fail 'ranges in shadow: a difference alerts at once'
+echo "{\"at\":$(ago 700),\"count\":1,\"why\":\"host ab: no many\"}" > "$T/data/core-ranges.json"
+expect 0 'not in charge' ok 'ten minutes later it is over'
+grep -c DOWN "$T/state/alerts.log" | grep -qx 4 || { echo "FAIL alerts sent: $(cat "$T/state/alerts.log")"; fails=1; }
 if [ "$fails" = 0 ]; then echo ok; else echo FAILED; exit 1; fi

@@ -357,8 +357,9 @@ export class CoreClient {
  * At start: every rule whose setting is `shadow` or `on` must be one the running program has, else the service stops,
  * naming the setting. A binary older than a rule would otherwise answer it `no unreadable` for ever.
  */
-export async function requireRules(core: Pick<CoreClient, 'supports'>, env: NodeJS.ProcessEnv, rules: readonly CoreRule[] = RULES): Promise<void> {
+export async function requireRules(core: Pick<CoreClient, 'supports' | 'running'>, env: NodeJS.ProcessEnv, rules: readonly CoreRule[] = RULES): Promise<void> {
   for (const rule of rules) {
-    if (modeOf(rule, env) !== 'off' && !(await core.supports(rule))) throw new Error(`${rule.setting} needs a newer charter-core`);
+    if (modeOf(rule, env) === 'off' || (await core.supports(rule))) continue;
+    throw new Error(core.running ? `${rule.setting} needs a newer charter-core` : `${rule.setting}: charter-core did not start`);
   }
 }

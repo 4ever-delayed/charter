@@ -17,8 +17,8 @@ import { BASE_USDC } from '../x402/seller.js';
 import type { DoorChannel } from './channel-chain.js';
 import type { HostQueue } from './host-queue.js';
 import type { CoreShadow, RangesCore } from './core-shadow.js';
-import { rangeAnswerText, type RangeAnswer, type RangeQuestion } from './tick-range-rule.js';
-import { TickRanges, type TickId, type TickVoucher } from './tick-ranges.js';
+import { rangeAnswerText, type RangeQuestion } from './tick-range-rule.js';
+import { TickRanges, type RangeCheck, type TickId, type TickVoucher } from './tick-ranges.js';
 import { tickVoucher, type TickAnswer } from './tick-voucher.js';
 
 /** The only network the door pays hosts on. */
@@ -375,8 +375,9 @@ export function doorPayer(o: {
   /** CHARTER_CORE. `inCharge` false: is told each decision on a voucher, and never changes one. True: a voucher is signed only when it gives the same number. */
   core?: Pick<CoreShadow, 'ask' | 'signed'> & Partial<Pick<CoreShadow, 'inCharge' | 'decide' | 'held'>>;
   /**
-   * CHARTER_CORE_RANGES. `inCharge` false: is told each decision on a tick's ranges, and never changes one. True: a voucher
-   * is written down as its tick's, and signed, only on its yes to the door's own `take`.
+   * CHARTER_CORE_RANGES. Unset or `inCharge` false: the door's book decides as it did before kind 2 existed, and in shadow
+   * charter-core is told each decision, and each one where kind 2 would refuse what the book allows. True: the book decides
+   * by kind 2 (`rangeVerdict`), and a voucher is written down as its tick's, and signed, only on its yes to the door's `take`.
    */
   ranges?: RangesCore;
 }): DoorPayer {
@@ -522,7 +523,7 @@ export function doorPayer(o: {
     },
     paidFetch(offer, tickPrice, onDepositSigned, onUnanswered, call = {}) {
       const dir = hostChannelDir(o.channelDir, offer.hostId);
-      const ranges = new TickRanges(rangesFile(dir));
+      const ranges = new TickRanges(rangesFile(dir), { strict: o.ranges?.inCharge === true });
       const inCharge = o.core?.inCharge === true;
       const storage = storageOf(offer.hostId);
       const keep = paysOnly(offer, tickPrice);
@@ -604,9 +605,12 @@ export function doorPayer(o: {
             return false;
           }
           const told = ranges.check(id, tick, { price: tickPrice, charged, unanswered: question.unanswered, voucher: ruled.sign });
-          if (o.ranges && !o.ranges.inCharge) o.ranges.ask(offer.hostId, told.question, told.answer);
-          if (!('take' in told.answer)) {
-            refusedBy(told.answer);
+          if (o.ranges && !o.ranges.inCharge) {
+            o.ranges.ask(offer.hostId, told.question, told.answer);
+            if (told.allows && !('take' in told.answer)) o.ranges.differs(offer.hostId, told.question, told.answer);
+          }
+          if (!told.allows) {
+            refusedBy(told);
             return false;
           }
           if (!inCharge) {
@@ -624,28 +628,36 @@ export function doorPayer(o: {
         const held = (e: unknown): void => {
           const why = `host ${offer.hostId}: ${e instanceof Error ? e.message : String(e)}`;
           console.error(`charter-door: a voucher was not checked, so not signed: ${why}`);
-          o.core?.held?.(why);
-          o.ranges?.held(why);
+          // One CoreShadow answers both kinds: told once, it counts once.
+          if (o.core?.held) o.core.held(why);
+          else o.ranges?.held(why);
         };
         /**
-         * The tick's ranges refuse a voucher. `late` and `price` (and `too_big`, which is over any price): the tick has had
-         * its price. `many` and `order` are the door's own records, not the host's doing: nothing is signed, nobody is blamed.
+         * The tick's ranges refuse a voucher: the tick has had its price. In charge, `many` and `order` are the door's own
+         * records, not the host's doing: nothing is signed, nobody is blamed, and it alerts.
          */
-        const refusedBy = (a: Exclude<RangeAnswer, { take: bigint }>): void => {
-          if (a.no === 'many' || a.no === 'order') {
+        const refusedBy = ({ answer: a }: RangeCheck): void => {
+          if (o.ranges?.inCharge && 'no' in a && (a.no === 'many' || a.no === 'order')) {
             refused.notChecked = true;
             held(`tick ${tick.index} of lease ${tick.lease}: ${rangeAnswerText(a)}`);
           } else refused.spent = true;
         };
         /** Writes `v` down as the tick's, and in charge only on charter-core's yes to the same question. Throws NotCheckedError for want of a check. */
-        const recorded = async (channelId: string, v: TickVoucher): Promise<RangeAnswer> => {
+        const recorded = async (channelId: string, v: TickVoucher): Promise<RangeCheck> => {
           let agreed: RangeQuestion | undefined;
           try {
             if (o.ranges?.inCharge) {
               const told = ranges.check(channelId, tick, v);
-              if (!('take' in told.answer)) return told.answer;
-              // A no from `decide` is told to the state file there.
-              const yes = !gone() && (await o.ranges.decide(offer.hostId, told.question, told.answer));
+              if (!told.allows) return told;
+              // The wait is the door's own: a call that runs out of time in it is not the host's fault (httpHostApi).
+              call.onChecking?.(tick, true);
+              let yes: boolean;
+              try {
+                // A no from `decide` is told to the state file there.
+                yes = !gone() && (await o.ranges.decide(offer.hostId, told.question, told.answer));
+              } finally {
+                call.onChecking?.(tick, false);
+              }
               if (!yes || gone()) {
                 refused.notChecked = true;
                 if (yes || gone()) held('the call ran out of time');
@@ -679,7 +691,7 @@ export function doorPayer(o: {
                 throw new TickAlreadyPaidError();
               }
               const said = await recorded(voucher.id, { price: tickPrice, charged: voucher.max - asked.amount, unanswered: asked.unanswered, voucher: voucher.max });
-              if (!('take' in said)) {
+              if (!said.allows) {
                 refusedBy(said);
                 throw refused.notChecked ? new NotCheckedError() : new TickAlreadyPaidError();
               }

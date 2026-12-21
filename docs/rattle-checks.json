@@ -19,7 +19,7 @@
     "spec": "core/specs/Ranges.antt",
     "source": "src/door/tick-range-rule.ts",
     "says": "Rattle checked this rule: given the numbers it is sent (the tick's price, what it owns in the host's other channels, the floor, the voucher, whether a later tick is on record, and its parts of this channel), it allows a voucher only when no later tick is on record, the parts are well ordered and at most 8, and what the tick then owns here, with what it owns elsewhere, is at most its price.",
-    "doesNotSay": "It does not say that the door's book of which tick owns each part (ticks.json) is kept truly, that the door sends true totals or obeys the answer, that the program is fast or answers at all, or that Rattle, a research preview, has no bugs."
+    "doesNotSay": "It does not say that the door's book of which tick owns each part (ticks.json) is kept truly, that the door sends true totals or obeys the answer, that the program is fast or answers at all, or that Rattle, a research preview, has no bugs. The rule decides only with CHARTER_CORE_RANGES on; off or in shadow the door's book decides as it did before, with no limit of 8 parts, and in shadow a tick that kind 2 would refuse is only recorded and alerted on."
   },
   {
     "id": "host-deposit",

@@ -72,8 +72,9 @@ function bookOf(question: RangeQuestion, file: string): void {
   writeFileSync(file, JSON.stringify(all));
 }
 
-// The book keeps a tick's parts in any order (they were appended), and TickRanges sorts them before it asks.
-test('100,000 random questions: TickRanges.may on a book of the same numbers answers as rangeVerdict', () => {
+// The book keeps a tick's parts in any order (they were appended), and TickRanges sorts them before it asks. Strict
+// (CHARTER_CORE_RANGES=on) it decides by rangeVerdict; otherwise exactly as before the rule existed, many parts and all.
+test('100,000 random questions: TickRanges.may on a book of the same numbers answers as rangeVerdict when strict, and as before when not', () => {
   let s = 7;
   const below = (n: number): number => ((s = (Math.imul(s, 1_103_515_245) + 12_345) >>> 0) >>> 8) % n;
   const num = (): bigint => [0n, 1n, TOP, TOP - 1n][below(40)] ?? BigInt(below(40));
@@ -95,9 +96,12 @@ test('100,000 random questions: TickRanges.may on a book of the same numbers ans
     bookOf(question, file);
     const said = rangeVerdict({ ...question, mine: [...mine].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)) });
     counts['take' in said ? 'take' : said.no]++;
-    const may = new TickRanges(file).may('ch', { lease: 'a', index: 1 }, { price: question.price, charged: question.floor, unanswered: 0n, voucher: question.voucher });
-    assert.equal(may, 'take' in said, `run ${run}: ${JSON.stringify(question, (_k, v: unknown) => (typeof v === 'bigint' ? String(v) : v))}`);
-    if (!('no' in said && ['many', 'order'].includes(said.no))) assert.equal(may, before(question), `run ${run}: against the rule as it was: ${JSON.stringify(question, (_k, v: unknown) => (typeof v === 'bigint' ? String(v) : v))}`);
+    const v = { price: question.price, charged: question.floor, unanswered: 0n, voucher: question.voucher };
+    const shown = JSON.stringify(question, (_k, x: unknown) => (typeof x === 'bigint' ? String(x) : x));
+    const may = new TickRanges(file, { strict: true }).may('ch', { lease: 'a', index: 1 }, v);
+    assert.equal(may, 'take' in said, `run ${run}, strict: ${shown}`);
+    assert.equal(new TickRanges(file).may('ch', { lease: 'a', index: 1 }, v), before(question), `run ${run}, not strict, against the rule as it was: ${shown}`);
+    if (!('no' in said && ['many', 'order'].includes(said.no))) assert.equal(may, before(question), `run ${run}: strict, a well formed book, against the rule as it was: ${shown}`);
   }
   for (const [k, v] of Object.entries(counts)) assert.ok(v > 100, `${k}: ${v}`);
 });

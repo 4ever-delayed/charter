@@ -126,7 +126,7 @@ channels, so all that is signed for a host is at most one price for each tick it
 across restarts and new channels.
 A tick found to have had its price is booked as the host's loss and its lease is stopped. This holds in every mode.
 
-This part is TypeScript, held by tests and **not proved**. What it does not do: when a host claims for a tick it failed and
+The decision is also in `charter-core` as kind 2, which Rattle checked given the numbers it is sent; the book itself (`ticks.json`, and the totals the door sends) is still TypeScript, held by tests and **not proved**. What it does not do: when a host claims for a tick it failed and
 nobody tries that tick again, the price is lost and not booked against the host. It is still one price for that tick.
 And a host that changes its receiver authorizer between two attempts at one tick, after a first deposit that never landed, is refused
 and blamed for that tick, though it was never paid.

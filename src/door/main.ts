@@ -17,7 +17,7 @@ import { checkReferralFund, doorFunding, referralConfig, parseSweepKeep, parseCd
 import { fetchHostOffer, listedOffers } from './host-offers.js';
 import { DEPOSIT_TICK_TIMEOUT_MS, doorPayer, httpHostApi, type DoorPayer, type ReadContract } from './host-http.js';
 import { HostQueue } from './host-queue.js';
-import { CORE_SHADOW_FILE, CORE_STATE_FILE, coreMode, CoreShadow, RANGES } from './core-shadow.js';
+import { CORE_RANGES_FILE, CORE_SHADOW_FILE, CORE_STATE_FILE, coreMode, CoreShadow, RANGES } from './core-shadow.js';
 import { requireRules } from '../core/client.js';
 import { modeOf } from '../core/rules.js';
 import { capitalAllocator, hostFundingWaiting, HOSTS_FILE, HostRegistry, leasesTicking, startChannelReaper } from './hosts.js';
@@ -221,7 +221,7 @@ async function main(): Promise<void> {
   // The ops check watches this file, so it is there only while charter-core is in charge.
   if (mode !== 'on' && rangesMode !== 'on') rmSync(coreState, { force: true });
   const core = mode === 'off' && rangesMode === 'off' ? undefined
-    : new CoreShadow({ file: join(dataDir, CORE_SHADOW_FILE), inCharge: mode === 'on', ranges: rangesMode, stateFile: coreState });
+    : new CoreShadow({ file: join(dataDir, CORE_SHADOW_FILE), inCharge: mode === 'on', ranges: rangesMode, stateFile: coreState, rangesFile: join(dataDir, CORE_RANGES_FILE) });
   // A setting ahead of the installed program stops the door here, before anything is paid. Kind 1 is not checked so:
   // every program has it, and in shadow a missing one changes nothing, as before.
   if (core) await requireRules(core, env, [RANGES]).catch(async (e: unknown) => (await core.stop(), Promise.reject(e)));

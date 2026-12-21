@@ -1227,17 +1227,22 @@ paid twice for a tick it failed. If it cannot be read, nothing is signed for tha
 
 ### Kind 2: one price per tick (`CHARTER_CORE_RANGES`)
 
-The door's book in `ticks.json` decides whether one more voucher keeps a tick at one price over all of a host's channels
-(`src/door/tick-range-rule.ts`). With `CHARTER_CORE_RANGES=shadow` the door also asks `charter-core` (kind 2) and writes both
-answers to `core-shadow.jsonl` as `"rule":"ranges"`. With `on` a voucher is written down as its tick's, and signed, only on the
-program's yes to the door's own `take`: no answer, a refusal or another number signs nothing, blames no host, and the renter gets
-503 `retry_later`. A program without kind 2 stops the door at start with `CHARTER_CORE_RANGES needs a newer charter-core`. The
-undo is the setting: remove it, or set `shadow`, and recreate the door.
+The door's book in `ticks.json` decides whether one more voucher keeps a tick at one price over all of a host's channels.
+Kind 2 (`src/door/tick-range-rule.ts`, and `charter-core`) decides the same, and also refuses more than 8 parts for one tick, or
+parts out of order (`no many`, `no order`).
 
-`no many` or `no order` in the door's log (`a voucher was not checked, so not signed`) means the book has more than 8 parts for one
-tick, or parts out of order. That is the door's own record, not the host's doing: nothing is signed for that tick, the host is not
-blamed, the lease is not stopped, and the renter gets 503 `retry_later` until it is mended. Mend `ticks.json` from the backup;
-never delete it.
+- **Off (unset) or `shadow`:** the book decides exactly as before kind 2 existed, with no limit on parts. In `shadow` the door also
+  asks `charter-core` and writes both answers to `core-shadow.jsonl` as `"rule":"ranges"`. A tick the book allows that kind 2
+  refuses is written there as `"kind":"ranges_differs"` and to `core-ranges.json`, and `charter-core-check.sh` alerts on it
+  ("kind 2 refuses a tick the door's book allowed") for ten minutes. Do not set `on` until each such line is understood.
+- **`on`:** the book decides by kind 2, and a voucher is written down as its tick's, and signed, only on the program's yes to the
+  door's own `take`. No answer, a refusal or another number signs nothing, blames no host, and the renter gets 503 `retry_later`,
+  also when the call runs out of time while it waits. `no many` or `no order` is the door's own record, not the host's doing: the
+  same 503, no blame, the lease is not stopped, and it alerts through `core-state.json` ("a payment was not signed"). The renter
+  gets 503 until the book is mended: mend `ticks.json` from the backup, never delete it.
+
+A program without kind 2 stops the door at start with `CHARTER_CORE_RANGES needs a newer charter-core`, and one that does not start
+with `CHARTER_CORE_RANGES: charter-core did not start`. The undo is the setting: remove it, or set `shadow`, and recreate the door.
 
 **Checked so far (2026-12-21, x86-64 Linux, the real program).** 4,000 random hostile hosts with restarts (seeds 1 to 4000 of
 `src/door/host-http.test.ts`'s generator, `CHARTER_HOSTILE_SEEDS=<from>-<to> node --import tsx --test --test-name-pattern='ranges, the real charter-core' src/door/host-http.test.ts`),

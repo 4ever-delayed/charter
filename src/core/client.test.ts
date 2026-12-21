@@ -157,6 +157,15 @@ test('a setting ahead of the binary stops the process', async () => {
   }
 });
 
+test('a program that did not start stops the process too, and says so', async () => {
+  const { core } = client({ program: '/no/such/charter-core', args: [], waitMs: 200 });
+  try {
+    await assert.rejects(requireRules(core, { CHARTER_CORE_RANGES: 'shadow' }), /^Error: CHARTER_CORE_RANGES: charter-core did not start$/);
+  } finally {
+    core.stop();
+  }
+});
+
 test('the real program answers kind 1 as before, and kind 2', { skip: coreRunsHere() }, async () => {
   const { core } = client({ program: CORE_PROGRAM, args: [] });
   try {

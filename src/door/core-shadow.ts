@@ -8,6 +8,19 @@ import { answerText, type TickAnswer, type TickQuestion } from './tick-voucher.j
 export { CORE_ANSWER_MS, CORE_CHECK_MS, CORE_PROGRAM, CORE_RESTART_MS, CORE_SHADOW_FILE, CORE_WAIT_MS } from '../core/client.js';
 /** In charge: how it stands (`CoreState`), read by deploy/ops/charter-core-check.sh. No such file while it is not in charge. */
 export const CORE_STATE_FILE = 'core-state.json';
+/**
+ * With CHARTER_CORE_RANGES in shadow: the last tick the door's book allowed that kind 2 refuses (`RangesDiffer`), read by
+ * deploy/ops/charter-core-check.sh, which alerts on it. No such file while there has been none.
+ */
+export const CORE_RANGES_FILE = 'core-ranges.json';
+
+/** As `CORE_RANGES_FILE` says it. Times are epoch ms. */
+export interface RangesDiffer {
+  at: number;
+  /** Since the door started. */
+  count: number;
+  why: string;
+}
 const HOUR_MS = 3_600_000;
 /** Kind 1: what the door may sign for one tick. */
 const TICK = RULES[0]!;
@@ -25,6 +38,8 @@ export interface RangesCore {
   decide(host: string, q: RangeQuestion, ours: RangeAnswer): Promise<boolean>;
   /** A voucher was not signed for want of a check: in charge, the state file says so. */
   held(why: string): void;
+  /** Shadow: the book allows what kind 2 refuses (`no many`, `no order`). Written down, and alerted on. Never throws. */
+  differs(host: string, q: RangeQuestion, said: RangeAnswer): void;
 }
 
 /** CHARTER_CORE: unset or `off` (nothing runs), `shadow` (asked, and only logged), or `on` (in charge: no voucher without its yes). */
@@ -97,6 +112,8 @@ export class CoreShadow {
       inCharge?: boolean;
       /** CHARTER_CORE_RANGES. */
       ranges?: CoreMode;
+      /** CORE_RANGES_FILE, for `ranges.differs`. */
+      rangesFile?: string;
       stateFile?: string;
       waitMs?: number;
       checkMs?: number;
@@ -127,6 +144,7 @@ export class CoreShadow {
         return false;
       },
       held: (why) => this.held(why),
+      differs: (host, q, said) => this.differs(host, q, said),
     };
     this.hourly = setInterval(() => this.summary(), HOUR_MS);
     this.hourly.unref();
@@ -137,6 +155,28 @@ export class CoreShadow {
       this.checks.unref();
       check();
     }
+  }
+
+  private differCount = 0;
+
+  private differs(host: string, q: RangeQuestion, said: RangeAnswer): void {
+    try {
+      const why = `host ${host}: the door's book allows a voucher that kind 2 refuses (${rangeAnswerText(said)}, ${q.mine.length} parts for one tick)`;
+      this.differCount++;
+      this.say(`charter-door: charter-core ranges DIFFERS: ${why}`);
+      this.client.record({ kind: 'ranges_differs', rule: RANGES.name, who: host, fields: rangeFields(q).map(String), door: 'allows', rule_says: rangeAnswerText(said) });
+      if (!this.o.rangesFile) return;
+      const differ: RangesDiffer = { at: Date.now(), count: this.differCount, why };
+      writeFileSync(`${this.o.rangesFile}.tmp`, JSON.stringify(differ), { mode: 0o600 });
+      renameSync(`${this.o.rangesFile}.tmp`, this.o.rangesFile);
+    } catch (e) {
+      this.client.broke(e);
+    }
+  }
+
+  /** The program is up. */
+  get running(): boolean {
+    return this.client.running;
   }
 
   /** Whether the running program has `rule` (CoreClient.supports). */
