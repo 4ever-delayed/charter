@@ -1,4 +1,5 @@
-//! charter-core: says what the door may sign for one tick. It reads questions from its input, a line each, and
+//! charter-core: answers several kinds of question, the first number of each line saying which. Kind 1 is what the
+//! door may sign for one tick (src/rules/tick.rt). It reads questions from its input, a line each, and
 //! writes the answers to its output. It does nothing else, apart from
 //! the calls that Rattle's runtime makes to start, get memory and exit, and remembers nothing between lines.
 //!
@@ -11,13 +12,17 @@ ghost { from native.List use take };
 
 use std::io::{self, Errno};
 
+mod rules;
+
+use rules::tick::decide;
+
 const INPUT: u32 = 0;
 const OUTPUT: u32 = 1;
 
 /// The longest line that is read as a question.
-const LONGEST: usize = 160;
+const LONGEST: usize = 512;
 
-/// One question. Every amount is in micro-USDC.
+/// One question of kind 1. Every amount is in micro-USDC.
 #[derive(Clone, Copy)]
 pub struct Ask {
     id: u64,
@@ -45,26 +50,7 @@ pub enum Verdict {
     TooBig,
 }
 
-/// The rule.
-#[total]
-fn decide(ask: Ask) -> Verdict
-    ensures decides { result ≡ specs.decide ask }
-    ensures bounded { (voucher : ℕ) → result ≡ types.Sign voucher → specs.Bounded ask voucher }
-{
-    if ask.amount == 0 || ask.amount > ask.price {
-        return Verdict::Amount;
-    }
-    let booked = if ask.start < ask.unanswered { ask.unanswered } else { ask.start };
-    if ask.charged > booked {
-        return Verdict::Charged;
-    }
-    if ask.charged > u64::MAX - ask.amount {
-        return Verdict::TooBig;
-    }
-    Verdict::Sign(ask.charged + ask.amount)
-}
-
-/// Reads one line. `means` says that it takes exactly the lines that some question is written as.
+/// Reads one line of kind 1. `means` says that it takes exactly the lines that some question is written as.
 #[total]
 fn read_ask(line: &[u8]) -> Option<Ask>
     ensures reads { result ≡ specs.read_ask line.now }
@@ -85,16 +71,8 @@ fn scan(line: &[u8]) -> Option<Ask>
             done.push(n);
             last = None;
         } else if byte >= b'0' && byte <= b'9' {
-            let d = (byte - b'0') as u64;
-            match last {
-                None => last = Some(d),
-                Some(n) => {
-                    if n == 0 || n > (u64::MAX - d) / 10 {
-                        return None;
-                    }
-                    last = Some(n * 10 + d);
-                }
-            }
+            let Some(n) = longer(last, (byte - b'0') as u64) else { return None; };
+            last = Some(n);
         } else {
             return None;
         }
@@ -106,6 +84,41 @@ fn scan(line: &[u8]) -> Option<Ask>
     Some(Ask { id: done[1], price: done[2], amount: done[3], start: done[4], charged: done[5], unanswered })
 }
 
+/// A number with one more digit, `d`, at its end. None if it would have a leading zero or be over 64 bits.
+#[total]
+fn longer(last: Option<u64>, d: u64) -> Option<u64>
+    ensures { result ≡ specs.longer last d }
+{
+    match last {
+        None => Some(d),
+        Some(n) => {
+            if n == 0 || n > (u64::MAX - d) / 10 {
+                return None;
+            }
+            Some(n * 10 + d)
+        }
+    }
+}
+
+/// The first number of a line: its kind.
+#[total]
+fn kind_of(line: &[u8]) -> Option<u64>
+    ensures { result ≡ specs.kind_of line.now }
+{
+    let mut kind: Option<u64> = None;
+    for &byte in line {
+        if byte == b' ' {
+            return kind;
+        } else if byte >= b'0' && byte <= b'9' {
+            let Some(n) = longer(kind, (byte - b'0') as u64) else { return None; };
+            kind = Some(n);
+        } else {
+            return None;
+        }
+    }
+    None
+}
+
 #[total]
 fn put_number(out: &mut Vec<u8>, n: u64)
     ensures { out.new ≡ out.old ++ specs.of_natural n }
@@ -113,14 +126,39 @@ fn put_number(out: &mut Vec<u8>, n: u64)
     out.extend_from_slice(n.to_string().as_str().as_bytes());
 }
 
-/// Adds the answer to one line, which comes without its line feed.
+/// Adds the answer to one line, which comes without its line feed: its kind says which rule answers it.
 #[total]
 fn answer(line: &[u8], out: &mut Vec<u8>)
     ensures { out.new ≡ out.old ++ specs.answer line.now }
 {
-    let asked = if line.len() > LONGEST { None } else { read_ask(line) };
-    let Some(ask) = asked else {
-        out.extend_from_slice(b"1 0 no unreadable\n");
+    let kind = if line.len() > LONGEST { None } else { kind_of(line) };
+    match kind {
+        None => unreadable(out),
+        Some(kind) => {
+            if kind == 1 {
+                answer_tick(line, out);
+            } else {
+                unreadable(out);
+            }
+        }
+    }
+}
+
+/// The answer to a line that is not a question, of a kind that has no rule, or too long.
+#[total]
+fn unreadable(out: &mut Vec<u8>)
+    ensures { out.new ≡ out.old ++ specs.unread }
+{
+    out.extend_from_slice(b"1 0 no unreadable\n");
+}
+
+/// Adds the answer to a line of kind 1.
+#[total]
+fn answer_tick(line: &[u8], out: &mut Vec<u8>)
+    ensures { out.new ≡ out.old ++ specs.reply (specs.read_ask line.now) }
+{
+    let Some(ask) = read_ask(line) else {
+        unreadable(out);
         return;
     };
     out.extend_from_slice(b"1 ");
@@ -143,8 +181,8 @@ fn answer(line: &[u8], out: &mut Vec<u8>)
 #[total]
 fn take_in(held: &mut Vec<u8>, bytes: &[u8], out: &mut Vec<u8>)
     ensures {
-        (before : List ℕ) → held.old ≡ take 161 before
-          → (held.new ≡ take 161 (specs.held_after before bytes.now))
+        (before : List ℕ) → held.old ≡ take 513 before
+          → (held.new ≡ take 513 (specs.held_after before bytes.now))
             × (out.new ≡ out.old ++ specs.answers before bytes.now)
     }
 {

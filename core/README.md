@@ -1,7 +1,9 @@
 # charter-core
 
-Says what the door may sign for one tick. A small [Rattle](https://github.com/anthropics/rattle) program: the door writes a
-question on a line, and it writes the answer on a line.
+Answers several kinds of question; today one, what the door may sign for one tick. A small [Rattle](https://github.com/anthropics/rattle)
+program: a service writes a question on a line, and it writes the answer on a line. The first number of a line is its kind,
+and a kind it has no rule for is answered `1 0 no unreadable`, as is any line it cannot read or over 512 bytes.
+Services ask it through `src/core/client.ts`, whose `RULES` (`src/core/rules.ts`) lists each kind.
 
 ```
 $ printf '1 7 5000 5000 50000 50000 0\n1 8 5000 5000 50000 55000 0\n' | core/bin/charter-core
@@ -9,13 +11,14 @@ $ printf '1 7 5000 5000 50000 50000 0\n1 8 5000 5000 50000 55000 0\n' | core/bin
 1 8 no charged
 ```
 
-The numbers are: version, id, price, amount asked, charged when this tick first signed, charged now, highest voucher booked
+The numbers of kind 1 are: kind, id, price, amount asked, charged when this tick first signed, charged now, highest voucher booked
 without an answer. The second line is the theft of 2026-12-15. It runs on x86-64 Linux with AVX2 only.
 
 | Path | What it is |
 |---|---|
-| `src/main.rt` | The program and its contracts |
-| `specs/` | What the contracts mean. **To know what is promised, read these two.** `specs/Rule.antt` is the rule. |
+| `src/main.rt` | The program and its contracts: it reads a line, and its kind says which rule answers |
+| `src/rules/` | A rule for each kind, and its contracts. `tick.rt` is kind 1 |
+| `specs/` | What the contracts mean. **To know what is promised, read these two.** `specs/Tick.antt` is kind 1's rule. |
 | `proofs/` | Why it holds. Rattle checks these, so you need not. `Guarantee.antt` has worked examples. |
 | `bin/` | The proved program, and what it was built from |
 | `build.sh` | Proves it, checks that broken versions are refused, and writes `bin/` |

@@ -1,0 +1,4 @@
+//! The kinds of question, a module each. The first number of a line says which.
+
+/// Kind 1: what the door may sign for one tick.
+pub mod tick;

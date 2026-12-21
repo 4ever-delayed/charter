@@ -9,7 +9,7 @@ mod Guarantee ⦃this_target : ThisTarget⦄ where
 
 from Rattle.job.contracts use main-guarantee
 from Rattle.job.specs.Calls use Answering, Exits
-from Rattle.job.specs.Rule use Bounded, decide
+from Rattle.job.specs.Tick use Bounded, decide
 from Rattle.job.specs.Text use answer, answers
 from Rattle.job.types use Ask, Sign
 from Rattle.std.specs.Lemmas.Claims use AlwaysOfCalls, EndsOfCalls
@@ -66,6 +66,13 @@ a_leading_zero = refl
 
 another_version : answer (bytes "2 7 5000 5000 50000 50000 0") ≡ bytes "1 0 no unreadable\n"
 another_version = refl
+
+-- A kind that has no rule yet, and a kind with a leading zero.
+an_unknown_kind : answer (bytes "12 7 5000 5000 50000 50000 0") ≡ bytes "1 0 no unreadable\n"
+an_unknown_kind = refl
+
+kind_01 : answer (bytes "01 7 5000 5000 50000 50000 0") ≡ bytes "1 0 no unreadable\n"
+kind_01 = refl
 
 a_field_missing : answer (bytes "1 7 5000 5000 50000 50000") ≡ bytes "1 0 no unreadable\n"
 a_field_missing = refl

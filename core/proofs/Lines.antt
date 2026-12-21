@@ -1,6 +1,6 @@
 -- Reading the input in pieces gives the same answers as reading it at once.
 
-from Rattle.job.specs.Text use answer, answers, held_after, read_ask, reply, unread
+from Rattle.job.specs.Text use answer, answers, dispatch, held_after, unread
 from RattleGenerated.Prelude use
     Bool, List, [], cond, eqb, false, inl, inr, length, ltb, min, refl, take, true, ℕ,
     ◌++◌, ◌+◌, ◌<◌, ◌∷◌, ◌≡◌, ◌≤◌, ◌⊎◌
@@ -36,28 +36,28 @@ held_append held (byte ∷ a) b = by_end (held_append [] a b) (held_append (held
     by_end _ same false = same
 
 -- A line that is too long is refused whatever its end, so its start is enough.
-pub answer_clipped : (line : List ℕ) → answer (take 161 line) ≡ answer line
+pub answer_clipped : (line : List ℕ) → answer (take 513 line) ≡ answer line
 answer_clipped line =
-    let cases : (length line ≤ 161) ⊎ (161 < length line) = omega in
+    let cases : (length line ≤ 513) ⊎ (513 < length line) = omega in
     elim cases [
       | inl few ↦ ap answer (take_of_length-le line few)
       | inr many ↦
-          let clipped : length (take 161 line) ≡ 161 = length-take 161 line ∙ grind only many in
-          let one : ltb 160 (length (take 161 line)) ≡ true = grind only clipped in
-          let other : ltb 160 (length line) ≡ true = grind only many in
-          ap (λ (long : Bool). cond long unread (reply (read_ask (take 161 line)))) one
-          ∙ sym (ap (λ (long : Bool). cond long unread (reply (read_ask line))) other)
+          let clipped : length (take 513 line) ≡ 513 = length-take 513 line ∙ grind only many in
+          let one : ltb 512 (length (take 513 line)) ≡ true = grind only clipped in
+          let other : ltb 512 (length line) ≡ true = grind only many in
+          ap (λ (long : Bool). cond long unread (dispatch (take 513 line))) one
+          ∙ sym (ap (λ (long : Bool). cond long unread (dispatch line)) other)
     ]
 
-pub clip_more : (line : List ℕ) (byte : ℕ) → length (take 161 line) ≤ 160
-    → take 161 line ++ [ byte ] ≡ take 161 (line ++ [ byte ])
+pub clip_more : (line : List ℕ) (byte : ℕ) → length (take 513 line) ≤ 512
+    → take 513 line ++ [ byte ] ≡ take 513 (line ++ [ byte ])
 clip_more line byte few =
-    let short : length line ≤ 160 = grind only (few, length-take 161 line) in
-    ap (◌++ [ byte ]) (take_of_length-le line {i = 161} (omega only short))
-    ∙ sym (take_of_length-le (line ++ [ byte ]) {i = 161} (grind only (short, length-append line [ byte ])))
+    let short : length line ≤ 512 = grind only (few, length-take 513 line) in
+    ap (◌++ [ byte ]) (take_of_length-le line {i = 513} (omega only short))
+    ∙ sym (take_of_length-le (line ++ [ byte ]) {i = 513} (grind only (short, length-append line [ byte ])))
 
-pub clip_full : (line : List ℕ) (byte : ℕ) → 160 < length (take 161 line)
-    → take 161 line ≡ take 161 (line ++ [ byte ])
+pub clip_full : (line : List ℕ) (byte : ℕ) → 512 < length (take 513 line)
+    → take 513 line ≡ take 513 (line ++ [ byte ])
 clip_full line byte full =
-    let long : 161 ≤ length line = grind only (full, length-take 161 line) in
-    sym (take-append_of_le 161 line [ byte ] long)
+    let long : 513 ≤ length line = grind only (full, length-take 513 line) in
+    sym (take-append_of_le 513 line [ byte ] long)

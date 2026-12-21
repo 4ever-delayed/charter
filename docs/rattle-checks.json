@@ -5,7 +5,7 @@
     "state": "proved",
     "kind": 1,
     "setting": "CHARTER_CORE",
-    "spec": "core/specs/Rule.antt",
+    "spec": "core/specs/Tick.antt",
     "source": "src/door/tick-voucher.ts",
     "says": "Rattle checked this rule: given the numbers it is sent, no voucher it allows is over the larger of the start and the unanswered amount, plus the price.",
     "doesNotSay": "It does not say the door sends true numbers or obeys the answer, that the program is fast or answers at all, anything about several attempts at one tick, or that Rattle, a research preview, has no bugs."

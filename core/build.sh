@@ -63,16 +63,18 @@ refused() {
 goals() { echo "error: \`$1\` has goals that its tactic doesn't prove"; }
 
 # An edit that changes nothing still proves, so the ones below are refused for what they change.
-swap harmless src/main.rt 'if ask.charged > booked {' 'if booked < ask.charged {'
+swap harmless src/rules/tick.rt 'if ask.charged > booked {' 'if booked < ask.charged {'
 prove harmless "$work/harmless-crate" || { cat "$work/harmless.log"; die "a harmless edit was refused"; }
 echo "proved: a harmless edit"
 
-refused theft-2026-12-15 "$(goals decide)" src/main.rt 'if ask.charged > booked {' 'if ask.charged > booked && false {'
-refused one-over-the-price "$(goals decide)" src/main.rt 'ask.amount > ask.price' 'ask.amount - 1 > ask.price'
-refused signs-the-unreadable "$(goals answer)" src/main.rt 'out.extend_from_slice(b"1 0 no unreadable\n");' 'out.extend_from_slice(b"1 0 sign 1\n");'
-refused another-voucher "$(goals decide)" src/main.rt 'Verdict::Sign(ask.charged + ask.amount)' 'Verdict::Sign(ask.charged)'
-refused leading-zeros "$(goals scan)" src/main.rt 'if n == 0 || n > ' 'if n > '
+refused theft-2026-12-15 "$(goals rules-tick-decide)" src/rules/tick.rt 'if ask.charged > booked {' 'if ask.charged > booked && false {'
+refused one-over-the-price "$(goals rules-tick-decide)" src/rules/tick.rt 'ask.amount > ask.price' 'ask.amount - 1 > ask.price'
+refused signs-the-unreadable "$(goals unreadable)" src/main.rt 'out.extend_from_slice(b"1 0 no unreadable\n");' 'out.extend_from_slice(b"1 0 sign 1\n");'
+refused another-voucher "$(goals rules-tick-decide)" src/rules/tick.rt 'Verdict::Sign(ask.charged + ask.amount)' 'Verdict::Sign(ask.charged)'
+refused leading-zeros "$(goals longer)" src/main.rt 'if n == 0 || n > ' 'if n > '
 refused hides-a-failure proofs/Lib.antt src/main.rt 'Err(_) => 1,' 'Err(_) => 0,'
+# A kind 1 answer that says it is of kind 2.
+refused answers-another-kind "$(goals answer_tick)" src/main.rt 'out.extend_from_slice(b"1 ");' 'out.extend_from_slice(b"2 ");'
 refused answers-what-it-did-not-read proofs/Lib.antt src/main.rt 'buffer.split_at(count).0' 'buffer.split_at(count).1'
 # The worked examples and the written-out claim are checked too.
 refused a-false-example proofs/Guarantee.antt proofs/Guarantee.antt 'bytes "1 7 sign 55000\n"' 'bytes "1 7 sign 55001\n"'

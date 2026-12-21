@@ -1,7 +1,7 @@
 -- The lines: how a question is read and an answer is written.
 
 from Rattle.core.specs.Numbers.Decimal use digit, of_natural
-from Rattle.job.specs.Rule use decide
+from Rattle.job.specs.Tick use decide
 from Rattle.job.types use Amount, Ask, Charged, Sign, TooBig, Verdict
 from RattleGenerated.Prelude use
     List, None, Option, Some, [], cond, eqb, leb, length, ltb, ℕ, ◌&&◌, ◌*◌, ◌++◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌∷◌, ◌≡◌
@@ -81,9 +81,30 @@ abbrev pub reply : Option Ask → List ℕ
 reply None = unread
 reply (Some ask) = bytes "1 " ++ of_natural ask.id ++ 32 ∷ verdict_text (decide ask) ++ [ 10 ]
 
+-- ---- Which kind of question a line is
+
+-- Its first number, which ends at the first space. A line with no space has none.
+abbrev pub kind_from : (kind : Option ℕ) → List ℕ → Option ℕ
+kind_from _ [] = None
+kind_from kind (byte ∷ rest) =
+    cond (eqb byte 32) kind
+      (cond (leb (digit 0) byte && leb byte (digit 9))
+        (elim (longer kind (byte - digit 0)) [ None ↦ None | Some n ↦ kind_from (Some n) rest ])
+        None)
+
+abbrev pub kind_of : List ℕ → Option ℕ
+kind_of line = kind_from None line
+
+-- Each kind has its own answer. Kind 1 is the tick (specs/Tick.antt); any other kind is unreadable.
+abbrev pub dispatch : List ℕ → List ℕ
+dispatch line = elim (kind_of line) [
+  | None ↦ unread
+  | Some kind ↦ cond (eqb kind 1) (reply (read_ask line)) unread
+]
+
 -- A line without its line feed.
 abbrev pub answer : List ℕ → List ℕ
-answer line = cond (ltb 160 (length line)) unread (reply (read_ask line))
+answer line = cond (ltb 512 (length line)) unread (dispatch line)
 
 -- The answers to all that was read, in order. `held` is the start of a line whose end has not come.
 abbrev pub answers : (held : List ℕ) → List ℕ → List ℕ

@@ -2,12 +2,12 @@
 --
 -- All text is a list of ASCII bytes, and every amount is in micro-USDC.
 
-pub mod Rule
+pub mod Tick
 pub mod Text
 pub mod Calls
 
-pub from Rule use Bounded, decide
+pub from Tick use Bounded, decide
 pub from Rattle.core.specs.Numbers.Decimal use of_natural
-pub from Text use Fits, IsWritten, answer, answers, held_after, read_ask, reply, unread
+pub from Text use Fits, IsWritten, answer, answers, dispatch, held_after, kind_of, longer, read_ask, reply, unread
 pub from Calls use AllAnswered, Answering, Exits, HasFailed, IsDone, Owes, Prompt, SameInput
 pub from Rattle.std.specs.System.Io use Own, all_calls
