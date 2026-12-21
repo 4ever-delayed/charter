@@ -721,7 +721,8 @@ export function doorPayer(o: {
           // A call that ran out of time stays marked as waiting on the door, so its timeout is never the host's fault.
           if (!gone()) {
             call.onChecking?.(tick, false);
-            return;
+            // That ends the call when too little of the caller's deadline is left to send anything.
+            if (!gone()) return;
           }
           refused.notChecked = true;
           held(new Error("a deposit waited for its turn past the call's time limit"));
@@ -890,28 +891,64 @@ export function doorPayer(o: {
   };
 }
 
+/** What a paid call tells its time limit while it runs. */
+interface Clock {
+  /** The call carries a deposit: the host has `longMs` from the start instead. */
+  extend: () => void;
+  /** The door's own check begins (true) or ends (false): meanwhile the host's time stands still. */
+  checking: (on: boolean) => void;
+}
+
 /**
- * `fn` with `ms` to answer, else SendTimeoutError; its signal is aborted then, so nothing more is sent. With
- * `longer`, `hook` receives a function that, once called, lets the call run `longer.ms` from its start instead.
+ * `fn` with `ms` to answer, else SendTimeoutError; its signal is aborted then, so nothing more is sent. `paid`, for a call
+ * that pays: `hook` receives its Clock. What the door's own checks take is not the host's: they have `ms` of their own in
+ * all, and the host's limit moves on by what they took. `leftMs`, what the caller's deadline leaves, bounds everything: when
+ * a check ends with less than MIN_SEND_MS of it, the call ends as NotCheckedError and nothing is sent.
  */
-async function withTimeout<T>(ms: number, fn: (signal: AbortSignal) => Promise<T>, longer?: { ms: number; hook: (extend: () => void) => void }): Promise<T> {
+async function withTimeout<T>(ms: number, fn: (signal: AbortSignal) => Promise<T>, paid?: { longMs: number; leftMs?: number; hook: (clock: Clock) => void }): Promise<T> {
   const ac = new AbortController();
   const start = Date.now();
+  const end = paid?.leftMs === undefined ? Infinity : start + paid.leftMs;
   let timer: NodeJS.Timeout | undefined;
   let fail!: (e: Error) => void;
   const timeout = new Promise<never>((_, reject) => (fail = reject));
-  const arm = (left: number): void => {
+  /** The host's limit, what the door's checks have taken so far, and when the one running now began. */
+  let limit = ms;
+  let checked = 0;
+  let since: number | undefined;
+  let over = false;
+  const stop = (e: Error): void => {
     clearTimeout(timer);
-    timer = setTimeout(() => {
-      fail(new SendTimeoutError());
-      ac.abort();
-    }, left);
+    fail(e);
+    ac.abort();
   };
-  arm(ms);
-  longer?.hook(() => arm(Math.max(0, start + longer.ms - Date.now())));
+  const arm = (): void => {
+    clearTimeout(timer);
+    const until = since === undefined ? start + checked + limit : since + ms - checked;
+    timer = setTimeout(() => stop(new SendTimeoutError()), Math.max(0, Math.min(until, end) - Date.now()));
+  };
+  arm();
+  paid?.hook({
+    extend: () => {
+      if (over) return;
+      limit = paid.longMs;
+      arm();
+    },
+    checking: (on) => {
+      if (over || on === (since !== undefined)) return;
+      if (on) since = Date.now();
+      else {
+        checked += Date.now() - since!;
+        since = undefined;
+        if (end - Date.now() < MIN_SEND_MS) return stop(new NotCheckedError());
+      }
+      arm();
+    },
+  });
   try {
     return await Promise.race([fn(ac.signal), timeout]);
   } finally {
+    over = true;
     clearTimeout(timer);
   }
 }
@@ -969,19 +1006,21 @@ export function httpHostApi(
   const free = d.fetch ?? fetch;
   // Ticks run one at a time per host (the queue), so one flag serves the tick in flight.
   let depositing = false;
-  let extend: (() => void) | undefined;
+  let clock: Clock | undefined;
   let unanswered = false;
   /** The tick whose voucher is being checked. A call that timed out may still end after the next one began: it speaks for its own tick only. */
   let checking: TickId | undefined;
   let current: TickId = { lease: '', index: 0 };
   const paid = d.payer.paidFetch(o, price, () => {
     depositing = true;
-    extend?.();
+    clock?.extend();
   }, () => {
     unanswered = true;
   }, { tick: () => current, onChecking: (tick, on) => {
     if (on && tick === current) checking = tick;
-    if (!on && tick === checking) checking = undefined;
+    else if (!on && tick === checking) checking = undefined;
+    else return;
+    clock?.checking(on);
   } });
   let spent: Micro = 0n;
   const counted = new Set<string>();
@@ -994,9 +1033,9 @@ export function httpHostApi(
     return Math.min(timeoutMs, left);
   };
 
-  async function send(method: 'GET' | 'POST', path: string, body: unknown, f: typeof fetch, deadline?: number, longer?: (extend: () => void) => void): Promise<Answer> {
+  async function send(method: 'GET' | 'POST', path: string, body: unknown, f: typeof fetch, deadline?: number, hook?: (clock: Clock) => void): Promise<Answer> {
     const ms = budget(deadline);
-    const longMs = deadline === undefined ? depositTimeoutMs : Math.min(depositTimeoutMs, deadline - now());
+    const leftMs = deadline === undefined ? undefined : deadline - now();
     const url = new URL(base + path);
     const text = body === undefined ? '' : JSON.stringify(body);
     const auth = await signDoorRequest(d.payer.account, url.origin, method, url.pathname + url.search, text, now());
@@ -1013,7 +1052,7 @@ export function httpHostApi(
       const reason = res.status >= 400 ? settleReasonOfAnswer(res.headers.get('payment-response')) : undefined;
       if (reason !== undefined) console.error(`charter-door: host ${o.hostId} did not settle a payment on ${path}: ${reason}`);
       return { status: res.status, body: parsed, ...(reason === undefined ? {} : { reason }) };
-    }, longer && { ms: longMs, hook: longer });
+    }, hook && { longMs: depositTimeoutMs, ...(leftMs === undefined ? {} : { leftMs }), hook });
   }
 
   const call = async (method: 'GET' | 'POST', path: string, body?: unknown, deadline?: number): Promise<unknown> => {
@@ -1050,10 +1089,10 @@ export function httpHostApi(
         checking = undefined;
         current = { lease: leaseId, index };
         try {
-          a = await send('POST', `/v1/leases/${leaseId}/ticks`, { index }, paid, deadline, (x) => (extend = x));
-          extend = undefined;
+          a = await send('POST', `/v1/leases/${leaseId}/ticks`, { index }, paid, deadline, (x) => (clock = x));
+          clock = undefined;
         } catch (e) {
-          extend = undefined;
+          clock = undefined;
           // Nothing was signed for this tick now, so it cost nothing: what the record moved here was booked before (`tickVoucher`).
           if (e instanceof NotCheckedError || (e instanceof SendTimeoutError && checking)) throw new NotCheckedError();
           if (e instanceof SendTimeoutError) {

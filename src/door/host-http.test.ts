@@ -13,7 +13,7 @@ import { BatchSettlementEvmScheme, computeChannelId } from '@x402/evm/batch-sett
 import { FileClientChannelStorage } from '@x402/evm/batch-settlement/client/file-storage';
 import { privateKeyToAccount } from 'viem/accounts';
 import { signDoorRequest } from '../door-auth.js';
-import { SendTimeoutError } from '../errors.js';
+import { MIN_SEND_MS, SendTimeoutError } from '../errors.js';
 import { hostHttpApp } from '../host/http.js';
 import type { Runner } from '../host/runner.js';
 import { LeaseStore, leasePrices } from '../host/store.js';
@@ -715,11 +715,12 @@ test('I5: a tick that carries a deposit gets the longer budget, and timing out s
   };
   const t = await setup(gate);
   try {
-    const api = t.apiFor({ timeoutMs: 100, depositTimeoutMs: 400 });
+    // The short budget is ample for the 402 and the signing on a busy machine: what is measured is the hung request.
+    const api = t.apiFor({ timeoutMs: 1000, depositTimeoutMs: 2000 });
     const { leaseId } = await api.open(JOB);
     const start = Date.now();
     await assert.rejects(api.tick(leaseId, 0), (e: unknown) => e instanceof DepositTimeoutError && e instanceof SendTimeoutError);
-    assert.ok(Date.now() - start >= 350, `waited ${Date.now() - start} ms, past the 100 ms budget`);
+    assert.ok(Date.now() - start >= 1950, `waited ${Date.now() - start} ms, past the 1000 ms budget`);
     assert.equal(api.spent(), PRICE, 'it may have been paid');
   } finally {
     release();
@@ -1986,6 +1987,121 @@ test('deposit on: no yes: retry_later, host not blamed, lease running, alert rai
     server.closeAllConnections();
     server.close();
     await core.stop();
+    t.done();
+  }
+});
+
+// The door's own checks and the host's time (30 s a call in production; here a tenth of it).
+
+/** Kinds 1, 2 and 3 in charge, each answering yes after `ms`. */
+function slowYes(ms: number) {
+  const held: string[] = [];
+  const wait = (yes: boolean) => new Promise<boolean>((r) => setTimeout(() => r(yes), ms));
+  const own = { inCharge: true, ask: () => undefined, held: (why: string) => void held.push(why) };
+  const core = { ...own, signed: () => undefined, decide: (_h: string, _q: unknown, ours: object) => wait('sign' in ours) } as unknown as CoreShadow;
+  const ranges: RangesCore = { ...own, differs: () => undefined, decide: (_h, _q, ours) => wait('take' in ours) };
+  const deposits: DepositCore = { ...own, decide: (_h, _q, ours) => wait('give' in ours) };
+  return { core, ranges, deposits, held };
+}
+/** `gate`, its answer to a paid request `ms` late. */
+const lateHost = (gate: Gate, ms: number): Gate => async (req, res, next) => {
+  if (req.get('payment-signature')) await new Promise((r) => setTimeout(r, ms).unref());
+  return gate(req, res, next);
+};
+
+test('in charge: the door\'s own checks are not taken from the host\'s time: each kind answers after 2.9 s, an honest host after 25 s (a tenth of each)', async () => {
+  const g = ledgerGate(() => ({ do: 'settle' }));
+  const t = await setup(lateHost(g.gate, 2500));
+  const { held, ...cores } = slowYes(290);
+  try {
+    const api = t.apiFor({ timeoutMs: 3000, depositTimeoutMs: 3000, payer: t.payerFor({ depositFor: ruledDeposit(), ...cores }) });
+    const leaseId = await opened(api);
+    // A first deposit: kinds 1, 3 and 2, 870 ms. Then a voucher alone: kinds 1 and 2, 580 ms.
+    for (const [index, checks] of [[0, 870], [1, 580]] as const) {
+      const at = Date.now();
+      assert.equal((await api.tick(leaseId, index)).paidIntervals, index + 1);
+      assert.ok(Date.now() - at >= 2500 + checks - 20, 'the checks and the host together took longer than the host\'s limit');
+    }
+    assert.equal(api.spent(), PRICE * 2n, 'what was paid, and nothing booked as perhaps paid');
+    assert.deepEqual(held, []);
+  } finally {
+    t.done();
+  }
+});
+
+test('in charge: a host that does not answer still gets its own limit and no more, and is blamed', async () => {
+  const g = ledgerGate(() => ({ do: 'settle' }));
+  const t = await setup(lateHost(g.gate, 20_000));
+  const { held, ...cores } = slowYes(200);
+  try {
+    const api = t.apiFor({ timeoutMs: 800, depositTimeoutMs: 800, payer: t.payerFor({ depositFor: ruledDeposit(), ...cores }) });
+    const leaseId = await opened(api);
+    const at = Date.now();
+    await assert.rejects(api.tick(leaseId, 0), SendTimeoutError);
+    const took = Date.now() - at;
+    assert.ok(took >= 1350 && took < 4000, `took ${took} ms: 600 of checks and 800 of the host's`);
+    assert.equal(api.spent(), PRICE, 'it may have been paid');
+  } finally {
+    t.done();
+  }
+});
+
+test('in charge: checks that leave less than MIN_SEND_MS of the caller\'s deadline send nothing, as the door\'s own wait', async () => {
+  const g = ledgerGate(() => ({ do: 'settle' }));
+  for (const kind of ['core', 'ranges', 'deposits'] as const) {
+    const t = await setup(g.gate);
+    const { held, ...cores } = slowYes(400);
+    try {
+      const api = t.apiFor({ payer: t.payerFor({ depositFor: ruledDeposit(), [kind]: cores[kind] }) });
+      const leaseId = await opened(api);
+      const at = Date.now();
+      await assert.rejects(api.tick(leaseId, 0, { deadline: T0 + MIN_SEND_MS + 300 }), NotCheckedError, kind);
+      assert.ok(Date.now() - at < 2000, kind);
+      await new Promise((r) => setTimeout(r, 50));
+      assert.equal(api.spent(), 0n, kind);
+      assert.deepEqual(g.vouchers, [], `${kind}: nothing was sent, then or later`);
+      assert.ok(held.some((w) => /ran out of time/.test(w)), `${kind}: ${held.join('; ')}`);
+      assert.equal((await api.tick(leaseId, 0, { deadline: T0 + 60_000 })).paidIntervals, 1, `${kind}: the same tick is paid with time enough`);
+      g.vouchers.length = 0;
+    } finally {
+      t.done();
+    }
+  }
+});
+
+test('in charge: the caller\'s deadline still ends a call whose host does not answer after slow checks', async () => {
+  const g = ledgerGate(() => ({ do: 'settle' }));
+  const t = await setup(lateHost(g.gate, 20_000));
+  const { held, ...cores } = slowYes(100);
+  try {
+    const api = t.apiFor({ payer: t.payerFor({ depositFor: ruledDeposit(), ...cores }) });
+    const leaseId = await opened(api);
+    const at = Date.now();
+    await assert.rejects(api.tick(leaseId, 0, { deadline: T0 + MIN_SEND_MS + 1000 }), SendTimeoutError);
+    const took = Date.now() - at;
+    assert.ok(took >= 5900 && took < 8000, `took ${took} ms`);
+    assert.deepEqual(held, []);
+  } finally {
+    t.done();
+  }
+});
+
+test('deposit on: a CapitalCapError raised inside the turn releases it: the next deposit proceeds', async () => {
+  const g = ledgerGate(() => ({ do: 'settle' }));
+  const { t, ids } = await fiveHosts(g.gate);
+  const deposits: DepositCore = { inCharge: true, ask: () => undefined, held: () => undefined, decide: async (_h, _q, ours) => 'give' in ours };
+  // Less than the channel needs: not `over_cap`, so it is refused only once the deposit is sized, in its turn.
+  let gives = 1n;
+  const depositFor: DepositFor = Object.assign(() => gives, { ruling: () => ({ question: { deposit: gives, cap: 1_000_000n, tier: 0n, locked: 0n }, answer: { give: gives } }) });
+  try {
+    const payer = t.payerFor({ depositFor, deposits });
+    const [a, b] = ids.map((hostId) => t.apiFor({ payer, hostId, timeoutMs: 2000 }));
+    const lease = await leaseOn(a!);
+    await assert.rejects(a!.tick(lease, 0), CapitalCapError);
+    gives = 300_000n;
+    assert.equal((await b!.tick(await leaseOn(b!), 0)).paidIntervals, 1, 'another host\'s');
+    assert.equal((await a!.tick(lease, 0)).paidIntervals, 1, 'and the same host\'s');
+  } finally {
     t.done();
   }
 });
