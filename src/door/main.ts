@@ -17,6 +17,7 @@ import { checkReferralFund, doorFunding, referralConfig, parseSweepKeep, parseCd
 import { fetchHostOffer, listedOffers } from './host-offers.js';
 import { DEPOSIT_TICK_TIMEOUT_MS, doorPayer, httpHostApi, type DoorPayer, type ReadContract } from './host-http.js';
 import { HostQueue } from './host-queue.js';
+import { CORE_SHADOW_FILE, coreMode, CoreShadow } from './core-shadow.js';
 import { capitalAllocator, hostFundingWaiting, HOSTS_FILE, HostRegistry, leasesTicking, startChannelReaper } from './hosts.js';
 import { DoorLedger, LEDGER_FILE, offerOfSnapshot } from './ledger.js';
 import { guardedPass } from './pass-guard.js';
@@ -210,8 +211,11 @@ async function main(): Promise<void> {
   const key = payerKey(env);
   // Unset: no opt-in code is served (the X account is not up, or Drew turned naming off).
   const socialHandle = parseXHandle(env.CHARTER_SOCIAL_X_HANDLE, 'CHARTER_SOCIAL_X_HANDLE');
+  // Shadow: charter-core is asked what the door may sign, and its answer is only written down (docs/ops.md).
+  const core = coreMode(env.CHARTER_CORE) === 'shadow' ? new CoreShadow({ file: join(dataDir, CORE_SHADOW_FILE) }) : undefined;
   const payer = doorPayer({
     key,
+    ...(core ? { core } : {}),
     channelDir: env.CHARTER_HOST_CHANNEL_DIR?.trim() || join(dataDir, 'host-channels'),
     depositFor,
     atRisk: locked,
@@ -403,6 +407,7 @@ async function main(): Promise<void> {
       stopProbes();
       stopReaper();
       void claims.stop();
+      void core?.stop();
       server.close();
       resolve();
     };

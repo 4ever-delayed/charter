@@ -1,0 +1,33 @@
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from Rattle.job.crate.given use scan-given, serve-given, take_in-given, write_all-given
+from Rattle.job.specs use AllAnswered, Owes, Prompt, SameInput, answers, held_after
+from Rattle.job.specs.Text use Seen, see_all
+from Rattle.std.specs.System.Io use bytes_in
+from RattleGenerated.Prelude use List, None, [], length, take, ℕ, ◌++◌, ◌≡◌
+
+abbrev pub scan {𝓁} : scan-given {𝓁, _}
+scan = record {
+  loop-byte = λ now. see_all now.done now.last now.byte-iterator ≡ see_all [] None now.args.line.now;
+}
+
+abbrev pub take_in {𝓁} : take_in-given {𝓁, _}
+take_in = record {
+  loop-byte = λ now. (before : List ℕ) → now.args.held.old ≡ take 161 before
+      → (so_far : List ℕ) × (now.held.old ≡ take 161 so_far)
+        × (held_after so_far now.byte-iterator ≡ held_after before now.bytes.now)
+        × (now.out.old ++ answers so_far now.byte-iterator ≡ now.args.out.old ++ answers before now.bytes.now);
+}
+
+abbrev pub write_all {𝓁} : write_all-given {𝓁, _}
+write_all = record {
+  loop-bytes = λ now. Owes now.io.now now.bytes.now × Prompt now.io.now × SameInput now.io.old now.io.now;
+}
+
+abbrev pub serve {𝓁} : serve-given {𝓁, _}
+serve = record {
+  loop-count = λ now. AllAnswered now.io.now × Prompt now.io.now
+      × (length now.buffer ≡ 4096)
+      × (now.held ≡ take 161 (held_after [] (bytes_in 0 now.io.now)));
+}

@@ -1,0 +1,91 @@
+#!/usr/bin/env bash
+# Proves charter-core, checks that broken versions of it are refused, and writes bin/. Run it on the Rattle server,
+# from a copy of this folder (README.md):
+#
+#   core/build.sh
+#
+# It proves inside the image charter-job-rattle (deploy/rattle/build-image.sh), with no network.
+set -euo pipefail
+cd "$(dirname "$0")"
+
+# The compiler that is allowed to build this. Move both together, with deploy/rattle/build-compiler.sh.
+RATTLE=3237c1496bb7566637d2bacf51c67d8c984d4e56
+COMPILER=f33002fbf311d44a0c1d4df229dbcbed5bdb06e401a992fb12f615fdc35747e0
+image=${CHARTER_RATTLE_IMAGE:-charter-job-rattle}
+
+die() { echo "core/build: $*" >&2; exit 1; }
+work=$(mktemp -d); trap 'rm -rf "$work"' EXIT
+
+compiler=$(docker run --rm --network none --entrypoint sha256sum "$image" /opt/rattle/root/rattle | cut -d' ' -f1)
+[ "$compiler" = "$COMPILER" ] || die "the image has another compiler: $compiler"
+
+# prove <name> <crate>: Rattle's report in $work/<name>.log, the program in $work/<name>/program.
+prove() {
+  mkdir -p "$work/$1"
+  chmod 755 "$work"; chmod 777 "$work/$1"
+  docker run --rm --name "charter-core-$1" --network none --memory 4g --cpus 4 \
+    -v "$2:/crate:ro" -v "$work/$1:/out" --entrypoint python3 "$image" \
+    /opt/rattle/driver /crate prove /out >"$work/$1.log" 2>&1
+}
+
+copy() { mkdir -p "$1"; cp -R src specs proofs "$1/"; chmod -R a+rX "$1"; }
+
+copy "$work/crate"
+prove good "$work/crate" || { cat "$work/good.log"; die "the proof failed"; }
+[ ! -s "$work/good/axioms" ] || die "the proof uses axioms"
+echo "proved"
+prove again "$work/crate"
+cmp "$work/good/program" "$work/again/program" || die "two builds differ"
+echo "two builds are the same"
+
+# swap <name> <file> <old> <new>: that file with one piece of text replaced, which must be there exactly once.
+swap() {
+  copy "$work/$1-crate"
+  python3 - "$work/$1-crate/$2" "$3" "$4" <<'PY'
+import sys
+path, old, new = sys.argv[1:]
+text = open(path, encoding='utf-8').read()
+if text.count(old) != 1:
+    sys.exit(f'{text.count(old)} places have: {old}')
+open(path, 'w', encoding='utf-8').write(text.replace(old, new))
+PY
+}
+
+# refused <name> <what the report must say> <file> <old> <new>: the change must fail for that reason, and give no program.
+refused() {
+  swap "$1" "$3" "$4" "$5"
+  if prove "$1" "$work/$1-crate"; then die "$1 was proved"; fi
+  [ ! -e "$work/$1/program" ] || die "$1 left a program"
+  grep -qF -- "$2" "$work/$1.log" || { cat "$work/$1.log"; die "$1 was refused, but its report does not say: $2"; }
+  echo "refused: $1"
+}
+
+goals() { echo "error: \`$1\` has goals that its tactic doesn't prove"; }
+
+# An edit that changes nothing still proves, so the ones below are refused for what they change.
+swap harmless src/main.rt 'if ask.charged > booked {' 'if booked < ask.charged {'
+prove harmless "$work/harmless-crate" || { cat "$work/harmless.log"; die "a harmless edit was refused"; }
+echo "proved: a harmless edit"
+
+refused theft-2026-12-15 "$(goals decide)" src/main.rt 'if ask.charged > booked {' 'if ask.charged > booked && false {'
+refused one-over-the-price "$(goals decide)" src/main.rt 'ask.amount > ask.price' 'ask.amount - 1 > ask.price'
+refused signs-the-unreadable "$(goals answer)" src/main.rt 'out.extend_from_slice(b"1 0 no unreadable\n");' 'out.extend_from_slice(b"1 0 sign 1\n");'
+refused another-voucher "$(goals decide)" src/main.rt 'Verdict::Sign(ask.charged + ask.amount)' 'Verdict::Sign(ask.charged)'
+refused leading-zeros "$(goals scan)" src/main.rt 'if n == 0 || n > ' 'if n > '
+refused hides-a-failure proofs/Lib.antt src/main.rt 'Err(_) => 1,' 'Err(_) => 0,'
+refused answers-what-it-did-not-read proofs/Lib.antt src/main.rt 'buffer.split_at(count).0' 'buffer.split_at(count).1'
+# The worked examples and the written-out claim are checked too.
+refused a-false-example proofs/Guarantee.antt proofs/Guarantee.antt 'bytes "1 7 sign 55000\n"' 'bytes "1 7 sign 55001\n"'
+
+mkdir -p bin
+install -m 755 "$work/good/program" bin/charter-core
+# src/door/core-shadow.test.ts checks this file against the source and the program.
+cat >bin/built.json <<JSON
+{
+  "rattle": "$RATTLE",
+  "compiler": "$compiler",
+  "source": "$(find src specs proofs -type f | LC_ALL=C sort | xargs sha256sum | sha256sum | cut -d' ' -f1)",
+  "program": "$(sha256sum bin/charter-core | cut -d' ' -f1)"
+}
+JSON
+cat bin/built.json
