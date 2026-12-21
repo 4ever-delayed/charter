@@ -13,7 +13,7 @@ change (the toon2 host, the door's Solana channel, the payer service) and stay a
 | what | where | schedule | alerts |
 | --- | --- | --- | --- |
 | door canary + daily spend + host channel + grant fund + homes' outside SSH (`charter-ops-check.sh`) | the Hetzner box, `charter-ops.timer` | every 5 min | Telegram DM to Drew from the Edison bot, once down, once back |
-| charter-core, in charge (key `core`) and its differences in shadow (key `core-shadow`) (`charter-core-check.sh`) | the Hetzner box, `charter-core-watch.service` | every 15 s | Telegram DM to Drew, once down, once back, for each key on its own |
+| charter-core, in charge: not answering (key `core`), something held back (key `core-held`); in shadow: a difference, or no answers (key `core-shadow`) (`charter-core-check.sh`) | the Hetzner box, `charter-core-watch.service` | every 15 s | Telegram DM to Drew, once down, once back, for each key on its own |
 | door data backup (`charter-backup-pull.sh`) | the Air, launchd `com.drew.charter-backup` | nightly 03:40 Air local | none yet: `~/charter-backups/pull.log` records each run |
 | the first host (`charter-host`) | hel1 since the open-hosts cut-over, registered like any host (the `toon2` VM on the Air before) | always on | the canary sees its offer vanish |
 | the grant fund (`charter-fund`, container) | the Hetzner box, beside `charter-door` | loop, one cycle every 60 s | `charter-fund-check.sh`, in the 5 minute check |
@@ -1212,8 +1212,10 @@ sed -i 's/^CHARTER_CORE=.*/CHARTER_CORE=shadow/' /root/charter-door/door.env
 docker compose -f /opt/charter/deploy/door/docker-compose.yml up -d --no-build charter-door
 ```
 
-**The alert.** "Charter core: the door's payments" comes within about 15 s of a payment that was not signed or sent, and within about a
-minute when the program stays down. One recovery message follows, ten minutes after the last payment held back.
+**The alerts.** Two, each with its own key, so a noisy one never hides the other. "Charter core: the door's payments held back" (key
+`core-held`) comes within about 15 s of a payment that was not signed or sent; its recovery follows ten minutes after the last one held
+back. "Charter core: the door's payments" (key `core`) comes within about a minute when the program stays down, and recovers once it
+answers. `core-held` is one key for every kind: its message names the last thing held back, and `data/core-shadow.jsonl` has them all.
 
 - `no answer`, or `no right answer`: the program does not run or is too slow. `docker logs --since 10m charter-door | grep charter-core`.
 - A host id and an error of the disk or the chain (`ticks.json`, an RPC): the door's own record could not be read, so nothing is signed for
@@ -1232,6 +1234,21 @@ runs more random hostile hosts; run several ranges side by side.
 `ticks.json` beside each host's channel records says which tick each voucher was for. Never delete it: without it a host can be
 paid twice for a tick it failed. If it cannot be read, nothing is signed for that host.
 
+### At start, and a shadow period that counts
+
+A setting that is `on` and ahead of the program stops its service at start, before anything is paid (a host is the exception, "Kind 10"
+below). A setting in `shadow` never stops a service: when the program does not answer that kind within about 3 s, or is older than the
+kind, the service logs `charter-core in shadow: kind <n> ... is not compared`, writes it to `core-differs.json` (so the `-shadow` key
+alerts, "charter-core in shadow gives ... no answer"), goes on by its own rules, and tries again every minute. The alert stands until the
+program answers; from then on it is compared.
+
+The door, the fund, the biller and a host each log one line an hour, `charter-core (<setting> <mode>) since start: <n> asked, <n> the
+same, <n> different, <n> unanswered, ...`, and record it as `"kind":"summary"`. In the fund, the biller and a host, a kind in shadow that
+was asked during the hour and got no answer at all is written to `core-differs.json` too, and alerts.
+
+**A shadow period counts only if "the same" is above 0**, for each kind (`jq` over `core-shadow.jsonl`: `"kind":"answer"` with that
+`rule`). No difference and no alert is not enough: a kind that was never asked has shown nothing.
+
 ### Kind 2: one price per tick (`CHARTER_CORE_RANGES`)
 
 The door's book in `ticks.json` decides whether one more voucher keeps a tick at one price over all of a host's channels.
@@ -1242,14 +1259,14 @@ parts out of order (`no many`, `no order`).
   asks `charter-core` and writes both answers to `core-shadow.jsonl` as `"rule":"ranges"`. A tick the book allows that kind 2
   refuses is written there as `"kind":"ranges_differs"` and to `core-differs.json`, and `charter-core-check.sh` alerts on it
   under its own key `core-shadow` ("charter-core in shadow differs from the door") for ten minutes. A difference in shadow never
-  mutes an alert of the in-charge checks (key `core`), nor the other way round. Do not set `on` until each such line is understood.
+  mutes an alert of the in-charge checks (keys `core` and `core-held`), nor the other way round. Do not set `on` until each such line is understood.
 - **`on`:** the book decides by kind 2, and a voucher is written down as its tick's, and signed, only on the program's yes to the
   door's own `take`. No answer, a refusal or another number signs nothing, blames no host, and the renter gets 503 `retry_later`,
   also when the call runs out of time while it waits. `no many` or `no order` is the door's own record, not the host's doing: the
   same 503, no blame, the lease is not stopped, and it alerts through `core-state.json` ("a payment was not signed"). The renter
   gets 503 until the book is mended: mend `ticks.json` from the backup, never delete it.
 
-A program without kind 2 stops the door at start with `CHARTER_CORE_RANGES needs a newer charter-core`, and one that does not start
+With `on`, a program without kind 2 stops the door at start with `CHARTER_CORE_RANGES needs a newer charter-core`, and one that does not start
 with `CHARTER_CORE_RANGES: charter-core did not start`. The undo is the setting: remove it, or set `shadow`, and recreate the door.
 
 **Checked so far (2026-12-21, x86-64 Linux, the real program).** 4,000 random hostile hosts with restarts (seeds 1 to 4000 of
@@ -1283,7 +1300,7 @@ the same question as kind 3. An unknown or dropped host gets nothing and is not 
   deposits is closed. Off and in shadow nothing waits, as before: the short window between sizing a deposit and booking it
   (the signing and a few file writes) is still there, as it always was.
 
-A program without kind 3 stops the door at start with `CHARTER_CORE_DEPOSIT needs a newer charter-core`. The undo is the
+With `on`, a program without kind 3 stops the door at start with `CHARTER_CORE_DEPOSIT needs a newer charter-core`. The undo is the
 setting: remove it, or set `shadow`, and recreate the door.
 
 **Checked so far (2026-12-21, x86-64 Linux, the real program).** 200,000 random questions of kind 3 answered as
@@ -1313,8 +1330,12 @@ answer `ok`, `no cap` or `no too_big` for the day's total so far, this loss and 
   blamed. What it may have cost counts as the door's own unpaid spend (`DAILY_UNPAID_CAP`) and is not credited back if the
   deposit lapses. The renter gets 502 `host_timeout` and the lease stops, as before. It alerts through `core-state.json`
   ("a deposit timeout was not booked as the door's own wait").
+  **While the program is down** every first deposit timeout is therefore plain door spend: `CHARTER_DEPOSIT_TIMEOUT_DAILY_CAP`
+  does not count it, and neither does the host's daily loss budget, so a host whose deposits keep timing out is not hidden for
+  it. Only the door's daily cap on unpaid spend (`DAILY_UNPAID_CAP`) bounds the outage. If `core` alerts while deposits are
+  timing out, set `CHARTER_CORE_TIMEOUT` back to `shadow`.
 
-A program without kind 4 stops the door at start with `CHARTER_CORE_TIMEOUT needs a newer charter-core`. The undo is the
+With `on`, a program without kind 4 stops the door at start with `CHARTER_CORE_TIMEOUT needs a newer charter-core`. The undo is the
 setting: remove it, or set `shadow`, and recreate the door.
 
 **Checked so far (2026-12-21, x86-64 Linux, the real program).** 200,000 random questions of kind 4 answered as `timeoutOk`
@@ -1350,16 +1371,16 @@ hours itself and sends one total. Each answers `ok`, `no cap`, `no input` or `no
   does not end the grant, even one that has re-opened before, and the re-open after it, once the program answers, is not
   counted as the grant's one re-open. A close with no held tick ends a re-opened grant as before.
   **What still runs:** an approved grant that has not opened expires `WAIT_MS` (14 days) after its approval, outage or not.
-  An outage that long will have had the `core` problem, and `fund-core` once its unit is installed, firing the whole time.
+  An outage that long will have had the `core` problem, and `fund-core` and `fund-core-held` once their unit is installed, firing the whole time.
 
-A program without kinds 5 and 6 stops the fund at start with `CHARTER_CORE_GRANT needs a newer charter-core`, and one that
+With `on`, a program without kinds 5 and 6 stops the fund at start with `CHARTER_CORE_GRANT needs a newer charter-core`, and one that
 does not start with `CHARTER_CORE_GRANT: charter-core did not start`. The undo is the setting: remove it from `fund.env`,
 or set `shadow`, and recreate `charter-fund`.
 
 **The watch (not installed).** `charter-core-check.sh` reads the fund's folder when told to:
 `CHARTER_CORE_KEY=fund-core charter-core-check.sh` (the folder defaults to `/root/charter-fund/data`; `CHARTER_CORE_DATA`
-names another). It alerts under `fund-core` (in charge) and `fund-core-shadow` (a difference in shadow), never under the
-door's keys. Before `CHARTER_CORE_GRANT` is set to `shadow` on the box, install its unit by hand:
+names another). It alerts under `fund-core` (in charge, not answering), `fund-core-held` (something held back) and
+`fund-core-shadow` (a difference, or no answers, in shadow), never under the door's keys. Before `CHARTER_CORE_GRANT` is set to `shadow` on the box, install its unit by hand:
 
 ```sh
 install -m 644 /opt/charter/deploy/ops/charter-fund-core-watch.service /etc/systemd/system/
@@ -1401,14 +1422,14 @@ answer.
   (`src/allow/biller.ts`, `reopen` through `haveCredit`); no close is counted against the allowance.
   **What still runs:** an allowance whose home's lease stays closed ends as `home_gone` `LAPSE_END_MS` (7 days) after the
   biller first saw it closed, outage or not; if the re-open waits on a pull the program will not answer, that can happen.
-  An outage that long will have had the `core` problem, and `allow-core` once its unit is installed, firing the whole time.
+  An outage that long will have had the `core` problem, and `allow-core` and `allow-core-held` once their unit is installed, firing the whole time.
 
-A program without kind 7 stops the biller at start with `CHARTER_CORE_PULL needs a newer charter-core`, and one that does
+With `on`, a program without kind 7 stops the biller at start with `CHARTER_CORE_PULL needs a newer charter-core`, and one that does
 not start with `CHARTER_CORE_PULL: charter-core did not start`. The undo is the setting: remove it from `allow.env`, or set
 `shadow`, and recreate `charter-allow`.
 
 **The watch (not installed).** `CHARTER_CORE_KEY=allow-core charter-core-check.sh` reads `/root/charter-allow/data` and
-alerts under `allow-core` and `allow-core-shadow`. Before `CHARTER_CORE_PULL` is set to `shadow` on the box, install its
+alerts under `allow-core`, `allow-core-held` and `allow-core-shadow`. Before `CHARTER_CORE_PULL` is set to `shadow` on the box, install its
 unit by hand:
 
 ```sh
@@ -1446,7 +1467,7 @@ as kind 8: `pay <amount>`, `no min` or `no short`. A cap lowered during the day 
   gave no yes to ...; still owed, tried again next run`; `core-state.json` says "a referral payout was not sent". The next
   run (the next sweep, a day later, or a restart) asks again. The door's own `no min` and `no short` ask nothing, as before.
 
-A program without kind 8 stops the door at start with `CHARTER_CORE_REFERRAL needs a newer charter-core`. The undo is the
+With `on`, a program without kind 8 stops the door at start with `CHARTER_CORE_REFERRAL needs a newer charter-core`. The undo is the
 setting: remove it, or set `shadow`, and recreate the door.
 
 **Checked so far (2026-12-21, x86-64 Linux, the real program).** 200,000 random questions of kind 8 answered as
@@ -1479,7 +1500,7 @@ and the question asked between computing the amount and the transfer.
   the door's wallet, which also funds host channels; the next sweep, a day later or at a restart, asks again. A sweep of
   nothing asks nothing.
 
-A program without kind 9 stops the door at start with `CHARTER_CORE_SWEEP needs a newer charter-core`. The undo is the
+With `on`, a program without kind 9 stops the door at start with `CHARTER_CORE_SWEEP needs a newer charter-core`. The undo is the
 setting: remove it, or set `shadow`, and recreate the door.
 
 **Checked so far (2026-12-21, x86-64 Linux, the real program).** 200,000 random questions of kind 9 answered as
@@ -1524,15 +1545,18 @@ tick, and a "no" costs the renter nothing.
   **With `CHARTER_CORE_PAID=on`, a program that is down makes this host fail ticks, so the door will treat it as a failing
   host until the program is back.** Its homes then run out of paid time and close as any home whose ticks fail.
 
-**A machine that cannot run the program.** At start the host asks kind 10's known question. A host with no answer (a CPU
-without AVX2, a machine that is not x86-64 Linux, or a binary without kind 10) logs `charter-core cannot answer kind 10 on
-this machine ... CHARTER_CORE_PAID=<mode> is not used` and runs as with the setting off, its offer unchanged. This is the
-one setting ahead of the program that does not stop its process. Any value but `off`, `shadow` or `on` stops the host.
+**A machine that cannot run the program.** At start the host asks kind 10's known question, up to three times of about 3 s.
+With `on`, a host with no answer (a CPU without AVX2, a machine that is not x86-64 Linux, or a binary without kind 10) logs
+`ERROR: charter-core cannot answer kind 10 on this machine ... CHARTER_CORE_PAID=on is not used`, runs as with the setting off,
+its offer unchanged, until it is restarted, and leaves `notUsed` in `core-state.json`: `charter-core-check.sh` then fails under
+`host-core` ("CHARTER_CORE_PAID is on but the host runs without charter-core") until the setting is changed or a restart finds the
+program well. This is the one setting ahead of the program that does not stop its process. In `shadow` the host goes on asking,
+as every service does. Any value but `off`, `shadow` or `on` stops the host.
 
 The undo is the setting: remove it from `~/.config/charter/env`, or set `shadow`, then `systemctl --user restart charter-host`.
 
 **The watch (not installed).** `CHARTER_CORE_KEY=host-core charter-core-check.sh` reads `$CHARTER_DATA_DIR` (or
-`~/.local/share/charter`) and alerts under `host-core` and `host-core-shadow`. Before `CHARTER_CORE_PAID` is set to `shadow`
+`~/.local/share/charter`) and alerts under `host-core`, `host-core-held` and `host-core-shadow`. Before `CHARTER_CORE_PAID` is set to `shadow`
 on a host, install `deploy/host/charter-host-core-watch.service` as the host user (its first lines say how).
 
 **Checked so far (2026-12-21, x86-64 Linux, the real program).** 200,000 random questions of kind 10 answered as

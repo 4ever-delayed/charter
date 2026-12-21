@@ -169,47 +169,47 @@ test('a 513-byte line is not sent and counts as lost', async () => {
   }
 });
 
-test('a setting ahead of the binary stops the process', async () => {
+test('a setting that is `on` ahead of the binary stops the process', async () => {
   const { core } = client(nodeProgram(KIND_1_ONLY));
   try {
     await requireRules(core, { CHARTER_CORE: 'on' });
     await requireRules(core, { CHARTER_CORE_RANGES: 'off' });
-    for (const mode of ['shadow', 'on']) await assert.rejects(requireRules(core, { CHARTER_CORE_RANGES: mode }), /^Error: CHARTER_CORE_RANGES needs a newer charter-core$/);
+    await assert.rejects(requireRules(core, { CHARTER_CORE_RANGES: 'on' }), /^Error: CHARTER_CORE_RANGES needs a newer charter-core$/);
   } finally {
     core.stop();
   }
   const two = client(nodeProgram(KIND_2_ONLY));
   try {
     await requireRules(two.core, { CHARTER_CORE_RANGES: 'on', CHARTER_CORE_DEPOSIT: 'off' });
-    for (const mode of ['shadow', 'on']) await assert.rejects(requireRules(two.core, { CHARTER_CORE_RANGES: 'on', CHARTER_CORE_DEPOSIT: mode }), /^Error: CHARTER_CORE_DEPOSIT needs a newer charter-core$/);
+    await assert.rejects(requireRules(two.core, { CHARTER_CORE_RANGES: 'on', CHARTER_CORE_DEPOSIT: 'on' }), /^Error: CHARTER_CORE_DEPOSIT needs a newer charter-core$/);
   } finally {
     two.core.stop();
   }
   const three = client(nodeProgram(KIND_3_ONLY));
   try {
     await requireRules(three.core, { CHARTER_CORE_DEPOSIT: 'on', CHARTER_CORE_TIMEOUT: 'off' });
-    for (const mode of ['shadow', 'on']) await assert.rejects(requireRules(three.core, { CHARTER_CORE_TIMEOUT: mode }), /^Error: CHARTER_CORE_TIMEOUT needs a newer charter-core$/);
+    await assert.rejects(requireRules(three.core, { CHARTER_CORE_TIMEOUT: 'on' }), /^Error: CHARTER_CORE_TIMEOUT needs a newer charter-core$/);
   } finally {
     three.core.stop();
   }
   const seven = client(nodeProgram(KIND_7_ONLY));
   try {
     await requireRules(seven.core, { CHARTER_CORE_TIMEOUT: 'on', CHARTER_CORE_PULL: 'on', CHARTER_CORE_REFERRAL: 'off' });
-    for (const mode of ['shadow', 'on']) await assert.rejects(requireRules(seven.core, { CHARTER_CORE_REFERRAL: mode }), /^Error: CHARTER_CORE_REFERRAL needs a newer charter-core$/);
+    await assert.rejects(requireRules(seven.core, { CHARTER_CORE_REFERRAL: 'on' }), /^Error: CHARTER_CORE_REFERRAL needs a newer charter-core$/);
   } finally {
     seven.core.stop();
   }
   const eight = client(nodeProgram(KIND_8_ONLY));
   try {
     await requireRules(eight.core, { CHARTER_CORE_REFERRAL: 'on', CHARTER_CORE_SWEEP: 'off' });
-    for (const mode of ['shadow', 'on']) await assert.rejects(requireRules(eight.core, { CHARTER_CORE_SWEEP: mode }), /^Error: CHARTER_CORE_SWEEP needs a newer charter-core$/);
+    await assert.rejects(requireRules(eight.core, { CHARTER_CORE_SWEEP: 'on' }), /^Error: CHARTER_CORE_SWEEP needs a newer charter-core$/);
   } finally {
     eight.core.stop();
   }
   const nine = client(nodeProgram(KIND_9_ONLY));
   try {
     await requireRules(nine.core, { CHARTER_CORE_SWEEP: 'on', CHARTER_CORE_PAID: 'off' });
-    for (const mode of ['shadow', 'on']) await assert.rejects(requireRules(nine.core, { CHARTER_CORE_PAID: mode }), /^Error: CHARTER_CORE_PAID needs a newer charter-core$/);
+    await assert.rejects(requireRules(nine.core, { CHARTER_CORE_PAID: 'on' }), /^Error: CHARTER_CORE_PAID needs a newer charter-core$/);
   } finally {
     nine.core.stop();
   }
@@ -221,10 +221,47 @@ test('a setting ahead of the binary stops the process', async () => {
   }
 });
 
-test('a program that did not start stops the process too, and says so', async () => {
+test('a program that did not start stops a process whose setting is `on` too, and says so', async () => {
   const { core } = client({ program: '/no/such/charter-core', args: [], waitMs: 200 });
   try {
-    await assert.rejects(requireRules(core, { CHARTER_CORE_RANGES: 'shadow' }), /^Error: CHARTER_CORE_RANGES: charter-core did not start$/);
+    await assert.rejects(requireRules(core, { CHARTER_CORE_RANGES: 'on' }), /^Error: CHARTER_CORE_RANGES: charter-core did not start$/);
+  } finally {
+    core.stop();
+  }
+});
+
+/** A program whose first answer comes `ms` after it starts, as one read from a cold disk. */
+const slowStart = (ms: number) => FAKE_CORE.replace('/*heard*/', `if (!globalThis.up) return void setTimeout(() => { globalThis.up = true; globalThis.again(l); }, ${ms});`).replace(".on('line', (l) =>", ".on('line', globalThis.again = (l) =>");
+
+test('supports: in shadow a first answer slower than shadow waits is waited for, and a program that stopped is started again', async () => {
+  // Shadow gives an answer 250 ms (CORE_ANSWER_MS) and starts a stopped program again only after 30 s.
+  const { core } = client({ ...nodeProgram(slowStart(600)), answerMs: undefined, waitMs: 5000 });
+  try {
+    const at = Date.now();
+    assert.equal(await core.supports(TICK), true);
+    assert.ok(Date.now() - at >= 500);
+  } finally {
+    core.stop();
+  }
+  const killed = client({ ...nodeProgram(slowStart(400)), answerMs: undefined, waitMs: 5000 });
+  try {
+    killed.core.ask(TICK, 'h', TICK.check.fields, 'sign 55000');
+    await killed.core.settled();
+    assert.equal(killed.core.running, false, 'the late answer ended it');
+    assert.equal(await killed.core.supports(TICK), true, 'started again though it is shadow and 30 s have not passed');
+  } finally {
+    killed.core.stop();
+  }
+});
+
+test('requireRules: a rule in shadow never stops the process; it is reported as missing, and one that is on still stops it', async () => {
+  const { core } = client(nodeProgram(KIND_2_ONLY));
+  const missing: string[] = [];
+  const asked = { supports: (r: CoreRule) => core.supports(r), get running() { return core.running; }, missing: (r: CoreRule, why: string) => void missing.push(`${r.kind}: ${why}`) };
+  try {
+    await requireRules(asked, { CHARTER_CORE_RANGES: 'shadow', CHARTER_CORE_DEPOSIT: 'shadow', CHARTER_CORE_TIMEOUT: 'shadow' });
+    assert.deepEqual(missing, ['3: CHARTER_CORE_DEPOSIT needs a newer charter-core', '4: CHARTER_CORE_TIMEOUT needs a newer charter-core']);
+    await assert.rejects(requireRules(asked, { CHARTER_CORE_DEPOSIT: 'shadow', CHARTER_CORE_TIMEOUT: 'on' }), /^Error: CHARTER_CORE_TIMEOUT needs a newer charter-core$/);
   } finally {
     core.stop();
   }

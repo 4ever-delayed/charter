@@ -277,26 +277,67 @@ test('on: two ticks for one lease arrive while the program is slow: each is cred
   }
 });
 
-test('a host whose program cannot run (no AVX2, or no kind 10) stays off whatever the setting says, and removes its state file', async () => {
-  for (const mode of ['shadow', 'on']) {
-    const dir = tempDir();
-    const said: string[] = [];
-    const c = await paidCore({ CHARTER_CORE_PAID: mode }, dir, (m) => void said.push(m), { program: '/no/such/charter-core', args: [], waitMs: 200 });
-    assert.equal(c, undefined);
-    assert.equal(existsSync(join(dir, 'core-state.json')), false);
-    assert.ok(said.some((m) => m.includes(`CHARTER_CORE_PAID=${mode} is not used`)), said.join('; '));
-  }
+test('on: a host whose program cannot run (no AVX2, or no kind 10) runs as with it off, and says so where it is watched', async () => {
   const dir = tempDir();
+  const said: string[] = [];
+  const c = await paidCore({ CHARTER_CORE_PAID: 'on' }, dir, (m) => void said.push(m), { program: '/no/such/charter-core', args: [], waitMs: 100 });
+  assert.equal(c, undefined);
+  assert.ok(said.some((m) => /ERROR.*CHARTER_CORE_PAID=on is not used/.test(m)), said.join('; '));
+  const state = JSON.parse(readFileSync(join(dir, 'core-state.json'), 'utf8')) as { at: number; notUsed?: string };
+  assert.match(state.notUsed!, /cannot answer kind 10 on this machine/);
+  // Set to off again, the file goes, and the alert with it.
+  assert.equal(await paidCore({}, dir, () => undefined), undefined);
+  assert.equal(existsSync(join(dir, 'core-state.json')), false);
   const old = nodeProgram(FAKE_CORE.replace("if (l.startsWith('10 '))", 'if (false)'));
   assert.equal(await paidCore({ CHARTER_CORE_PAID: 'on' }, dir, () => undefined, { ...old, waitMs: 500 }), undefined);
   const ok = await paidCore({ CHARTER_CORE_PAID: 'on' }, dir, () => undefined, { ...nodeProgram(FAKE_CORE), waitMs: 2000 });
   try {
     assert.ok(ok);
+    assert.equal((JSON.parse(readFileSync(join(dir, 'core-state.json'), 'utf8')) as { notUsed?: string }).notUsed, undefined);
     assert.equal(ok.mode(PAID), 'on');
   } finally {
     ok?.stop();
   }
   await assert.rejects(paidCore({ CHARTER_CORE_PAID: 'yes' }, tempDir(), () => undefined), /CHARTER_CORE_PAID must be off, shadow or on/);
+});
+
+test('a program that is slow or down for a moment at start is tried again: on stays on', async () => {
+  const dir = tempDir();
+  const flag = join(tempDir(), 'up');
+  // Down for longer than one try (800 ms), up well before the last one ends.
+  setTimeout(() => writeFileSync(flag, ''), 1000);
+  const c = await paidCore({ CHARTER_CORE_PAID: 'on' }, dir, () => undefined, { ...nodeProgram(downUntil(flag)), waitMs: 800, answerMs: 800 });
+  try {
+    assert.ok(c);
+    assert.equal(c.mode(PAID), 'on');
+  } finally {
+    c?.stop();
+  }
+});
+
+test('shadow: a program that does not answer at start does not turn the check off: ticks are credited, it alerts, and it compares once it answers', async () => {
+  const dir = tempDir();
+  const flag = join(tempDir(), 'up');
+  const said: string[] = [];
+  const c = await paidCore({ CHARTER_CORE_PAID: 'shadow' }, dir, (m) => void said.push(m), { ...nodeProgram(downUntil(flag)), waitMs: 200, answerMs: 2000, recheckMs: 50, restartMs: 0 });
+  assert.ok(c);
+  const h = await host(c);
+  try {
+    assert.match((JSON.parse(readFileSync(join(dir, 'core-differs.json'), 'utf8')) as { why: string }).why, /kind 10 \(paid\) is not compared/);
+    assert.equal(existsSync(join(dir, 'core-state.json')), false);
+    h.store.put(running(T0 + 500));
+    assert.equal((await h.tick(1)).status, 200);
+    await c.settled();
+    assert.equal(c.counts.same, 0);
+    writeFileSync(flag, '');
+    for (let i = 0; i < 500 && !said.some((m) => /answers now/.test(m)); i++) await new Promise((r) => setTimeout(r, 20));
+    assert.equal((await h.tick(2)).status, 200);
+    await c.settled();
+    assert.equal(c.counts.same, 1);
+  } finally {
+    h.close();
+    c.stop();
+  }
 });
 
 // ---- Random questions

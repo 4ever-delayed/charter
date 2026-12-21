@@ -8,6 +8,7 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { coreRunsHere, FAKE_CORE, nodeProgram } from './test-core.js';
 import { CORE_PROGRAM, coreMode, CoreShadow } from './core-shadow.js';
+import { requireRules } from '../core/client.js';
 import { answerText, tickVoucher, type TickQuestion } from './tick-voucher.js';
 
 const MAX = (1n << 64n) - 1n;
@@ -251,4 +252,23 @@ test('shadow writes no state file', async () => {
   await core.settled();
   await core.stop();
   assert.equal(existsSync(join(dir, 'state.json')), false);
+});
+
+test('shadow: a kind the program does not have never stops the door: it is written to the watched file, and other kinds are compared', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'core-missing-'));
+  const said: string[] = [];
+  const differsFile = join(dir, 'core-differs.json');
+  const old = nodeProgram(FAKE_CORE.replace("if (l.startsWith('8 '))", 'if (false)'));
+  const core = new CoreShadow({ file: join(dir, 'shadow.jsonl'), ...old, answerMs: 10_000, differsFile, deposit: 'shadow', referral: 'shadow', log: (m) => said.push(m) });
+  try {
+    await requireRules(core, { CHARTER_CORE_DEPOSIT: 'shadow', CHARTER_CORE_REFERRAL: 'shadow' });
+    const d = JSON.parse(readFileSync(differsFile, 'utf8'));
+    assert.deepEqual([d.count, d.unanswered, d.why], [0, true, 'kind 8 (referral) is not compared: CHARTER_CORE_REFERRAL needs a newer charter-core']);
+    core.deposits!.ask('ab', { deposit: 1n, cap: 2n, tier: 0n, locked: 0n }, { give: 1n });
+    await core.settled();
+    assert.equal(core.counts.same, 1);
+    await assert.rejects(requireRules(core, { CHARTER_CORE_REFERRAL: 'on' }), /CHARTER_CORE_REFERRAL needs a newer charter-core/);
+  } finally {
+    await core.stop();
+  }
 });

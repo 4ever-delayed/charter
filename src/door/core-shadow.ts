@@ -1,6 +1,6 @@
 import { renameSync, writeFileSync } from 'node:fs';
 import { basename, dirname } from 'node:path';
-import { CORE_CHECK_MS, CORE_PROGRAM, CORE_WAIT_MS, CoreClient } from '../core/client.js';
+import { CORE_CHECK_MS, CORE_PROGRAM, CORE_WAIT_MS, CoreClient, reportMissing } from '../core/client.js';
 import { modeOf, RULES, type CoreMode, type CoreRule } from '../core/rules.js';
 import { depositAnswerText, depositFields, type DepositAnswer, type DepositQuestion, type TimeoutAnswer } from './deposit-rule.js';
 import { payoutAnswerText, payoutFields, type PayoutAnswer, type PayoutQuestion } from './payout-rule.js';
@@ -24,6 +24,8 @@ export interface CoreDiffer {
   /** Since the door started. */
   count: number;
   why: string;
+  /** Not a difference: a rule in shadow that charter-core does not answer, so nothing is compared. */
+  unanswered?: boolean;
 }
 const HOUR_MS = 3_600_000;
 /** Kind 1: what the door may sign for one tick. */
@@ -120,6 +122,8 @@ export interface CoreState {
   why?: string;
   /** What the last one held back, as the ops check's headline says it: `a payment was not signed` unless said. */
   what?: string;
+  /** Its setting is on, but the service could not run it at start and goes on without it (a host only): why. Written once. */
+  notUsed?: string;
 }
 
 /** The theft of 2026-12-15, which must be refused, and the voucher before it. */
@@ -299,11 +303,16 @@ export class CoreShadow {
 
   /** A difference seen in shadow: said, and written to CORE_DIFFERS_FILE for the ops check. Never throws. */
   private differ(why: string): void {
+    this.differCount++;
+    this.say(`charter-door: charter-core in shadow DIFFERS: ${why}`);
+    this.writeDiffer(why);
+  }
+
+  /** CORE_DIFFERS_FILE, for the ops check: a difference, or (`unanswered`) that nothing was compared. Never throws. */
+  private writeDiffer(why: string, unanswered = false): void {
     try {
-      this.differCount++;
-      this.say(`charter-door: charter-core in shadow DIFFERS: ${why}`);
       if (!this.o.differsFile) return;
-      const differ: CoreDiffer = { at: Date.now(), count: this.differCount, why };
+      const differ: CoreDiffer = { at: Date.now(), count: this.differCount, why, ...(unanswered ? { unanswered } : {}) };
       writeFileSync(`${this.o.differsFile}.tmp`, JSON.stringify(differ), { mode: 0o600 });
       renameSync(`${this.o.differsFile}.tmp`, this.o.differsFile);
     } catch (e) {
@@ -319,6 +328,11 @@ export class CoreShadow {
   /** Whether the running program has `rule` (CoreClient.supports). */
   supports(rule: CoreRule): Promise<boolean> {
     return this.client.supports(rule);
+  }
+
+  /** A rule in shadow that the program does not answer at start: the door goes on, and the watched file says so (reportMissing). */
+  missing(rule: CoreRule, why: string): void {
+    reportMissing(this.client, rule, why, (w) => this.writeDiffer(w, true), (m) => this.say(`charter-door: ${m}`));
   }
 
   get counts(): CoreCounts {

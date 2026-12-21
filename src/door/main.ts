@@ -231,8 +231,8 @@ async function main(): Promise<void> {
   if (!modes.includes('on')) rmSync(coreState, { force: true });
   const core = modes.every((m) => m === 'off') ? undefined
     : new CoreShadow({ file: join(dataDir, CORE_SHADOW_FILE), inCharge: mode === 'on', tick: mode, ranges: rangesMode, deposit: depositMode, timeout: timeoutMode, referral: referralMode, sweep: sweepMode, stateFile: coreState, differsFile: join(dataDir, CORE_DIFFERS_FILE) });
-  // A setting ahead of the installed program stops the door here, before anything is paid. Kind 1 is not checked so:
-  // every program has it, and in shadow a missing one changes nothing, as before.
+  // A setting that is `on` ahead of the installed program stops the door here, before anything is paid; one in shadow is
+  // alerted on and the door goes on. Kind 1 is not checked so: every program has it.
   if (core) await requireRules(core, env, [RANGES, DEPOSIT, TIMEOUT, REFERRAL, SWEEP]).catch(async (e: unknown) => (await core.stop(), Promise.reject(e)));
   const payer = doorPayer({
     key,

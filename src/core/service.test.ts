@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, mkdtempSync, readFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { FAKE_CORE, nodeProgram } from '../door/test-core.js';
@@ -59,5 +59,65 @@ test('shadow: a number no line can carry is not asked, and the answer is the ser
     assert.equal(existsSync(join(dataDir, 'core-differs.json')), false);
   } finally {
     core!.stop();
+  }
+});
+
+/** Down until `flag` exists, then FAKE_CORE. */
+const downUntil = (flag: string) => nodeProgram(`if (!require('fs').existsSync(${JSON.stringify(flag)})) process.exit(1);\n${FAKE_CORE}`);
+const until = async (ok: () => boolean, ms = 10_000) => {
+  for (const end = Date.now() + ms; !ok() && Date.now() < end;) await new Promise((r) => setTimeout(r, 20));
+  assert.ok(ok());
+};
+
+test('shadow, a program that does not answer at start: the service goes on, the watched file says so, and it compares once the program answers', async () => {
+  const flag = join(mkdtempSync(join(tmpdir(), 'service-core-')), 'up');
+  const said: string[] = [];
+  const env = { CHARTER_CORE_GRANT: 'shadow' };
+  const { core, dataDir } = make(env, { ...downUntil(flag), waitMs: 300, recheckMs: 50, restartMs: 0, log: (m) => said.push(m) });
+  const differs = () => JSON.parse(readFileSync(join(dataDir, 'core-differs.json'), 'utf8')) as { count: number; why: string; unanswered?: boolean };
+  try {
+    await core!.require(env);
+    assert.equal(await core!.ruled(DAY_CAP, 'grant g', [0n, 1n, 5000n, 5000n], 'ok', true, 'why'), true, 'the service decides');
+    assert.match(differs().why, /kind [56] \(\w+\) is not compared: CHARTER_CORE_GRANT/);
+    assert.equal(differs().unanswered, true);
+    assert.equal(differs().count, 0, 'not a difference');
+    assert.ok(said.some((m) => /is not compared/.test(m)), said.join('; '));
+    writeFileSync(flag, '');
+    await until(() => said.filter((m) => /answers now/.test(m)).length === 2);
+    const same = core!.counts.same;
+    assert.equal(await core!.ruled(DAY_CAP, 'grant g', [0n, 1n, 5000n, 5000n], 'ok', true, 'why'), true);
+    await core!.settled();
+    assert.equal(core!.counts.same, same + 1);
+  } finally {
+    core!.stop();
+  }
+});
+
+test('on, a program that does not answer at start stops the service', async () => {
+  const env = { CHARTER_CORE_GRANT: 'on' };
+  const { core } = make(env, { program: '/no/such/charter-core', args: [], waitMs: 200 });
+  await assert.rejects(core!.require(env), /CHARTER_CORE_GRANT: charter-core did not start/);
+});
+
+test('shadow: an hourly line of totals, and an hour of questions with no answer at all is written to the watched file', async () => {
+  const said: string[] = [];
+  const dead = make({ CHARTER_CORE_GRANT: 'shadow' }, { program: '/no/such/charter-core', args: [], hourMs: 300, log: (m) => said.push(m) });
+  const well = make({ CHARTER_CORE_GRANT: 'shadow' }, { hourMs: 300 });
+  const file = (d: string) => join(d, 'core-differs.json');
+  try {
+    await new Promise((r) => setTimeout(r, 400));
+    assert.equal(existsSync(file(dead.dataDir)), false, 'nothing asked: nothing to say');
+    for (const c of [dead, well]) await c.core!.ruled(COMMITMENT, 'grant g', [3_960_000n, 720n, 5000n], 'ok', true, 'why');
+    await until(() => existsSync(file(dead.dataDir)));
+    const d = JSON.parse(readFileSync(file(dead.dataDir), 'utf8'));
+    assert.match(d.why, /kind 6 \(commitment\): 1 asked in the last hour and none answered/);
+    assert.equal(d.unanswered, true);
+    assert.ok(said.some((m) => m === 'charter-test: charter-core (CHARTER_CORE_GRANT shadow) since start: 1 asked, 0 the same, 0 different, 1 unanswered, 0 lines not written'), said.join('; '));
+    await new Promise((r) => setTimeout(r, 400));
+    assert.equal(existsSync(file(well.dataDir)), false, 'one that answers writes none');
+    assert.ok(readFileSync(join(well.dataDir, 'core-shadow.jsonl'), 'utf8').includes('"kind":"summary"'));
+  } finally {
+    dead.core!.stop();
+    well.core!.stop();
   }
 });

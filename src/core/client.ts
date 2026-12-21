@@ -20,6 +20,8 @@ export const CORE_CHECK_MS = 10_000;
 const FIRST_RESTART_MS = 50;
 /** A program that stopped is started again at most this often, in shadow. */
 export const CORE_RESTART_MS = 30_000;
+/** A rule in shadow that the program did not answer at start is tried again this often. */
+export const CORE_RECHECK_MS = 60_000;
 /** Questions waiting for an answer, or lines waiting for the disk: past this, more are dropped. */
 const MAX_WAITING = 256;
 /** `<kind> <id> <text>`, where the text is a word and then words or numbers. */
@@ -81,6 +83,7 @@ export class CoreClient {
       answerMs?: number | undefined;
       restartMs?: number | undefined;
       waitMs?: number | undefined;
+      recheckMs?: number | undefined;
       /** Started again by itself, soon, when it stops, rather than at the next question. */
       inCharge?: boolean | undefined;
     },
@@ -144,15 +147,24 @@ export class CoreClient {
 
   /**
    * Whether the running program has this rule: its known question gets its known answer within `waitMs`. False for a
-   * binary older than the rule, so a service whose setting is ahead of its binary can refuse to start.
+   * binary older than the rule, so a service whose setting is ahead of its binary can refuse to start. A program that has
+   * just started may be slow to its first answer (a cold disk), so here an answer has all of `waitMs`, not `answerMs`,
+   * and a program that stopped is started again in shadow too, at once and then less and less soon.
    */
   async supports(rule: CoreRule): Promise<boolean> {
     try {
       const until = Date.now() + (this.o.waitMs ?? CORE_WAIT_MS);
+      let again = 0;
+      let gap = FIRST_RESTART_MS;
       for (;;) {
-        this.wake();
+        // In charge it is started again by itself (`startSoon`).
+        if (!this.child && !this.inCharge && !this.over && Date.now() >= again) {
+          this.start();
+          again = Date.now() + gap;
+          gap *= 2;
+        }
         if (this.child) {
-          const said = await new Promise<string | undefined>((told) => this.put(rule.kind, rule.check.fields, (s) => told(s), true));
+          const said = await new Promise<string | undefined>((told) => this.put(rule.kind, rule.check.fields, (s) => told(s), true, Math.max(1, until - Date.now())));
           if (said !== undefined) return said === rule.check.answer;
         }
         if (Date.now() >= until || this.over) return false;
@@ -164,6 +176,19 @@ export class CoreClient {
     }
   }
 
+  /** Asks `supports` again every `recheckMs`: `still` each time it has no yes, `back` once when it has, and then no more. */
+  recheck(rule: CoreRule, still: () => void, back: () => void): void {
+    setTimeout(() => {
+      if (this.over) return;
+      void this.supports(rule).then((ok) => {
+        if (this.over) return;
+        if (ok) return back();
+        still();
+        this.recheck(rule, still, back);
+      }).catch((e: unknown) => this.broke(e));
+    }, this.o.recheckMs ?? CORE_RECHECK_MS).unref();
+  }
+
   /** In shadow, a program that stopped is started again at a question, at most once every `restartMs`. */
   wake(): void {
     if (!this.inCharge && !this.child && this.now() - this.startedAt >= (this.o.restartMs ?? CORE_RESTART_MS)) this.start();
@@ -171,9 +196,9 @@ export class CoreClient {
 
   /**
    * Sends one question and returns at once; `told` hears its answer, or that there is none. A question waiting with
-   * `holds` keeps the process up until it is answered. Records nothing.
+   * `holds` keeps the process up until it is answered. Its answer has `ms` (`answerMs` unless said). Records nothing.
    */
-  put(kind: number, fields: readonly bigint[], told: Told, holds = false): void {
+  put(kind: number, fields: readonly bigint[], told: Told, holds = false, ms = this.o.answerMs ?? CORE_ANSWER_MS): void {
     const line = askLine(kind, this.nextId, fields);
     if (line.length > LONGEST_LINE) {
       this.counts.lost++;
@@ -185,7 +210,7 @@ export class CoreClient {
     // When the service itself was busy, the answer may already be in the pipe: read that before calling it late.
     const timer = setTimeout(() => setImmediate(() => {
       if (this.waiting.some((w) => w.id === id)) this.stopped('late');
-    }), this.o.answerMs ?? CORE_ANSWER_MS);
+    }), ms);
     if (!holds) timer.unref();
     this.waiting.push({ id, kind, told, timer });
     this.child.stdin.write(`${line}\n`);
@@ -354,12 +379,33 @@ export class CoreClient {
 }
 
 /**
- * At start: every rule whose setting is `shadow` or `on` must be one the running program has, else the service stops,
- * naming the setting. A binary older than a rule would otherwise answer it `no unreadable` for ever.
+ * At start: every rule whose setting is `on` must be one the running program has, else the service stops, naming the setting.
+ * A binary older than a rule would otherwise answer it `no unreadable` for ever. A rule in `shadow` decides nothing, so it
+ * never stops the service: `missing` hears of it (reportMissing), and the service goes on.
  */
-export async function requireRules(core: Pick<CoreClient, 'supports' | 'running'>, env: NodeJS.ProcessEnv, rules: readonly CoreRule[] = RULES): Promise<void> {
-  for (const rule of rules) {
-    if (modeOf(rule, env) === 'off' || (await core.supports(rule))) continue;
-    throw new Error(core.running ? `${rule.setting} needs a newer charter-core` : `${rule.setting}: charter-core did not start`);
-  }
+export async function requireRules(
+  core: Pick<CoreClient, 'supports' | 'running'> & { missing?: (rule: CoreRule, why: string) => void },
+  env: NodeJS.ProcessEnv,
+  rules: readonly CoreRule[] = RULES,
+): Promise<void> {
+  const asked = rules.filter((rule) => modeOf(rule, env) !== 'off');
+  // Together, so a program that answers nothing holds the start up once, not once for each rule.
+  const has = await Promise.all(asked.map((rule) => core.supports(rule)));
+  const why = (rule: CoreRule): string => (core.running ? `${rule.setting} needs a newer charter-core` : `${rule.setting}: charter-core did not start`);
+  const without = asked.filter((_, i) => !has[i]);
+  const stops = without.find((rule) => modeOf(rule, env) === 'on');
+  if (stops) throw new Error(why(stops));
+  for (const rule of without) core.missing?.(rule, why(rule));
+}
+
+/**
+ * A rule in shadow that the program does not answer: said and recorded once, and written to the watched file (`alert`) now
+ * and at each later try that fails, so its alert stands until the program answers; from then on it is compared.
+ */
+export function reportMissing(client: CoreClient, rule: CoreRule, why: string, alert: (why: string) => void, say: (m: string) => void): void {
+  const what = `kind ${rule.kind} (${rule.name}) is not compared: ${why}`;
+  say(`charter-core in shadow: ${what}; the service goes on without it, and tries it again`);
+  client.record({ kind: 'not_compared', rule: rule.name, why });
+  alert(what);
+  client.recheck(rule, () => alert(what), () => say(`charter-core in shadow: kind ${rule.kind} (${rule.name}) answers now, and is compared from here on`));
 }

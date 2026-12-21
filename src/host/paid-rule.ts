@@ -3,10 +3,8 @@
  * tick handler, before it answers the door, so before the door's voucher settles: with no yes the host answers 500 and
  * nothing settles, so nothing is paid and nothing is credited (docs/ops.md, "charter-core in charge").
  */
-import { rmSync } from 'node:fs';
-import { join } from 'node:path';
 import { RULES, modeOf } from '../core/rules.js';
-import { CORE_STATE_FILE, ServiceCore, type ServiceCoreOptions } from '../core/service.js';
+import { ServiceCore, type ServiceCoreOptions } from '../core/service.js';
 import { hoursPerPaidHour } from '../sleep.js';
 import type { Lease } from '../types.js';
 
@@ -44,25 +42,33 @@ export const paidFields = (l: Lease, now: number, intervalMs: number): bigint[] 
 export const paidAskable = (l: Lease, now: number, intervalMs: number): boolean =>
   [l.paidThrough ?? now, intervalMs, hoursPerPaidHour(l)].every((n) => Number.isSafeInteger(n) && n >= 0);
 
+/** How many times, of about 3 s each, the program is asked kind 10's known question at start before the host gives it up. */
+const TRIES = 3;
+
 /**
  * CHARTER_CORE_PAID: charter-core for kind 10, run by the host with its records in `dataDir`. Undefined while off. A value
  * other than off, shadow or on stops the host at start. Unlike every other setting, one ahead of what this machine can run
- * does NOT stop the host: a program that does not answer kind 10's known question (a CPU without AVX2, another
- * architecture, or a binary without kind 10) is logged, and the host runs as with the setting off, its offer unchanged.
+ * does NOT stop the host. `on`, with a program that does not answer kind 10's known question in TRIES tries (a CPU without
+ * AVX2, another architecture, or a binary without kind 10): the host runs as with the setting off, its offer unchanged, says
+ * so as an error, and leaves `notUsed` in the state file, which the ops check alerts on. In shadow the host goes on asking:
+ * its own number is credited either way, the watched file says nothing is compared, and it compares once the program answers.
  */
 export async function paidCore(
   env: NodeJS.ProcessEnv,
   dataDir: string,
   log: (m: string) => void,
-  o: Partial<Pick<ServiceCoreOptions, 'program' | 'args' | 'answerMs' | 'waitMs' | 'checkMs' | 'restartMs'>> = {},
+  o: Partial<Pick<ServiceCoreOptions, 'program' | 'args' | 'answerMs' | 'waitMs' | 'checkMs' | 'restartMs' | 'recheckMs'>> = {},
 ): Promise<ServiceCore | undefined> {
   const mode = modeOf(PAID, env);
   const core = ServiceCore.create({ service: 'charter-host', dataDir, rules: [PAID], env, held: PAID_HELD, log, ...o });
   if (!core) return undefined;
-  if (await core.supports(PAID)) return core;
-  core.stop();
-  // Not in charge after all: a state file left behind would read as a program that stopped answering.
-  rmSync(join(dataDir, CORE_STATE_FILE), { force: true });
-  log(`charter-host: charter-core cannot answer kind 10 on this machine (it needs x86-64 Linux with AVX2, and a binary with kind 10); CHARTER_CORE_PAID=${mode} is not used, and paid time is the host's own, as with off`);
+  for (let i = 0; i < TRIES; i++) if (await core.supports(PAID)) return core;
+  const why = 'charter-core cannot answer kind 10 on this machine (it needs x86-64 Linux with AVX2, and a binary with kind 10)';
+  if (mode === 'shadow') {
+    core.missing(PAID, why);
+    return core;
+  }
+  core.notUsed(why);
+  log(`charter-host: ERROR: ${why}; CHARTER_CORE_PAID=${mode} is not used, and paid time is the host's own, as with off`);
   return undefined;
 }

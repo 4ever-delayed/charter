@@ -1,6 +1,6 @@
 import { renameSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { CORE_CHECK_MS, CORE_PROGRAM, CORE_SHADOW_FILE, CoreClient, requireRules } from './client.js';
+import { CORE_CHECK_MS, CORE_PROGRAM, CORE_SHADOW_FILE, CoreClient, reportMissing, requireRules } from './client.js';
 import { modeOf, type CoreMode, type CoreRule } from './rules.js';
 // The one shape of each file deploy/ops/charter-core-check.sh reads, shared with the door's writer.
 import type { CoreDiffer, CoreState } from '../door/core-shadow.js';
@@ -9,6 +9,8 @@ import type { CoreDiffer, CoreState } from '../door/core-shadow.js';
 export const CORE_STATE_FILE = 'core-state.json';
 /** In shadow: the last difference seen, in the service's data folder. The same format as the door's (`CoreDiffer`). */
 export const CORE_DIFFERS_FILE = 'core-differs.json';
+
+const HOUR_MS = 3_600_000;
 
 /** The largest number a line may carry. */
 const TOP = (1n << 64n) - 1n;
@@ -29,6 +31,9 @@ export class ServiceCore {
   /** It answered a known question wrongly, and not rightly since: nothing it says is a yes. */
   private unfit = false;
   private differCount = 0;
+  private readonly hourly: NodeJS.Timeout;
+  /** Each kind's questions in shadow since the last hourly line: how many got an answer, and how many got none. */
+  private readonly hour = new Map<number, { answered: number; none: number }>();
 
   /** Undefined when every one of `rules` is off; then no program runs, and an old state file is removed. */
   static create(o: ServiceCoreOptions): ServiceCore | undefined {
@@ -49,8 +54,11 @@ export class ServiceCore {
       answerMs: o.answerMs,
       restartMs: o.restartMs,
       waitMs: o.waitMs,
+      recheckMs: o.recheckMs,
       inCharge: this.charge,
     });
+    this.hourly = setInterval(() => this.summary(), o.hourMs ?? HOUR_MS);
+    this.hourly.unref();
     if (this.charge) {
       this.writeState();
       const check = () => void this.check().catch((e: unknown) => this.client.broke(e));
@@ -76,7 +84,19 @@ export class ServiceCore {
     return this.client.supports(rule);
   }
 
-  /** At start: a setting that is `shadow` or `on` whose rule the program does not have stops the service (requireRules). */
+  /** A rule in shadow that the program does not answer: the service goes on, and the watched file says so (reportMissing). */
+  missing(rule: CoreRule, why: string): void {
+    reportMissing(this.client, rule, why, (w) => this.writeDiffer(w, true), (m) => this.say(`${this.o.service}: ${m}`));
+  }
+
+  /** In charge by its setting, but the service goes on without it: ends the program, and the state file keeps `why` for the ops check. */
+  notUsed(why: string): void {
+    this.stop();
+    this.state.notUsed = why;
+    this.writeState();
+  }
+
+  /** At start: a setting that is `on` whose rule the program does not have stops the service; one in `shadow` is `missing` (requireRules). */
   async require(env: NodeJS.ProcessEnv): Promise<void> {
     try {
       await requireRules(this, env, this.o.rules);
@@ -99,6 +119,9 @@ export class ServiceCore {
     if (mode === 'shadow') {
       if (askable) {
         this.client.ask(rule, who, fields, ours, (said) => {
+          const h = this.hour.get(rule.kind) ?? { answered: 0, none: 0 };
+          this.hour.set(rule.kind, h);
+          h[said === undefined ? 'none' : 'answered']++;
           if (said !== undefined && said !== ours) this.differ(`${who}: kind ${rule.kind} (${rule.name}) says ${said} where ${this.o.service} says ${ours}`);
         });
       }
@@ -122,16 +145,35 @@ export class ServiceCore {
 
   /** A difference seen in shadow: said, and written to CORE_DIFFERS_FILE for the ops check. Never throws. */
   private differ(why: string): void {
+    this.differCount++;
+    this.say(`${this.o.service}: charter-core in shadow DIFFERS: ${why}`);
+    this.writeDiffer(why);
+  }
+
+  /** CORE_DIFFERS_FILE, for the ops check: a difference, or (`unanswered`) that nothing was compared. Never throws. */
+  private writeDiffer(why: string, unanswered = false): void {
     try {
-      this.differCount++;
-      this.say(`${this.o.service}: charter-core in shadow DIFFERS: ${why}`);
       const file = join(this.o.dataDir, CORE_DIFFERS_FILE);
-      const differ: CoreDiffer = { at: Date.now(), count: this.differCount, why };
+      const differ: CoreDiffer = { at: Date.now(), count: this.differCount, why, ...(unanswered ? { unanswered } : {}) };
       writeFileSync(`${file}.tmp`, JSON.stringify(differ), { mode: 0o600 });
       renameSync(`${file}.tmp`, file);
     } catch (e) {
       this.client.broke(e);
     }
+  }
+
+  /** Once an hour: the totals since the start; and a rule in shadow that was asked and never answered in that hour is alerted on. */
+  private summary(): void {
+    const c = this.client.counts;
+    const modes = [...new Set(this.o.rules.filter((r) => this.mode(r) !== 'off').map((r) => `${r.setting} ${this.mode(r)}`))].join(', ');
+    this.say(`${this.o.service}: charter-core (${modes}) since start: ${c.asked} asked, ${c.same} the same, ${c.different} different, ${c.unanswered} unanswered, ${c.lost} lines not written${this.charge ? `, ${this.state.blocked} held back` : ''}`);
+    this.client.record({ kind: 'summary', ...c, ...(this.charge ? { blocked: this.state.blocked } : {}) });
+    const silent = this.o.rules.flatMap((r) => {
+      const h = this.hour.get(r.kind);
+      return h && h.answered === 0 ? [`kind ${r.kind} (${r.name}): ${h.none} asked in the last hour and none answered`] : [];
+    });
+    if (silent.length > 0) this.writeDiffer(silent.join('; '), true);
+    this.hour.clear();
   }
 
   /** In charge: asks each rule in charge its known question, and writes down how it stands. */
@@ -168,6 +210,7 @@ export class ServiceCore {
   /** Ends the program; it is not started again. */
   stop(): void {
     clearInterval(this.checks);
+    clearInterval(this.hourly);
     this.client.stop();
   }
 
@@ -196,5 +239,7 @@ export interface ServiceCoreOptions {
   restartMs?: number | undefined;
   waitMs?: number | undefined;
   checkMs?: number | undefined;
+  recheckMs?: number | undefined;
+  hourMs?: number | undefined;
   log?: ((m: string) => void) | undefined;
 }

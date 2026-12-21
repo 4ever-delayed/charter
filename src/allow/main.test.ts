@@ -228,10 +228,15 @@ test('parseArgs and status', () => {
 /** A program from before kind 7: it answers kinds 1 to 6. */
 const BEFORE_PULL = FAKE_CORE.replace("if (l.startsWith('7 '))", 'if (false)');
 
-test('a setting ahead of the binary stops the process', async () => {
-  for (const mode of ['shadow', 'on']) {
-    await assert.rejects(pullCore({ CHARTER_CORE_PULL: mode }, dir(), { ...nodeProgram(BEFORE_PULL), answerMs: 10_000, waitMs: 10_000 }), /^Error: CHARTER_CORE_PULL needs a newer charter-core$/);
-    await assert.rejects(pullCore({ CHARTER_CORE_PULL: mode }, dir(), { program: '/no/such/charter-core', args: [], waitMs: 200 }), /^Error: CHARTER_CORE_PULL: charter-core did not start$/);
+test('a setting that is on ahead of the binary stops the process; in shadow the biller starts, and the watched file says so', async () => {
+  for (const [program, why] of [[{ ...nodeProgram(BEFORE_PULL), answerMs: 10_000, waitMs: 10_000 }, 'CHARTER_CORE_PULL needs a newer charter-core'], [{ program: '/no/such/charter-core', args: [], waitMs: 200 }, 'CHARTER_CORE_PULL: charter-core did not start']] as const) {
+    const o = { ...program, log: () => undefined, args: [...program.args] };
+    await assert.rejects(pullCore({ CHARTER_CORE_PULL: 'on' }, dir(), o), new RegExp(`^Error: ${why}$`));
+    const d = dir();
+    const core = await pullCore({ CHARTER_CORE_PULL: 'shadow' }, d, o);
+    assert.ok(core);
+    assert.ok(readFileSync(join(d, 'core-differs.json'), 'utf8').includes(why));
+    core.stop();
   }
   await assert.rejects(pullCore({ CHARTER_CORE_PULL: 'yes' }, dir()), /CHARTER_CORE_PULL must be off, shadow or on/);
   // The grant fund's setting is not the biller's.
