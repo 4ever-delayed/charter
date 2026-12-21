@@ -49,7 +49,7 @@ export interface SweepDeps {
 /**
  * Sends `balance - keep - reserve` when that is positive (`sweepAmount`). Returns the transaction hash, or null when nothing was
  * sent or the sweep failed (after an alert). In charge (kind 9) the program's yes comes between the amount and the transfer,
- * for that amount and the balance read once just before it.
+ * for that amount, and the balance is read again after it: lower than the one asked about, nothing is sent.
  */
 export async function sweepOnce(d: SweepDeps): Promise<`0x${string}` | null> {
   if (d.before) {
@@ -65,12 +65,33 @@ export async function sweepOnce(d: SweepDeps): Promise<`0x${string}` | null> {
     const ours = sweepAmount(balance, d.keep, reserve);
     // In shadow the program is told; in charge a sweep of nothing needs no yes.
     if (!d.core?.inCharge) d.core?.ask(d.to, balance, d.keep, reserve, ours);
-    // Nothing above the float and the reserve, as before; past 64 bits too, which no balance a line carries is over.
-    if (!('send' in ours)) return null;
-    const amount = ours.send;
-    if (d.core?.inCharge && !(await d.core.decide(d.to, balance, d.keep, reserve, ours))) {
-      await d.alert(`sweep held: charter-core gave no yes to ${amount} micro-USDC to ${d.to}; tried again at the next sweep`).catch(() => undefined);
-      return null;
+    if (d.core && 'no' in ours && ours.no === 'too_big') {
+      await d.alert(`sweep: past 64 bits or below 0: balance ${balance}, float ${d.keep}, owed ${reserve}; ${d.core.inCharge ? 'nothing sent' : 'charter-core was not asked, and the door sweeps by its own arithmetic'}. Check CHARTER_SWEEP_KEEP`).catch(() => undefined);
+    }
+    let amount: bigint;
+    if (d.core?.inCharge) {
+      if (!('send' in ours)) return null;
+      amount = ours.send;
+      if (!(await d.core.decide(d.to, balance, d.keep, reserve, ours))) {
+        await d.alert(`sweep held: charter-core gave no yes to ${amount} micro-USDC to ${d.to}; tried again at the next sweep`).catch(() => undefined);
+        return null;
+      }
+      // The program may have taken seconds, and host deposits leave the same wallet: the yes is for the balance it was asked about.
+      let fresh: bigint;
+      try {
+        fresh = await d.balance();
+      } catch (e) {
+        await d.alert(`sweep held: the balance could not be read again after charter-core answered (${errorReason(e)}); nothing sent, tried again at the next sweep`).catch(() => undefined);
+        return null;
+      }
+      if (fresh < balance) {
+        await d.alert(`sweep held: the balance fell from ${balance} to ${fresh} micro-USDC while charter-core was asked; nothing sent, tried again at the next sweep`).catch(() => undefined);
+        return null;
+      }
+    } else {
+      // As before kind 9 existed, with no limit of 64 bits: the same number as `ours` wherever that is one.
+      amount = balance - d.keep - reserve;
+      if (amount <= 0n) return null;
     }
     const hash = await d.transfer(d.to, amount);
     d.log(`sweep: ${amount} micro-USDC to ${d.to}, tx ${hash}`);

@@ -270,7 +270,7 @@ export function guardedPayouts(runOnce: () => Promise<void>, applyOps: () => voi
  * One payout run. Never throws. The balance is re-read before each send and the smaller of it and the run's own
  * running balance is used; the run ends at an unreadable balance or at the first unknown outcome. Each payout is sized by
  * `payoutVerdict` (kind 8), asked with that balance; in charge the program's yes comes before the intent is written, and the
- * run ends without one.
+ * run ends without one, or when the balance, read again after it, is lower than the one asked about.
  */
 export async function payoutOnce(d: PayoutDeps): Promise<void> {
   try {
@@ -311,7 +311,7 @@ export async function payoutOnce(d: PayoutDeps): Promise<void> {
         return;
       }
       if (fresh < balance) balance = fresh;
-      // Asked with the balance just re-read (the lower of the two), and nothing re-read after: the yes covers this send.
+      // Asked with the balance just re-read (the lower of the two): in charge it is read once more after the yes.
       const q = ask(balance);
       const ours = payoutVerdict(q);
       if (!d.core?.inCharge) d.core?.ask(to, q, ours);
@@ -325,6 +325,20 @@ export async function payoutOnce(d: PayoutDeps): Promise<void> {
       if (d.core?.inCharge && !(await d.core.decide(to, q, ours))) {
         await quietly(d.alert, `referral payout held: charter-core gave no yes to ${amount} micro-USDC to ${to}; still owed, tried again next run`);
         return;
+      }
+      // The program may have taken seconds, and host deposits leave the same wallet: the yes is for the balance it was asked about.
+      if (d.core?.inCharge) {
+        let after: bigint;
+        try {
+          after = await d.balance();
+        } catch {
+          await quietly(d.alert, `referral payout held: the balance could not be read again after charter-core answered; nothing sent to ${to}, still owed, tried again next run`);
+          return;
+        }
+        if (after < q.balance) {
+          await quietly(d.alert, `referral payout held: the balance fell from ${q.balance} to ${after} micro-USDC while charter-core was asked; nothing sent to ${to}, still owed, tried again next run`);
+          return;
+        }
       }
       const id = d.log.intent(to, amount, at);
       let res: SendResult;

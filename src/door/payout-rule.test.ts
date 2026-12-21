@@ -247,6 +247,9 @@ async function payoutRuns(o: { core?: PayoutCore; run?: (d: PayoutDeps) => Promi
     let now = Date.UTC(2027, 0, 1) + below(DAY);
     let bal = BigInt(below(12)) * 1_000_000n;
     let lastRead = 0n;
+    /** In charge, the balance is read once more after a yes: here it has not moved, so the runs compare with the door alone. */
+    let again = false;
+    const core: PayoutCore | undefined = o.core && { ...o.core, decide: async (...q) => (again = await o.core!.decide(...q)) };
     const log: string[] = [];
     const d: PayoutDeps = {
       store: new ReferralStore(join(dir, REFERRALS_FILE)),
@@ -254,6 +257,10 @@ async function payoutRuns(o: { core?: PayoutCore; run?: (d: PayoutDeps) => Promi
       opsFile: join(dir, REFERRAL_OPS_FILE),
       cfg,
       balance: async () => {
+        if (again) {
+          again = false;
+          return lastRead;
+        }
         if (below(15) === 0) {
           log.push('balance unreadable');
           throw new Error('rpc down');
@@ -281,7 +288,7 @@ async function payoutRuns(o: { core?: PayoutCore; run?: (d: PayoutDeps) => Promi
       now: () => now,
       info: () => undefined,
       alert: async (m) => void log.push(`alert ${m.replace(/[0-9a-f]{32}/, '<id>').replace(/0x(\d)\1{39}/g, '$1')}`),
-      ...(o.core ? { core: o.core } : {}),
+      ...(core ? { core } : {}),
     };
     for (let step = 0; step < STEPS; step++) {
       const act = below(10);
@@ -437,6 +444,28 @@ test('kind 8 in charge: asked after the balance is re-read, with the lower balan
     assert.deepEqual(lines.map((l) => [l.state, l.amount]), [['intent', '200000'], ['sent', undefined], ['intent', '300000'], ['sent', undefined]]);
   } finally {
     await core.stop();
+  }
+});
+
+test('kind 8 in charge: a balance that fell while the program was asked sends nothing, writes no intent and ends the run; one that rose pays', async () => {
+  for (const [after, paid] of [[99_999_999n, false], [100_000_000n, true], [200_000_000n, true], [undefined, false]] as const) {
+    const r = rig({ inCharge: true, ask: () => undefined, decide: async () => ((bal = after), true) });
+    let bal: bigint | undefined = 100_000_000n;
+    r.d.balance = async () => {
+      if (bal === undefined) throw new Error('rpc down');
+      return bal;
+    };
+    r.d.store.accrue(A, 200_000n, 7);
+    await payoutOnce(r.d);
+    if (paid) {
+      assert.deepEqual(r.calls, [`send ${A} 200000`], String(after));
+      continue;
+    }
+    assert.deepEqual(r.calls, [after === undefined
+      ? `alert referral payout held: the balance could not be read again after charter-core answered; nothing sent to ${A}, still owed, tried again next run`
+      : `alert referral payout held: the balance fell from 100000000 to 99999999 micro-USDC while charter-core was asked; nothing sent to ${A}, still owed, tried again next run`]);
+    assert.deepEqual(payoutLines(r.dir), [], 'no intent');
+    assert.deepEqual([r.d.store.owed(A), r.d.store.get(A)?.owedSince, r.d.store.get(A)?.held], [200_000n, 7, undefined]);
   }
 });
 

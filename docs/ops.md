@@ -1456,7 +1456,7 @@ Each referral payout run (just before the daily sweep, `src/door/referral-payout
 (`src/door/payout-rule.ts`): the lesser of what the referrer is owed and what `CHARTER_REFERRAL_DAILY_CAP` has left that UTC
 day, when that is more than 0 and at least `CHARTER_REFERRAL_MIN_PAYOUT`, and only when the wallet keeps
 `CHARTER_REFERRAL_KEEP`. The balance is the lower of the run's own running balance and the one re-read just before the send,
-and the question is asked after that re-read; nothing is read again before the send. `charter-core` answers the same question
+and the question is asked after that re-read. `charter-core` answers the same question
 as kind 8: `pay <amount>`, `no min` or `no short`. A cap lowered during the day is sent as 0 left.
 
 - **Off (unset) or `shadow`:** the door's own rule decides, exactly as before (the payout runs in
@@ -1468,7 +1468,8 @@ as kind 8: `pay <amount>`, `no min` or `no short`. A cap lowered during the day 
   no intent is written (so nothing is left open that the next start would hold as a send in flight), what is owed stays
   owed with its `owedSince`, the address is not held, and the run ends with the alert `referral payout held: charter-core
   gave no yes to ...; still owed, tried again next run`; `core-state.json` says "a referral payout was not sent". The next
-  run (the next sweep, a day later, or a restart) asks again. The door's own `no min` and `no short` ask nothing, as before.
+  run (the next sweep, a day later, or a restart) asks again. After the yes the balance is read once more: lower than the one asked
+  about, or unreadable, the run ends the same way with `referral payout held: the balance fell ...` and no intent. The door's own `no min` and `no short` ask nothing, as before.
 
 With `on`, a program without kind 8 stops the door at start with `CHARTER_CORE_REFERRAL needs a newer charter-core`. The undo is the
 setting: remove it, or set `shadow`, and recreate the door.
@@ -1490,8 +1491,9 @@ set to `on`. Payouts run once a day, so this is a rule that fires less than once
 Once a day (and at start) the door sweeps its wallet to `CHARTER_SWEEP_TO` (`src/door/sweep.ts`, "Daily sweep" above):
 `sweepAmount` gives the balance less `CHARTER_SWEEP_KEEP` and less what referrers are owed, when that is more than 0.
 `charter-core` answers the same question as kind 9: `send <amount>`, `no nothing`, or `no too_big` when the float and what
-is owed together pass 64 bits (a `CHARTER_SWEEP_KEEP` of 20 digits; it sends nothing, as before). The balance is read once,
-and the question asked between computing the amount and the transfer.
+is owed together pass 64 bits. The question is asked between computing the amount and the transfer. A number no line can carry
+(a `CHARTER_SWEEP_KEEP` of 20 digits, say) is asked of nobody: in `shadow` the door sweeps by its own arithmetic as before, with `on`
+it sends nothing, and in both it logs `charter-door sweep: past 64 bits or below 0: ...`. With the setting off it is as silent as before.
 
 - **Off (unset) or `shadow`:** the door's own rule decides, exactly as before (the sweep runs in
   `src/door/sweep-rule.test.ts` compare every read, transfer and alert with a copy of the old `sweepOnce`). In `shadow` the
@@ -1499,7 +1501,9 @@ and the question asked between computing the amount and the transfer.
   to `core-differs.json` and alerted on under the key `core-shadow`.
 - **`on`:** the transfer is made only on the program's yes to the door's own `send`, for exactly that amount. With no yes
   (no answer within 3 s, a refusal, another amount) nothing is sent, the door logs `charter-door sweep held: charter-core
-  gave no yes to ...; tried again at the next sweep`, and `core-state.json` says "the sweep was not sent". The money stays in
+  gave no yes to ...; tried again at the next sweep`, and `core-state.json` says "the sweep was not sent". After the yes the balance
+  is read again: lower than the one asked about (a host deposit left the wallet meanwhile), or unreadable, nothing is sent and the
+  door logs `sweep held: the balance fell ...`. The money stays in
   the door's wallet, which also funds host channels; the next sweep, a day later or at a restart, asks again. A sweep of
   nothing asks nothing.
 

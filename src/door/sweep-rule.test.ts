@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, readFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { CORE_PROGRAM } from '../core/client.js';
@@ -158,10 +158,17 @@ async function sweepRuns(o: { core?: SweepCore; run?: (d: SweepDeps) => Promise<
     let bal = BigInt(below(40)) * 1_000_000n;
     let owed = BigInt(below(10)) * 300_000n;
     let lastRead = -1n;
+    /** In charge, the balance is read once more after a yes: here it has not moved, so the runs compare with the door alone. */
+    let again = false;
+    const core: SweepCore | undefined = o.core && { ...o.core, decide: async (...q) => (again = await o.core!.decide(...q)) };
     const log: string[] = [];
     const keep = below(20) === 0 ? TOP + BigInt(below(3)) : below(8) === 0 ? TOP - BigInt(below(3)) : BigInt(below(30)) * 1_000_000n;
     const d: SweepDeps = {
       balance: async () => {
+        if (again) {
+          again = false;
+          return lastRead;
+        }
         if (below(12) === 0) {
           log.push('balance unreadable');
           throw new Error('rpc down');
@@ -180,10 +187,11 @@ async function sweepRuns(o: { core?: SweepCore; run?: (d: SweepDeps) => Promise<
       keep,
       to: TO,
       log: (m) => void log.push(m),
-      alert: async (m) => void log.push(`alert ${m}`),
+      // Said only while kind 9 is asked: with it off, a float past 64 bits sends nothing and says nothing, as before.
+      alert: async (m) => void (/^sweep: past 64 bits/.test(m) ? assert.ok(o.core && keep + owed > TOP) : log.push(`alert ${m}`)),
       reserve: () => owed,
       ...(below(4) === 0 ? { before: async () => { if (below(3) === 0) throw new Error('payout rpc down'); owed -= owed > 200_000n ? 200_000n : 0n; } } : {}),
-      ...(o.core ? { core: o.core } : {}),
+      ...(core ? { core } : {}),
     };
     for (let step = 0; step < STEPS; step++) {
       const act = below(6);
@@ -277,7 +285,7 @@ test('kind 9 in charge, a program that is silent, refuses or differs: nothing se
   }
 });
 
-test('kind 9 in charge: the balance is read once, the amount asked is the amount sent, and nothing is re-read after the yes', async () => {
+test('kind 9 in charge: the amount asked is the amount sent, and the balance is read again after the yes', async () => {
   const asked: string[] = [];
   const dir = mkdtempSync(join(tmpdir(), 'sweep-order-'));
   const core = new CoreShadow({ file: join(dir, 'core.jsonl'), stateFile: join(dir, 'state.json'), sweep: 'on', answerMs: 10_000, log: () => undefined, ...nodeProgram(FAKE_CORE) });
@@ -296,10 +304,61 @@ test('kind 9 in charge: the balance is read once, the amount asked is the amount
     r.d.reserve = () => (reserveCalls++, 3_000_000n);
     assert.equal(await sweepOnce(r.d), HASH);
     assert.deepEqual(asked, [`${TO} 40000000 15000000 3000000 send 22000000`]);
-    assert.deepEqual(r.calls, ['balance 40000000', `transfer ${TO} 22000000`]);
+    assert.deepEqual(r.calls, ['balance 40000000', 'balance 40000000', `transfer ${TO} 22000000`]);
     assert.equal(reserveCalls, 1);
   } finally {
     await core.stop();
+  }
+});
+
+test('kind 9 in charge: a balance that fell while the program was asked sends nothing, and says so; one that rose sends what was asked', async () => {
+  for (const [after, sent] of [[39_999_999n, false], [40_000_000n, true], [50_000_000n, true], [undefined, false]] as const) {
+    let bal: bigint | undefined = 40_000_000n;
+    const r = rig({ inCharge: true, ask: () => undefined, decide: async () => ((bal = after), true) });
+    r.d.balance = async () => {
+      if (bal === undefined) throw new Error('rpc down');
+      return bal;
+    };
+    assert.equal(await sweepOnce(r.d), sent ? HASH : null, String(after));
+    assert.deepEqual(r.calls, sent ? [`transfer ${TO} 22000000`]
+      : after === undefined ? ['alert sweep held: the balance could not be read again after charter-core answered (rpc down); nothing sent, tried again at the next sweep']
+        : ['alert sweep held: the balance fell from 40000000 to 39999999 micro-USDC while charter-core was asked; nothing sent, tried again at the next sweep'], String(after));
+  }
+});
+
+test('kind 9 off or in shadow: the balance is read once, as before', async () => {
+  for (const core of [undefined, { inCharge: false, ask: () => undefined, decide: async () => assert.fail('not asked') } satisfies SweepCore]) {
+    const r = rig(core);
+    assert.equal(await sweepOnce(r.d), HASH);
+    assert.deepEqual(r.calls, ['balance 40000000', `transfer ${TO} 22000000`]);
+  }
+});
+
+test('numbers past what a line carries: off and in shadow sweep as before kind 9; in charge nothing is sent; asked of nobody, and said', async () => {
+  // A 20-digit float, a negative reserve, a balance past 64 bits.
+  for (const [balance, keep, reserve] of [[40_000_000n, 99_999_999_999_999_999_999n, 0n], [40_000_000n, 15_000_000n, -5n], [TOP + 10n, 15_000_000n, 0n]] as const) {
+    const run = async (core: SweepCore | undefined, sweep = sweepOnce) => {
+      const r = rig(core, balance);
+      Object.assign(r.d, { keep, reserve: () => reserve });
+      return { hash: await sweep(r.d), sent: r.calls.filter((c) => c.startsWith('transfer')), alerts: r.calls.filter((c) => c.startsWith('alert')) };
+    };
+    const before = await run(undefined, sweepOnceBefore);
+    assert.deepEqual(await run(undefined), before, 'off: the same outcome, and as silent');
+    const dir = mkdtempSync(join(tmpdir(), 'sweep-big-'));
+    const shadow = new CoreShadow({ file: join(dir, 'core.jsonl'), differsFile: join(dir, 'core-differs.json'), sweep: 'shadow', answerMs: 10_000, log: () => undefined, ...nodeProgram(FAKE_CORE) });
+    try {
+      const s = await run(shadow.sweeps);
+      assert.deepEqual([s.hash, s.sent], [before.hash, before.sent], 'shadow: the door decides as before');
+      assert.match(s.alerts.join(), /^alert sweep: past 64 bits or below 0: balance -?\d+, float \d+, owed -?\d+/);
+      await shadow.settled();
+      assert.equal(shadow.counts.asked, 0, 'no line can carry it');
+      assert.equal(existsSync(join(dir, 'core-differs.json')), false, 'and no false difference');
+    } finally {
+      await shadow.stop();
+    }
+    const on = await run({ inCharge: true, ask: () => assert.fail('asked'), decide: async () => assert.fail('asked') });
+    assert.deepEqual([on.hash, on.sent, on.alerts.length], [null, [], 1]);
+    assert.match(on.alerts[0]!, /nothing sent/);
   }
 });
 

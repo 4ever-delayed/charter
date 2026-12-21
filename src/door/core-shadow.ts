@@ -28,6 +28,8 @@ export interface CoreDiffer {
   unanswered?: boolean;
 }
 const HOUR_MS = 3_600_000;
+/** Whether a line can carry every one of these numbers: else there is nothing to ask, as in ServiceCore. */
+const askable = (fields: readonly bigint[]): boolean => fields.every((n) => n >= 0n && n < 1n << 64n);
 /** Kind 1: what the door may sign for one tick. */
 const TICK = RULES[0]!;
 /** Kind 2: one price per tick across attempts, restarts and channels. */
@@ -221,7 +223,7 @@ export class CoreShadow {
     const ranges = o.ranges ?? 'off';
     this.ranges = ranges === 'off' ? undefined : {
       inCharge: ranges === 'on',
-      ask: (host, q, ours) => this.client.ask(RANGES, host, rangeFields(q), rangeAnswerText(ours)),
+      ask: (host, q, ours) => void (askable(rangeFields(q)) && this.client.ask(RANGES, host, rangeFields(q), rangeAnswerText(ours))),
       decide: (host, q, ours) => this.agrees(RANGES, host, rangeFields(q), rangeAnswerText(ours), 'take' in ours, `charter-core gave no yes to the tick's ranges for host ${host}`),
       held: (why) => this.held(why),
       differs: (host, q, said) => this.differs(host, q, said),
@@ -282,6 +284,7 @@ export class CoreShadow {
    * was about as `about` says (`host <id>` unless said).
    */
   private shadowAsk(rule: CoreRule, who: string, fields: readonly bigint[], ours: string, about = `host ${who}`): void {
+    if (!askable(fields)) return;
     this.client.ask(rule, who, fields, ours, (said) => {
       if (said !== undefined && said !== ours) this.differ(`${about}: kind ${rule.kind} (${rule.name}) says ${said} where the door says ${ours}`);
     });
