@@ -6,8 +6,8 @@ any of this yet. `core/` is a program of its own and shares nothing with it.
 
 | Path | What it is |
 |---|---|
-| `base/src/` | The shared modules. `json.rt` reads and writes JSON, `http/` reads and writes the heads and bodies of HTTP/1.1, and has a server, `sha256.rt` makes a digest, `door_message.rt` makes the text that the door signs |
-| `base/specs/` | What the contracts mean. **To know what is promised, read these**, `Json.antt` for JSON and `Http.antt` for HTTP. `Reading.antt`, and the last part of `Http.antt`, are only what private functions promise one another |
+| `base/src/` | The shared modules. `json.rt` reads and writes JSON, `http/` reads and writes the heads and bodies of HTTP/1.1, and has a server, `sha256.rt` makes a digest, `door_message.rt` makes the text that the door signs, `lines.rt` splits a file of lines, and `store.rt` keeps files |
+| `base/specs/` | What the contracts mean. **To know what is promised, read these**, `Json.antt` for JSON, `Http.antt` for HTTP and `Lines.antt` for a file of lines. `Reading.antt`, and the last part of `Http.antt` and of `Lines.antt`, are only what private functions promise one another |
 | `base/proofs/` | Why it holds. Rattle checks these, so you need not. `Examples.antt` has worked examples |
 | `check/` | `base-check`, which answers questions about `base/` for the tests (`src/rattle-base/check.ts`) |
 | `serve/` | `base-serve`, a small service on 127.0.0.1, to test the server of `base/` (`src/rattle-base/server.test.ts`) |
@@ -222,6 +222,75 @@ contract says that it can't.
 and anything else 404 `{"error":"not_found"}`. Unlike Express it takes a path only as it is written here, reads JSON whatever
 its `Content-Type`, and takes a number, a string, `true`, `false` or `null` alone.
 
+## Files
+
+`store.rt` keeps what a service has to keep, in two kinds of file: one JSON value that is replaced whole (`replace`, `load`), as
+`LeaseStore` in `src/host/store.ts` has, and a JSON record on each line (`append`, `records`), as `GrantStore` in
+`src/door/grants.ts` has. `lines.rt` is the part of the second that opens no file: `records` reads with its `parse`, and that
+with `split`, and `append` writes what its `line` gives.
+
+**What Rattle checked** (the contracts in `base/src/lines.rt`, with `base/specs/Lines.antt`):
+
+- `split_joined`: lines with no line feed in them, each with one after it, are split into the same lines, the empty ones too, and
+  the end is not torn.
+- `whole`: of any text, the lines that `split` gives, each with its line feed, and then the torn end are the whole text. So no
+  byte is dropped, and an end is called torn exactly when something follows the last line feed.
+- `one_more`: a file whose end is torn or not, with what `line` gives after it, has the lines that it had, the torn end as a line
+  of its own if there was one, and the new record's line. `one_line`: a record with well-formed values has no line feed in it.
+- `reads_back`: from lines that were written of well-formed records, `parse` gives those records, in order, and none is lost.
+- The code of both modules does not panic.
+
+These speak of bytes in memory. **No contract says what is in a file, on a disk, or after a crash.**
+
+**What is only tested** (`src/rattle-base/store.test.ts`): everything that `store.rt` does to a file. That `LeaseStore` and
+`GrantStore` read what it wrote, and it what they wrote; which errors it gives; the modes; a full disk; and that when it is killed
+at any moment of `replace`, 500 times, the file has the old value or the new one. How `parse` treats a line that was not written
+by `write` is tested too.
+
+**Killing a process does not test a power cut.** What was written is still in the memory of Linux then, and reaches the disk
+later. That the calls which sync are made, and in which order, was looked at with `strace` once. That the disk keeps what was
+synced is taken from Linux and from the disk. No test here cuts the power.
+
+| | What it does |
+|---|---|
+| `replace` | Removes a `<path>.tmp-rt` that was left, makes a new one with mode 0600, writes it, syncs it, renames it to `path`, and syncs the folder. After an error the old file is there, and the temporary one is removed if it can be |
+| `load` | None only when no file has that name. A file that is empty or not JSON is an error |
+| `append` | One write of the record and its line feed, and a line feed before them if the end is torn. Then it syncs the data. It makes a file with mode 0600 if there is none, and syncs the folder before the first record goes in. A write that took fewer bytes is the error `WriteZero`, and the next `append` ends what it left |
+| `records` | Ends a torn last line in the file first, then reads. If it can't end it, as on a full disk, that is an error. A record that lacks only its line feed is kept. A line that can't be read is lost, and counted. A line with nothing in it but space is passed over and not counted |
+
+A file has at most 64 MiB (`LONGEST`). A longer one is refused before memory is taken for it, and `replace` and `append` refuse to
+make one, since it could not be read again. What is read takes more memory than its bytes: a file of nothing but short lines or
+short numbers takes many times its length. 64 MiB of the line `1` took 1.6 GB in `base-check`.
+
+### What is left to the caller
+
+- **One writer for each file.** Two calls that write one file must not overlap, in one process or in two. `records` is such a
+  call, since it may end a line. Nothing locks. `load` may run beside a `replace`.
+- **An `append` that gave an error may have put its record in the file all the same**, as when only the sync failed. So whoever
+  tries again may have it twice, and has to look with `records`, or give each record an id.
+- If the sync of the folder fails, which is the last step of `replace`, the error is given though the new file is in place. A
+  power cut may then bring back the old one.
+- To look at how many lines `records` lost. It is not an error.
+- A record has to be well formed, which is what `read` gives, or it may be lost when it is read. And it has to be an array or an
+  object: `12` is what is left of a `123` that was cut short.
+- To look at the shape of what comes back: any JSON is a record.
+- To make the folder.
+
+### Where it differs from the stores in TypeScript
+
+| | Here | `LeaseStore`, `GrantStore` |
+|---|---|---|
+| Sync | Before each call returns | None. Of the stores in `src/door`, only the two of the referrals sync, and not their folder |
+| A line that is not UTF-8 | Lost, and counted | Read, with U+FFFD in place of the bad bytes |
+| Lines that are lost | Counted | Passed over in silence |
+| A line of space that is not ASCII, such as U+00A0 | Lost, and counted | Passed over, as any space |
+| A record that is JSON and not a grant | Given to the caller | Passed over |
+| JSON that `JSON.parse` takes and `read` does not (above) | Lost, or an error of `load` | Read |
+| The folder is not there | `NotFound` when writing | It is made |
+| A file of records in a folder that may not be entered | An error | `GrantStore` takes it for no file |
+| A file over 64 MiB | An error | Read |
+| The temporary file | `<path>.tmp-rt`, and one that is left is removed by the next `replace` | `<path>.tmp-<pid>`, which stays |
+
 ## base-check
 
 A question is one byte that names an operation, a length as 4 bytes with the lowest first, and that many bytes. An answer is
@@ -237,7 +306,16 @@ one byte, 0 for ok or 1 for refused, a length the same way, and the bytes, which
 | `p` | The same for a response, with `status` in place of `method` and `target` | The same |
 | `w` | Writes a head: of a response for `[status, headers, length]`, of a request for `[method, target, headers, length]` | Those of `j`; `shape`; `None` for a head that it does not write |
 | `c` | Joins chunks. The limit comes first, as 4 bytes, and in the answer how many bytes the chunks took. The answer is empty if they have not all come | `Syntax`, `TooLong`, `Conflict`; `shape` with no limit |
+| `r` | Replaces a file: its path, a line feed, and the bytes. The answer is empty | `shape` with no line feed, and those of a file, below |
+| `l` | The JSON that a file holds. The path is all of the question, and the answer is empty if there is no file | Those of a file |
+| `a` | Adds a record: the path of the file, a line feed, and the record as JSON. The answer is empty | `shape`, those of `j` for the record, and those of a file |
+| `d` | The records of a file, as `[[record, ..], lost]` | Those of a file |
 | any other | | `op` |
+
+The last four work on files under the folder that is the program's only argument. They are refused as `folder` without one, and
+as `path` for a path that is empty, starts with `/`, or has a part `..`. A link in the folder is followed. An error of the file
+has the name of its `ErrorKind`: `NotFound` (the folder of the file is not there), `PermissionDenied`, `IsADirectory`,
+`InvalidData`, `FileTooLarge`, `StorageFull` or `WriteZero`, and `io` for any other.
 
 To add one, add a line to `answer` in `check/src/main.rt` and to this table. A test asks it with `ask()`.
 

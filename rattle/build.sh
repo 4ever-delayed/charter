@@ -135,6 +135,13 @@ as_many refused bare-line-feed check "$no_return" src/base/http/head.rt 'out.ext
 as_many refused never-a-conflict check "$two_lengths" src/base/http/body.rt 'if fixed.is_some() || coding.is_some() {' 'if false {'
 # A body in chunks that is within the limit only chunk by chunk, and not as a whole.
 as_many refused each-chunk-alone check "$(goals base-http-body-impl-Chunks-add)" src/base/http/body.rt 'size(rest, self.limit - self.body.len())' 'size(rest, self.limit)'
+# A file of lines. A line that is dropped when it is empty; a record that is put on the line of a torn one, and lost with it.
+dropped='expected type `known.args.text.now ≡ joined (held known.borrow-push.new) ++ known.if-starts_with.value.now`'
+as_many refused no-empty-line check "$dropped" src/base/lines.rt 'rest = after;' 'rest = if after.starts_with(b"\n") { after.split_at(1).1 } else { after };'
+glued='the goal fails, where it asks for `Path ℕ 32 10`, at `known.if-is_torn.out`'
+as_many refused on-the-torn-line check "$glued" src/base/lines.rt "if is_torn {
+        out.push(b'\n');" "if is_torn {
+        out.push(b' ');"
 # The server asks that its handler never panics: one that says it may.
 may_panic='goal serve-requires-clause-never_panics'
 as_many refused a-handler-that-may-panic serve "$may_panic" src/main.rt 'fn answer(request: &Request, body: &[u8]) -> Answer {' 'fn answer(request: &Request, body: &[u8]) -> Answer panics_only_if { ⊤ } {'

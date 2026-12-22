@@ -9,5 +9,11 @@ pub mod http;
 /// JSON: reading it, and writing it, nearly as `JSON.stringify` does.
 pub mod json;
 
+/// A file of lines, as bytes: one JSON value on each.
+pub mod lines;
+
 /// SHA-256, and bytes in hex.
 pub mod sha256;
+
+/// Files: one that is replaced whole, and one that records are added to.
+pub mod store;

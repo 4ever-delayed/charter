@@ -11,15 +11,18 @@ from Rattle.job.crate.given use
     base-http-server-read_chunks-given,
     base-json-array-given, base-json-object-given, base-json-is_number-given, base-json-run-given,
     base-json-skip-given, base-json-string-given, base-json-write_items-given, base-json-write_members-given,
-    base-json-write_string-given
+    base-json-write_string-given,
+    base-lines-parse-given, base-lines-run-given, base-lines-split-given
 from Rattle.job.crate.proofs.Base.Values use ItemsFit, ItemsLeft, MembersFit, MembersLeft
 from Rattle.core.specs.Numbers.Decimal use AreDigits
 from Rattle.job.specs.Base.Http use
     AreFine, Clean, Fits, IsName, codings, found, header_lines, is_called, joined, lengths
 from Rattle.job.specs.Base.Json use escapes, later_items, later_members, steps, written_items, written_members
+from Rattle.job.specs.Base.Lines use
+    AreLines, AreRecords, held, joined as joined_lines, run as run_of_line, texts
 from Rattle.job.specs.Base.Reading use IsText, closed, run, skip
 from Rattle.job.types use
-    Start, base-json-Json-Obj-pair-list as Members, base-json-Json-list as Items,
+    Start, base-json-Json as Json, base-json-Json-Obj-pair-list as Members, base-json-Json-list as Items,
     base-json-Json-Obj-pair-list-back as back_members, base-json-Json-list-back as back_items
 from RattleGenerated.Prelude use List, None, cond, length, ℕ, ◌+◌, ◌++◌, ◌∷◌, ◌≡◌, ◌≤◌, ◌⊎◌
 
@@ -147,3 +150,25 @@ base-http-body-size = record {
 
 abbrev pub base-http-server-read_chunks {𝓁} : base-http-server-read_chunks-given {𝓁, _}
 base-http-server-read_chunks = record { loop-chunks = λ now. Fits now.args.limit now.chunks; }
+
+-- ---- lines
+
+abbrev pub base-lines-run {𝓁} : base-lines-run-given {𝓁, _}
+base-lines-run = record {
+  loop-byte = λ now. (now.n + run_of_line now.byte-iterator ≡ run_of_line now.args.text.now)
+      × (now.n + length now.byte-iterator ≡ length now.args.text.now);
+}
+
+-- The lines that were found, joined, and what is left are the whole text.
+abbrev pub base-lines-split {𝓁} : base-lines-split-given {𝓁, _}
+base-lines-split = record {
+  each = λ now. (now.args.text.now ≡ joined_lines (held now.found) ++ now.rest.now) × AreLines (held now.found);
+}
+
+-- If the text was written of records, those that were read, joined to those of the lines left, are all, and none is lost.
+abbrev pub base-lines-parse {𝓁} : base-lines-parse-given {𝓁, _}
+base-lines-parse = record {
+  loop-line = λ now. (all : List Json) → AreRecords all → now.args.text.now ≡ joined_lines (texts all)
+      → (left : List Json) × (all ≡ now.records ++ left) × AreRecords left × (held now.line-iterator ≡ texts left)
+        × (now.lost ≡ 0);
+}

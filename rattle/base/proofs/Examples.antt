@@ -1,8 +1,9 @@
--- Worked examples, so that a slip in what specs/Json.antt or specs/Http.antt says shows here.
+-- Worked examples, so that a slip in what specs/Json.antt, specs/Http.antt or specs/Lines.antt says shows here.
 
 from Rattle.job.crate.proofs.Base.Numbers use integer_has_no_point
 from Rattle.job.specs.Base.Http use Header, Says, head, header_line, joined, length_lines, lines, status_line
 from Rattle.job.specs.Base.Json use WellFormed, steps, written
+from Rattle.job.specs.Base.Lines use joined as joined_lines
 from Rattle.job.types use
     Arr, Chunked, Fixed, Int, Null, Obj, Raw, Start, Str, Bool as Truth, None as NotSaid,
     base-http-body-Length as Length, base-json-Json as Json,
@@ -90,3 +91,9 @@ both_ways : (limit : ℕ) (said : Length)
 both_ways limit (Fixed n) (_, is, _) = absurd (cc only is)
 both_ways limit Chunked (_, is) = absurd (cc only is)
 both_ways limit NotSaid (is, _) = absurd (cc only is)
+
+-- ---- lines
+
+-- An empty line is a line, and each has its line feed, the last one too.
+some_file : joined_lines [ bytes "a", [], bytes "b" ] ≡ bytes "a\n\nb\n"
+some_file = refl

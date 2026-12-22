@@ -5,21 +5,27 @@
 //! is one byte, 0 for ok and 1 for refused, a length the same way, and the bytes: of a refusal they are its name. The
 //! operations are in `answer`, and any other is refused as `op`.
 //!
+//!     base-check [folder]
+//!
+//! The operations on files work on those under the folder, and are refused without one.
+//!
 //! It exits with 0 when its input ends after a question, and with 2 when a length is over `LONGEST`, when the input ends
-//! inside a question, or when it can't be read or written. No contract speaks of any of this.
+//! inside a question, when it can't be read or written, or when there are more arguments. No contract speaks of any of this.
 
 #![targets("x86_64-linux")]
 #![never_panics]
 
-use std::io::{self, Errno};
+use std::env;
+use std::io::{self, Errno, ErrorKind};
 
 mod base;
 
 use base::door_message::door_message;
 use base::http::body::{BodyBad, Length, length_of, unchunk};
-use base::http::head::{HeadBad, read_request, read_response, write_request, write_response};
+use base::http::head::{HeadBad, cut, read_request, read_response, write_request, write_response};
 use base::json::{self, Bad, Json};
 use base::sha256::{hex, sha256};
+use base::store;
 
 const INPUT: u32 = 0;
 const OUTPUT: u32 = 1;
@@ -31,7 +37,8 @@ const LONGEST: usize = 4194304;
 const LONGEST_BODY: usize = 163840;
 
 /// What an operation makes of its bytes, or the name of its refusal.
-fn answer(operation: u8, bytes: &[u8]) -> Result<Vec<u8>, &'static str> {
+#[unconfined]
+fn answer(operation: u8, bytes: &[u8], folder: Option<&str>) -> Result<Vec<u8>, &'static str> {
     match operation {
         b'j' => rewrite(bytes),
         b's' => Ok(hex(&sha256(bytes)).into_bytes()),
@@ -40,6 +47,10 @@ fn answer(operation: u8, bytes: &[u8]) -> Result<Vec<u8>, &'static str> {
         b'p' => response(bytes),
         b'w' => head(bytes),
         b'c' => chunks(bytes),
+        b'r' => replace(bytes, folder),
+        b'l' => load(bytes, folder),
+        b'a' => append(bytes, folder),
+        b'd' => records(bytes, folder),
         _ => Err("op"),
     }
 }
@@ -133,6 +144,91 @@ fn chunks(bytes: &[u8]) -> Result<Vec<u8>, &'static str> {
         }
         Ok(None) => Ok(out),
         Err(bad) => Err(body_bad(bad)),
+    }
+}
+
+// ---- Files
+
+/// Replaces a file: its path, a line feed, and the bytes that it is to have.
+#[unconfined]
+fn replace(bytes: &[u8], folder: Option<&str>) -> Result<Vec<u8>, &'static str> {
+    let Some((path, content)) = cut(bytes, b'\n') else { return Err("shape"); };
+    done(store::replace(under(folder, path)?.as_str(), content))
+}
+
+/// The value that a file holds, and nothing at all if there is no file.
+#[unconfined]
+fn load(path: &[u8], folder: Option<&str>) -> Result<Vec<u8>, &'static str> {
+    match store::load(under(folder, path)?.as_str()) {
+        Ok(Some(v)) => Ok(written(v)),
+        Ok(None) => Ok(Vec::new()),
+        Err(error) => Err(kind(error.kind())),
+    }
+}
+
+/// Adds a record to a file: its path, a line feed, and the record.
+#[unconfined]
+fn append(bytes: &[u8], folder: Option<&str>) -> Result<Vec<u8>, &'static str> {
+    let Some((path, record)) = cut(bytes, b'\n') else { return Err("shape"); };
+    let record = read(record)?;
+    done(store::append(under(folder, path)?.as_str(), &record))
+}
+
+/// The records of a file and how many lines were lost, as `[[record, ..], lost]`.
+#[unconfined]
+fn records(path: &[u8], folder: Option<&str>) -> Result<Vec<u8>, &'static str> {
+    let (records, lost) = match store::records(under(folder, path)?.as_str()) {
+        Ok(it) => it,
+        Err(error) => return Err(kind(error.kind())),
+    };
+    let Ok(lost) = i64::try_from(lost) else { return Err("shape"); };
+    let mut items: Vec<Json> = Vec::new();
+    items.push(Json::Arr(records));
+    items.push(Json::Int(lost));
+    Ok(written(Json::Arr(items)))
+}
+
+/// The path under the folder. It may not be empty, start with `/`, or have a part `..`.
+fn under(folder: Option<&str>, path: &[u8]) -> Result<String, &'static str> {
+    let Some(folder) = folder else { return Err("folder"); };
+    let Ok(text) = str::from_utf8(path) else { return Err("path"); };
+    if text.len() == 0 || path.starts_with(b"/") {
+        return Err("path");
+    }
+    let mut rest = path;
+    while let Some((part, after)) = cut(rest, b'/') {
+        if part == b".." {
+            return Err("path");
+        }
+        rest = after;
+    }
+    if rest == b".." {
+        return Err("path");
+    }
+    let mut whole = folder.to_string();
+    whole.push('/');
+    whole.push_str(text);
+    Ok(whole)
+}
+
+fn done(result: io::Result<()>) -> Result<Vec<u8>, &'static str> {
+    match result {
+        Ok(()) => Ok(Vec::new()),
+        Err(error) => Err(kind(error.kind())),
+    }
+}
+
+/// The name of an error that a test asks for, and `io` for any other.
+fn kind(kind: ErrorKind) -> &'static str {
+    match kind {
+        ErrorKind::NotFound => "NotFound",
+        ErrorKind::PermissionDenied => "PermissionDenied",
+        ErrorKind::IsADirectory => "IsADirectory",
+        ErrorKind::InvalidData => "InvalidData",
+        ErrorKind::FileTooLarge => "FileTooLarge",
+        ErrorKind::StorageFull => "StorageFull",
+        ErrorKind::WriteZero => "WriteZero",
+        _ => "io",
     }
 }
 
@@ -241,8 +337,26 @@ fn reply(status: u8, bytes: &[u8]) -> bool {
     write_all(out.as_slice()).is_ok()
 }
 
+/// The folder that the only argument names, if there is one. None if the arguments are not these. The program's own name is
+/// the first.
+fn read_arguments() -> Option<Option<String>> {
+    let mut arguments = env::args();
+    let _ = arguments.next_bytes()?;
+    let Some(bytes) = arguments.next_bytes() else { return Some(None); };
+    let Ok(folder) = str::from_utf8(bytes) else { return None; };
+    if arguments.next_bytes().is_some() {
+        return None;
+    }
+    Some(Some(folder.to_string()))
+}
+
 #[unconfined]
 fn main() -> u8 {
+    let Some(folder) = read_arguments() else { return 2; };
+    let folder = match &folder {
+        Some(folder) => Some(folder.as_str()),
+        None => None,
+    };
     loop {
         let Ok(head) = take(5) else { return 2; };
         if head.len() == 0 {
@@ -257,7 +371,7 @@ fn main() -> u8 {
         if bytes.len() < length {
             return 2;
         }
-        let sent = match answer(operation, bytes.as_slice()) {
+        let sent = match answer(operation, bytes.as_slice(), folder) {
             Ok(out) => reply(0, out.as_slice()),
             Err(name) => reply(1, name.as_bytes()),
         };

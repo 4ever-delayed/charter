@@ -4,4 +4,5 @@ pub mod Values
 pub mod Examples
 pub mod Json
 pub mod Http
+pub mod Lines
 pub mod Server
