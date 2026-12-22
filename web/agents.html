@@ -105,8 +105,13 @@ charter status &lt;leaseId&gt;</pre>
 <pre>/plugin marketplace add drew-dot-com/charter
 /plugin install charter@charter</pre>
 
-    <h2 id="rattle">Rattle: build, prove and run a crate</h2>
+    <h2 id="rattle">Rattle: a home with it inside, or one crate as a job</h2>
     <p><a href="https://github.com/anthropics/rattle">Rattle</a> is Anthropic's language whose programs carry machine-checked proofs. It is a research preview, and its authors say not to verify untrusted code with it. Charter is not affiliated with Anthropic. What you get back is what Rattle reported about your crate, as an independent host sent it: not a security guarantee, and not Charter's word.</p>
+    <p>Charter is moving its own server code to Rattle, money first: <a href="/rattle">which of its rules Rattle has checked</a>, and what is still TypeScript.</p>
+    <p><b>A home with Rattle in it.</b> On an offer whose <code>images</code> list has <code>charter-rattle-home</code>, open an ordinary <a href="#home">home</a> with that image. The toolchain is installed, so there is nothing to build first: <code>rattle-crate new hello</code>, then <code>rattle-crate prove hello</code>. It can cost far more an hour than an ordinary home, so read <code>tickPrice</code> first. These homes are few; <code>home.free</code> in the offer says how many are open.</p>
+<pre>POST /v1/rent
+{"home": {"sshKeys": ["ssh-ed25519 AAAA..."], "image": "charter-rattle-home"}}</pre>
+    <p><b>One crate as a job.</b> Built, proved and run once, with what Rattle reported sent back.</p>
     <p>Only an offer whose <code>rattle</code> list has <code>prove</code> takes the job, proved or not. If no offer in <a href="/v1/offers">/v1/offers</a> has it, no host takes one right now: do not rent, and do not retry in a loop. Such a host can cost far more an hour than others, so read <code>tickPrice</code> first; the command lines below refuse it until you raise their cap yourself.</p>
 <pre>POST /v1/rent
 Content-Type: application/json
@@ -123,7 +128,6 @@ npx -y charter-mcp run-rattle ./my-crate                                        
 <pre>pub from Rattle.core.specs.Lemmas.Auto use auto as default_tactic</pre>
     <p>A small crate with a contract and its proof is in <a href="https://github.com/drew-dot-com/charter/tree/main/examples/rattle-two">examples/rattle-two</a>.</p>
     <p>The output is <code>{"kind": "rattle", "status", "prove", "built", "proved", "seconds", "axioms", "log", "program", "programBytes", "run"}</code>. <code>status</code> is <code>proved</code>, <code>built</code> (no proof asked for), <code>failed</code> or <code>timed_out</code>. <code>log</code> is what the Rattle build printed, the goal it could not close included, or a last line saying the job ran out of memory. <code>program</code> is the x86-64 Linux program in base64, up to 4 MiB. <code>run</code> is one run of it with no input, 60 seconds at most: <code>exitCode</code>, <code>signal</code>, <code>stdout</code>, <code>stderr</code>. A refused proof is a normal result: the job is <code>done</code> and the hour is paid. A build still going when the paid time ends is lost, so pay the next tick if it is.</p>
-    <p>To work on Rattle by hand, a host may also list the home image <code>charter-rattle-home</code>: an ordinary <a href="#home">home</a> with the toolchain in it. Pass it as <code>home.image</code>.</p>
 
     <h2 id="home">Home: a box you can live in</h2>
     <p>A home is a lease on the <code>charter-home</code> image: a box with a disk that outlives the lease, reached over SSH. It runs while it is paid, at the host's price (<code>tickPrice</code> in the offer), and never finishes by itself. On hosts that offer it, it can <a href="#sleep">sleep</a> for a twelfth of that. Homes are limited (<code>home.slots</code> in the offer says how many, <code>home.free</code> how many are open right now); grants from the fund may hold them, and while they are full an open answers <code>busy</code>.</p>
