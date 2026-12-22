@@ -1546,6 +1546,41 @@ The full 100,000 random runs and the replay of the live door's recorded question
 and the `sweep:` lines of the door's log) through both sides are still to do before `CHARTER_CORE_SWEEP` may be set to
 `on`. The sweep runs once a day, so this is a rule that fires less than once a day: both are required.
 
+### Kind 11: the door's capital at risk (`CHARTER_CORE_CAPITAL`)
+
+Kind 3 weighs a deposit by two totals: what the door has at risk with the host, and with every host of its standing. Each is a sum
+over hosts of the deposits not withdrawn (`capital.json`) less what the host has charged (its channel records), and never less than
+nothing for one host (`src/door/risk-rule.ts`). `charter-core` adds up the same numbers as kind 11: `risk <total>` or `no too_big`.
+One deposit asks one line for the host and one for every 11 hosts of its standing, each on top of the total before it.
+
+- **Off (unset) or `shadow`:** the door's own sums are used, exactly as before. In `shadow` the door also asks `charter-core` and
+  writes both answers to `core-shadow.jsonl` as `"rule":"capital"`; a difference alerts under the key `core-shadow`.
+- **`on`:** a deposit is signed only when the program gives both totals as the door has them, and only then is kind 3 asked (when
+  it is on). With no yes nothing is signed or booked, no host is blamed, and the renter gets 503 `retry_later`, as for kind 3;
+  `core-state.json` says "a payment was not signed" and names the totals. Deposits take turns door-wide, also with kind 3 off.
+
+It checks deposits only. The other uses of the same total (which hosts are probed, `funding: 'waiting'`, whether a host may name
+another channel config) stay TypeScript. With `on`, a program without kind 11 stops the door at start with `CHARTER_CORE_CAPITAL
+needs a newer charter-core`. The undo is the setting: remove it, or set `shadow`, and recreate the door.
+
+### Kind 12: an ended allowance's refund (`CHARTER_CORE_REFUND`)
+
+When an allowance ends the biller revokes the permission, books what the chain shows was pulled, and sends the credit back
+(`finish` in `src/allow/biller.ts`). `charter-core` answers the same question as kind 12 (`src/allow/refund-rule.ts`): `refund
+<credit>`, `no open` (the permission can still be pulled from), `no sent` (a refund is out whose outcome is not known) or `no
+nothing`. It is the biller's own program, the one kind 7 uses.
+
+- **Off (unset) or `shadow`:** the biller's own rule decides, exactly as before. In `shadow` it also asks, and writes both answers
+  to `/root/charter-allow/data/core-shadow.jsonl` as `"rule":"refund"`; a difference alerts under `allow-core-shadow`.
+- **`on`:** the refund is recorded as in flight, and sent, only on the program's yes to the biller's own amount. With no yes the
+  permission is already revoked, nothing is sent or recorded as sent, the credit and the decided end are kept, the allowance is not
+  posted as ended, the problem is `core`, and the next cycle, a minute later, asks again. `core-state.json` says "an allowance
+  refund was not sent". An allowance that ends with no credit asks nothing.
+
+With `on`, a program without kind 12 stops the biller at start with `CHARTER_CORE_REFUND needs a newer charter-core`. The undo is the
+setting: remove it from `allow.env`, or set `shadow`, and recreate `charter-allow`. Refunds are rare, so a quiet
+`core-shadow.jsonl` shows nothing: look for `"rule":"refund"`.
+
 ### Kind 10: paid time, asked by a host (`CHARTER_CORE_PAID`)
 
 A host credits a paid tick by moving the lease's paid time on by one interval at the rate in force: one paid hour lasts an
