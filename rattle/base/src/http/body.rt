@@ -87,8 +87,9 @@ fn number(text: &[u8]) -> Result<usize, BodyBad>
 }
 
 /// The body that some chunks hold, and how many bytes they took, with the trailers and the blank line. None if they have
-/// not all come: the caller asks again with more. What is wrong is refused as soon as it is there, and a chunk over the
-/// limit before its bytes are.
+/// not all come: the caller asks again with all of them and more, and each call starts again from the first byte. A chunk
+/// over the limit is refused before its bytes are there. An extension or a trailer is judged when its line ends, or has
+/// more bytes than are left for it.
 ///
 /// A size has at most 8 hex digits. An extension is `;name` or `;name=value`, with no space and no quotes. A trailer is
 /// a header, but none that says a length. So what came and is not finished has at most 13 bytes for each of the body,

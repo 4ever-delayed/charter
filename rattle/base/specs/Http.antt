@@ -54,6 +54,11 @@ request_line method target = method ++ (32 ∷ (target ++ bytes " HTTP/1.1"))
 abbrev pub head : (first : List ℕ) → List Header → (body_len : ℕ) → List (List ℕ)
 head first headers body_len = first ∷ header_lines headers ++ [ length_line body_len, [] ]
 
+-- Lines, each with the end that a writer gives it: a carriage return and a line feed.
+abbrev pub joined : List (List ℕ) → List ℕ
+joined [] = []
+joined (line ∷ rest) = line ++ 13 ∷ 10 ∷ joined rest
+
 -- ---- Which headers say a length
 
 abbrev pub lower : ℕ → ℕ
@@ -69,10 +74,11 @@ is_called (byte ∷ name) (other ∷ key) = eqb (lower byte) other && is_called 
 abbrev pub names_length : List ℕ → Bool
 names_length name = is_called name (bytes "content-length") || is_called name (bytes "transfer-encoding")
 
--- What stands before the first colon of a line.
+-- What stands before the first colon of a line, without its spaces (32) and tabs (9), which some readers pass over.
 abbrev pub name_of : List ℕ → List ℕ
 name_of [] = []
-name_of (byte ∷ rest) = cond (eqb byte 58) [] (byte ∷ name_of rest)
+name_of (byte ∷ rest) =
+    cond (eqb byte 58) [] (cond (eqb byte 32 || eqb byte 9) (name_of rest) (byte ∷ name_of rest))
 
 -- Those lines whose name is `Content-Length` or `Transfer-Encoding`.
 abbrev pub length_lines : List (List ℕ) → List (List ℕ)
@@ -112,9 +118,9 @@ abbrev pub Clean : List ℕ → Type 0
 Clean [] = ⊤
 Clean (byte ∷ rest) = ((byte ≢ 10) × (byte ≢ 13)) × Clean rest
 
--- And none ends a name.
+-- And none ends a name, or is passed over in one.
 abbrev pub InName : ℕ → Type 0
-InName byte = (byte ≢ 10) × (byte ≢ 13) × (byte ≢ 58)
+InName byte = (byte ≢ 10) × (byte ≢ 13) × (byte ≢ 58) × (byte ≢ 32) × (byte ≢ 9)
 
 abbrev pub IsName : List ℕ → Type 0
 IsName [] = ⊤
@@ -124,11 +130,6 @@ IsName (byte ∷ rest) = InName byte × IsName rest
 abbrev pub AreFine : List Header → Type 0
 AreFine [] = ⊤
 AreFine (it ∷ rest) = (IsName it.0.now × Clean it.1.now × (names_length it.0.now ≡ false)) × AreFine rest
-
--- Lines, each with the end that a writer gives it.
-abbrev pub joined : List (List ℕ) → List ℕ
-joined [] = []
-joined (line ∷ rest) = line ++ 13 ∷ 10 ∷ joined rest
 
 -- What `length_of` has found so far.
 abbrev pub found : Option Slice → List (List ℕ)

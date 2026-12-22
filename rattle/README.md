@@ -101,11 +101,11 @@ message ends can be made to take a part of one for another, so what others read 
 
 **What Rattle checked** (the contracts, with `base/specs/Http.antt`):
 
-- `no_injection`: when `write_response` or `write_request` gives a head, that head has exactly these lines: the first, one
-  for each header given, in order, `name: value`, then `Content-Length`, and the blank one. That holds also for a reader
-  that ends a line at a carriage return or a line feed alone.
-- `one_length`: of the lines after its first, exactly one has the name `Content-Length` or `Transfer-Encoding`, in any case,
-  and it is the `Content-Length` of the body's length that was given.
+- `no_injection`: when `write_response` or `write_request` gives a head, its bytes are exactly these lines, each with CR LF
+  after it: the first, one for each header given, in order, `name: value`, then `Content-Length`, and the blank one. And a
+  reader that also ends a line at a carriage return or a line feed alone finds the same lines, and no more.
+- `one_length`: of the lines after its first, exactly one has the name `Content-Length` or `Transfer-Encoding`, in any case
+  and with any spaces or tabs in it or around it, and it is the `Content-Length` of the body's length that was given.
 - `length_is_one`: `length_of` gives a number only when there is one `Content-Length`, which is digits alone that write that
   number, no `Transfer-Encoding`, and the number is within the limit. It gives `Chunked` only when there is one
   `Transfer-Encoding`, which is `chunked` in any case and nothing else, and no `Content-Length`. It gives `None` only when
@@ -113,10 +113,11 @@ message ends can be made to take a part of one for another, so what others read 
 - `within`: a body that `unchunk` gives is within the limit, and took no more bytes than there were.
 - The code does not panic.
 
-**What is only tested** (`src/rattle-base/http-parse.test.ts`): that a head is read rightly, against `node:http` on loopback
-with 50,000 random heads and 10,000 damaged ones; that chunks are joined rightly, against the same with 10,000 random bodies
-and 10,000 damaged ones; what is refused, and by which name. Nothing was compared with Caddy. **The contracts do not say
-that a call ends,** nor that what is well formed is taken.
+**What is only tested** (`src/rattle-base/http-parse.test.ts`): that the head of a request is read rightly, against the
+server of `node:http` on loopback with 50,000 random heads and 10,000 damaged ones; that of a response, against its client with
+10,000 damaged heads; that chunks are joined rightly, against the server with 10,000 random bodies and 10,000 damaged ones;
+that a message ends at the same byte as for Node; what is refused, and by which name. Nothing was compared with Caddy.
+**The contracts do not say that a call ends,** nor that what is well formed is taken.
 
 **Limits.** A head has at most 16,384 bytes, with its blank line, and 1,000 headers. A `Content-Length` has at most 19 digits,
 and the size of a chunk 8. All the extensions and trailers of one body have at most 8,192 bytes together, where each trailer
@@ -126,7 +127,7 @@ counts with its CR LF. A chunk over the limit is refused when its size is read, 
 
 Refused here, though `node:http` takes it:
 
-| In a head | Refused as |
+| In the head of a request, and all but the second and third row in that of a response | Refused as |
 |---|---|
 | A byte over 0x7e in a value, which Node reads as latin1 | `Syntax` |
 | A target that does not start with `/`, such as `http://a.example/` or `*`, or that has a `#` | `Syntax` |
@@ -136,6 +137,11 @@ Refused here, though `node:http` takes it:
 | A `Transfer-Encoding` that is not `chunked` alone. Node gives the request to its handler, and may fail later | `Syntax` |
 | A `Transfer-Encoding` in HTTP/1.0 | `Syntax` |
 | A `Content-Length` of more than 19 digits, also when the first are zeros | `TooLong` |
+
+| In the first line of a response | Refused as |
+|---|---|
+| A status under 100 or over 599: `600`, `999`, `000`, and `099`, which Node reads as 99 | `Syntax` |
+| A phrase after the status with a byte over 0x7e, or with a control character that is not a tab | `Syntax` |
 
 | In a body in chunks | Refused as |
 |---|---|
@@ -147,7 +153,8 @@ Refused here, though `node:http` takes it:
 Taken here, though `node:http` refuses it: a method that Node does not know, such as `BREW` or `get`, and `CONNECT` with a
 path. A method is any token, and the service has to refuse those that it does not have.
 
-A test pins each of these. No other difference is known.
+A test pins each of these. The comparisons above, with Node 22, found no other. They changed one place in a valid message, so
+they do not say that there is none.
 
 ### What is left to the caller
 
@@ -156,6 +163,7 @@ A test pins each of these. No other difference is known.
 - The version: `Request` does not say whether it was HTTP/1.0.
 - No body follows the head of a response to `HEAD`, or one with status 1xx, 204 or 304, whatever `length_of` says.
 - A response whose length is not said ends with its connection. A request whose length is not said has no body.
+- To call `unchunk` with all that came of the body, and not for every few bytes: each call starts again from the first.
 - To give up on chunks that do not end. What came and is not finished has at most 13 bytes for each byte of the limit, and
   about 8 KiB more.
 

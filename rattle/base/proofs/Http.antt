@@ -90,7 +90,7 @@ lines_of_head first headers n clean fine =
 name_stops : (name rest : List ℕ) → IsName name → name_of (name ++ 58 ∷ rest) ≡ name
 name_stops [] rest _ = refl
 name_stops (byte ∷ name) rest (first, later) =
-    let on : name_of (byte ∷ name ++ 58 ∷ rest) ≡ byte ∷ name_of (name ++ 58 ∷ rest) = grind_qf only first.2 in
+    let on : name_of (byte ∷ name ++ 58 ∷ rest) ≡ byte ∷ name_of (name ++ 58 ∷ rest) = grind_qf only (first.2, first.3, first.4) in
     on ∙ ap (byte ∷◌) (name_stops name rest later)
 
 pub one_says_length : (headers : List Header) (n : ℕ) → AreFine headers
@@ -138,8 +138,8 @@ base-http-head-write_headers-returns-clause-no_injection known all is =
       ∙ ap (λ it. known.loop-name.out ++ joined (header_lines it)) (sym none_left) ∙ known.loop-name.invariant.0 in
     let fine : AreFine headers = known.loop-name.invariant.1 (subst AreFine (sym none_left) tt) in
     let all_is : all ≡ known.loop-name.out ++ joined [ length_line n, [] ] = grind (auto, append_assoc) in
-    ap lines (written_whole first known.loop-name.out all headers n before_is all_is)
-    ∙ lines_of_head first headers n known.requires fine
+    let whole = written_whole first known.loop-name.out all headers n before_is all_is in
+    (whole, ap lines whole ∙ lines_of_head first headers n known.requires fine)
 
 pub base-http-head-write_headers-returns-clause-one_length {𝓁} :
     base-http-head-write_headers-returns-clause-one_length-goal {𝓁}
@@ -148,4 +148,4 @@ base-http-head-write_headers-returns-clause-one_length known all is =
     let none_left : known.loop-name.name-iterator ≡ [] =
       grind_qf only (known.next.ensures.value, known.in-None.is) in
     let fine : AreFine known.args.headers.now = known.loop-name.invariant.1 (subst AreFine (sym none_left) tt) in
-    ap (λ it. length_lines (drop 1 it)) whole ∙ one_says_length known.args.headers.now known.args.body_len fine
+    ap (λ it. length_lines (drop 1 it)) whole.1 ∙ one_says_length known.args.headers.now known.args.body_len fine

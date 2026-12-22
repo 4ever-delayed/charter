@@ -288,7 +288,8 @@ pub fn says_length(name: &[u8]) -> bool
 pub fn write_response(status: u16, headers: &[(&str, &str)], body_len: usize) -> Option<Vec<u8>>
     ensures no_injection {
         (out : List ℕ) → result ≡ Some out
-          → http.lines out ≡ http.head (http.status_line status) headers.now body_len
+          → (out ≡ http.joined (http.head (http.status_line status) headers.now body_len))
+            × (http.lines out ≡ http.head (http.status_line status) headers.now body_len)
     }
     ensures one_length {
         (out : List ℕ) → result ≡ Some out
@@ -310,7 +311,8 @@ pub fn write_response(status: u16, headers: &[(&str, &str)], body_len: usize) ->
 pub fn write_request(method: &str, target: &str, headers: &[(&str, &str)], body_len: usize) -> Option<Vec<u8>>
     ensures no_injection {
         (out : List ℕ) → result ≡ Some out
-          → http.lines out ≡ http.head (http.request_line method.now target.now) headers.now body_len
+          → (out ≡ http.joined (http.head (http.request_line method.now target.now) headers.now body_len))
+            × (http.lines out ≡ http.head (http.request_line method.now target.now) headers.now body_len)
     }
     ensures one_length {
         (out : List ℕ) → result ≡ Some out
@@ -332,7 +334,8 @@ pub fn write_request(method: &str, target: &str, headers: &[(&str, &str)], body_
 fn write_headers(mut out: Vec<u8>, headers: &[(&str, &str)], body_len: usize) -> Option<Vec<u8>>
     requires { http.Clean out }
     ensures no_injection {
-        (all : List ℕ) → result ≡ Some all → http.lines all ≡ http.head out headers.now body_len
+        (all : List ℕ) → result ≡ Some all
+          → (all ≡ http.joined (http.head out headers.now body_len)) × (http.lines all ≡ http.head out headers.now body_len)
     }
     ensures one_length {
         (all : List ℕ) → result ≡ Some all

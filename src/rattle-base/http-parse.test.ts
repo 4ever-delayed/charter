@@ -1,8 +1,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { once } from 'node:events';
-import { METHODS, createServer } from 'node:http';
-import { connect, type AddressInfo } from 'node:net';
+import { METHODS, createServer, get as fetch, type IncomingMessage } from 'node:http';
+import { connect, createServer as listen, type AddressInfo } from 'node:net';
 import { coreRunsHere, seeded } from '../door/test-core.js';
 import { ask } from './check.js';
 
@@ -78,6 +78,43 @@ async function nodeReads(streams: string[]): Promise<Array<{ seen: Seen[]; refus
   server.close();
   return results;
 }
+
+type SeenResponse = { status: number; headers: Header[]; body: string; whole: boolean };
+/** What the client of `node:http` reads in each stream, which ends with its connection. Undefined if it refuses the head. */
+async function nodeReadsResponses(streams: string[]): Promise<Array<SeenResponse | undefined>> {
+  const server = listen((socket) => {
+    socket.on('error', () => {});
+    socket.once('data', (asks: Buffer) => socket.end(bytes(streams[Number(/^GET \/(\d+) /.exec(asks.toString())![1])]!)));
+  });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  const { port } = server.address() as AddressInfo;
+  const one = (i: number): Promise<SeenResponse | undefined> => new Promise((resolve) => {
+    let it: SeenResponse | undefined;
+    const see = ({ statusCode, rawHeaders }: Pick<IncomingMessage, 'statusCode' | 'rawHeaders'>): SeenResponse => ({
+      status: statusCode!, headers: Array.from({ length: rawHeaders.length / 2 }, (_, k): Header => [rawHeaders[2 * k]!.toLowerCase(), rawHeaders[2 * k + 1]!]), body: '', whole: false,
+    });
+    const request = fetch({ port, host: '127.0.0.1', path: `/${i}`, agent: false }, (res) => {
+      const seen = it = see(res);
+      res.setEncoding('latin1').on('data', (part: string) => { seen.body += part; });
+      res.on('error', () => {}).on('close', () => { seen.whole = res.complete; resolve(seen); });
+    });
+    // A status under 200 comes before the response, which never comes here.
+    request.on('information', (info) => { it = { ...see(info as unknown as IncomingMessage), whole: true }; });
+    request.on('upgrade', (res, socket) => { socket.destroy(); resolve({ ...see(res), whole: true }); });
+    request.on('error', () => resolve(it));
+  });
+  const results: Array<SeenResponse | undefined> = [];
+  let next = 0;
+  await Promise.all(Array.from({ length: 50 }, async () => { while (next < streams.length) { const i = next++; results[i] = await one(i); } }));
+  server.close();
+  return results;
+}
+
+/** Some body of the length that a head says, as it is sent. */
+const sentFor = (length: Head['length']): string => (length === null ? '' : length === 'chunked' ? '1\r\nz\r\n0\r\n\r\n' : 'z'.repeat(length));
+/** What comes next on a connection. */
+const NEXT = 'GET /next HTTP/1.1\r\n\r\n';
 
 const TOKEN = "!#$%&'*+-.^_`|~0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ";
 /** Those of `CONNECT` have another target and no body. */
@@ -234,8 +271,15 @@ test('10,000 damaged heads: what Rattle takes, node:http reads the same, and wha
     const at = below(text.length);
     return text.slice(0, at) + (below(2) ? pick(below, bad) : String.fromCharCode(below(256))) + text.slice(at + below(2));
   });
-  const [ours, theirs] = await Promise.all([readsRequests(heads), nodeReads(heads)]);
-  const counts = { same: 0, refused: 0, onlyNode: 0, onlyRattle: 0 };
+  const ours = await readsRequests(heads);
+  const lengths = ours.map((got) => (got.startsWith('!') ? null : (JSON.parse(got) as Head).length));
+  // With a body of the length that Rattle reads, and one byte short of it. Node takes nothing more after HTTP/1.0.
+  const isOld = (head: string): boolean => head.includes(' HTTP/1.0\r\n');
+  const [theirs, short] = await Promise.all([
+    nodeReads(heads.map((head, i) => (ours[i]!.startsWith('!') ? head : head + sentFor(lengths[i]!) + (isOld(head) ? '' : NEXT)))),
+    nodeReads(heads.map((head, i) => head + sentFor(lengths[i]!).slice(0, -1))),
+  ]);
+  const counts = { same: 0, refused: 0, onlyNode: 0, onlyRattle: 0, ended: 0 };
   heads.forEach((head, i) => {
     const got = ours[i]!;
     const it = theirs[i]!.seen[0];
@@ -246,6 +290,13 @@ test('10,000 damaged heads: what Rattle takes, node:http reads the same, and wha
       const { length: _, ...rest } = JSON.parse(got) as Head;
       assert.deepEqual(rest, { method: it.method, target: it.target, headers: it.headers }, JSON.stringify(head));
       counts.same += 1;
+      // The next message starts where Rattle says that this one ends.
+      assert.ok(it.whole && !theirs[i]!.refused, JSON.stringify(head));
+      assert.deepEqual(theirs[i]!.seen.slice(1).map(({ target }) => target), isOld(head) ? [] : ['/next'], JSON.stringify(head));
+      if (sentFor(lengths[i]!) !== '') {
+        assert.equal(short[i]!.seen[0]!.whole, false, JSON.stringify(head));
+        counts.ended += 1;
+      }
     } else {
       // Node knows its own methods only, and answers 400 to any other.
       assert.ok(!METHODS.includes(head.split(' ')[0]!), `node:http refuses ${JSON.stringify(head)}`);
@@ -312,6 +363,76 @@ test('the head of a response', { skip }, async () => {
     [`HTTP/1.1 200 OK\r\na: ${'x'.repeat(16_384)}\r\n\r\n`, '!TooLong'],
   ];
   assert.deepEqual(await readsResponses(heads.map(([head]) => head)), heads.map(([, reads]) => reads));
+});
+
+/** Why Rattle refuses the head of a response that node:http takes: each row of rattle/README.md. */
+function listedResponse(head: string): string | undefined {
+  const [first = '', ...lines] = head.split('\r\n\r\n')[0]!.split('\r\n');
+  if (/^[\r\n]/.test(head)) return 'a blank line before the first';
+  if (!/^HTTP\/1\.[01] [1-5]\d\d/.test(first)) return 'another version, or a status that is not from 100 to 599';
+  if (/[^\t\x20-\x7e]/.test(first)) return 'a phrase with a byte that is no text';
+  // The headers are those of a request.
+  return listed(['GET / HTTP/1.1', ...lines].join('\r\n').replace('1.1', first.slice(5, 8)) + head.slice(head.indexOf('\r\n\r\n')));
+}
+
+test('10,000 damaged heads of responses: what Rattle takes, node:http reads the same, and what only node:http takes is listed', { skip }, async () => {
+  const below = seeded(20261230);
+  const bad = [' ', '\t', '\r', '\n', '\0', ':', '\x01', '\x7f', '\x80', '\xff', ',', '0', '1', '9', '\r\n', '  '];
+  const heads = Array.from({ length: 10_000 }, () => {
+    const version = below(4) ? 'HTTP/1.1' : 'HTTP/1.0';
+    const { text } = randomHead(below, version);
+    const whole = `${version} ${200 + below(400)}${below(4) ? ` ${many(below, below(12), () => pick(below, 'OK not\t'))}` : ''}${text.slice(text.indexOf('\r\n'))}`;
+    // Half of them in the first line.
+    const at = below(below(2) ? whole.indexOf('\r\n') : whole.length);
+    return whole.slice(0, at) + (below(2) ? pick(below, bad) : String.fromCharCode(below(256))) + whole.slice(at + below(2));
+  });
+  const ours = await readsResponses(heads);
+  // Where no length is said the body ends with the connection.
+  const sent = ours.map((got) => (got.startsWith('!') ? '' : sentFor((JSON.parse(got) as Head).length) || 'z'));
+  const [theirs, short] = await Promise.all([nodeReadsResponses(heads.map((head, i) => head + sent[i]!)), nodeReadsResponses(heads.map((head, i) => head + sent[i]!.slice(0, -1)))]);
+  const counts = { same: 0, refused: 0, onlyNode: 0, ended: 0 };
+  heads.forEach((head, i) => {
+    const got = ours[i]!;
+    const it = theirs[i];
+    if (got.startsWith('!')) {
+      if (it) assert.ok(listedResponse(head), `${got}, but node:http takes ${JSON.stringify(head)}`);
+      counts[it ? 'onlyNode' : 'refused'] += 1;
+      return;
+    }
+    assert.ok(it, `node:http refuses ${JSON.stringify(head)}`);
+    const { status, headers, length } = JSON.parse(got) as Omit<SeenResponse, 'body' | 'whole'> & Pick<Head, 'length'>;
+    assert.deepEqual([status, headers], [it.status, it.headers], JSON.stringify(head));
+    counts.same += 1;
+    // No body follows these, whatever the headers say.
+    if (status < 200 || status === 204 || status === 304) return;
+    assert.deepEqual([it.body, it.whole], [length === 'chunked' || length === null ? 'z' : sent[i]!.slice(0, length), true], JSON.stringify(head));
+    if (length === null || length === 0) return;
+    assert.equal(short[i]!.whole, false, JSON.stringify(head));
+    counts.ended += 1;
+  });
+  assert.ok(Object.values(counts).every((n) => n > 50), JSON.stringify(counts));
+});
+
+test('each listed difference in the head of a response: node:http takes it, and Rattle refuses it', { skip }, async () => {
+  const refusals: Array<[head: string, name: string, status: number]> = [
+    ['HTTP/1.1 600 OK\r\n\r\n', 'Syntax', 600],
+    ['HTTP/1.1 999 OK\r\n\r\n', 'Syntax', 999],
+    ['HTTP/1.1 099 OK\r\n\r\n', 'Syntax', 99],
+    ['HTTP/1.1 000 OK\r\n\r\n', 'Syntax', 0],
+    ['HTTP/1.1 200 caf\xe9\r\n\r\n', 'Syntax', 200],
+    ['HTTP/1.1 200 a\x01b\r\n\r\n', 'Syntax', 200],
+    ['HTTP/1.1 200 a\0b\r\n\r\n', 'Syntax', 200],
+    ['HTTP/1.1 200 a\x7fb\r\n\r\n', 'Syntax', 200],
+    ['\r\nHTTP/1.1 200 OK\r\n\r\n', 'Syntax', 200],
+    ['HTTP/2.0 200 OK\r\n\r\n', 'Version', 200],
+    ['HTTP/0.9 200 OK\r\n\r\n', 'Version', 200],
+    ['HTTP/1.1 200 OK\r\na: caf\xe9\r\n\r\n', 'Syntax', 200],
+    ['HTTP/1.1 200 OK\r\nTransfer-Encoding: gzip\r\n\r\n', 'Syntax', 200],
+    ['HTTP/1.0 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n', 'Syntax', 200],
+    [`HTTP/1.1 200 OK\r\nContent-Length: ${'0'.repeat(19)}5\r\n\r\n`, 'TooLong', 200],
+  ];
+  assert.deepEqual(await readsResponses(refusals.map(([head]) => head)), refusals.map(([, name]) => `!${name}`));
+  assert.deepEqual((await nodeReadsResponses(refusals.map(([head]) => head))).map((it) => it?.status), refusals.map(([, , status]) => status));
 });
 
 test('10,000 random heads are written as they are given, with one length, or not at all', { skip }, async () => {
@@ -462,13 +583,22 @@ test('10,000 damaged bodies: what Rattle takes, node:http reads the same, and wh
     const at = below(sent.length);
     return sent.slice(0, at) + (below(2) ? pick(below, bad) : String.fromCharCode(below(256))) + sent.slice(at + below(2));
   });
-  const [ours, theirs] = await Promise.all([unchunks(bodies.map((sent) => [sent, 1_000])), nodeReads(bodies.map((sent) => POST + sent))]);
+  const ours = await unchunks(bodies.map((sent) => [sent, 1_000]));
+  const end = (i: number): number => { const got = ours[i]!; return got === null || typeof got === 'string' ? 0 : got.used; };
+  const [theirs, cut, short] = await Promise.all([
+    nodeReads(bodies.map((sent) => POST + sent)),
+    nodeReads(bodies.map((sent, i) => POST + sent.slice(0, end(i)) + NEXT)),
+    nodeReads(bodies.map((sent, i) => POST + sent.slice(0, Math.max(0, end(i) - 1)))),
+  ]);
   const counts = { same: 0, neither: 0, onlyNode: 0 };
   bodies.forEach((sent, i) => {
     const got = ours[i]!;
     const it = theirs[i]!.seen[0]!;
     if (got !== null && typeof got !== 'string') {
       assert.deepEqual([it.body, it.whole], [got.body, true], JSON.stringify(sent));
+      // The next message starts at `used`, and the body has not ended one byte before.
+      assert.deepEqual([cut[i]!.refused, cut[i]!.seen.map(({ target }) => target)], [false, ['/', '/next']], JSON.stringify(sent));
+      assert.equal(short[i]!.seen[0]!.whole, false, JSON.stringify(sent));
       counts.same += 1;
     } else {
       if (it.whole) assert.ok(listedInChunks(sent), `${got}, but node:http takes ${JSON.stringify(sent)}`);

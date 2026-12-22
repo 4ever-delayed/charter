@@ -55,14 +55,21 @@ some_head :
     ≡ head (status_line 200) [ header (bytes "Set-Cookie") (bytes "a=b"), header (bytes "X") [] ] 12
 some_head = refl
 
+-- The same lines with line feeds alone are cut into as many, but are not what `write_response` may write.
+bare_line_feeds : lines (bytes "HTTP/1.1 200 \nContent-Length: 12\n\n") ≡ head (status_line 200) [] 12
+bare_line_feeds = refl
+
+not_joined : bytes "HTTP/1.1 200 \nContent-Length: 12\n\n" ≡ joined (head (status_line 200) [] 12) → ⊥
+not_joined is = absurd (cc only is)
+
 -- A value with a line feed would give a line more than there are headers, so such a head is none that it may write.
 one_line_more : lines (joined [ header_line (header (bytes "X") (bytes "a\nContent-Length: 9")) ])
     ≡ [ bytes "X: a", bytes "Content-Length: 9" ]
 one_line_more = refl
 
--- And a name may not bring its own colon.
-two_lengths : length_lines [ bytes "Content-Length: 9;a: b", bytes "X: content-length", bytes "transfer-ENCODING:x", [] ]
-    ≡ [ bytes "Content-Length: 9;a: b", bytes "transfer-ENCODING:x" ]
+-- And a name may not bring its own colon. Space before the colon hides no length.
+two_lengths : length_lines [ bytes "Content-Length: 9;a: b", bytes "X: content-length", bytes "transfer-ENCODING \t:x", [] ]
+    ≡ [ bytes "Content-Length: 9;a: b", bytes "transfer-ENCODING \t:x" ]
 two_lengths = refl
 
 one_fixed : Says [ (bytes "host", bytes "h"), (bytes "Content-Length", bytes "012") ] 12 (Fixed 12)
