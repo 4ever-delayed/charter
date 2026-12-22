@@ -1,0 +1,84 @@
+//! base-serve: the server of rattle/base with two routes, to test it (src/rattle-base/server.test.ts). Nothing else uses it.
+//!
+//!     base-serve <port> [head_ms body_ms idle_ms connections]
+//!
+//! It listens on 127.0.0.1 only, and first writes the port to its output, which Linux chooses if it is given as 0. It
+//! exits with 2 if its arguments are not these, or if it can't listen. No contract speaks of any of this.
+
+#![targets("x86_64-linux")]
+#![never_panics]
+
+use std::env;
+use std::io;
+use std::net::{Ipv4Addr, TcpListener};
+use std::sync::Arc;
+
+mod base;
+
+use base::http::head::{Request, cut};
+use base::http::server::{Answer, Limits, serve};
+use base::json::{self, Json};
+
+const OUTPUT: u32 = 1;
+
+/// `HEAD` is answered as `GET` is, and the server leaves out the body, as Express does.
+fn answer(request: &Request, body: &[u8]) -> Answer {
+    let path = match cut(request.target.as_bytes(), b'?') {
+        Some((path, _)) => path,
+        None => request.target.as_bytes(),
+    };
+    let method = request.method.as_str();
+    if path == b"/v1/health" && (method == "GET" || method == "HEAD") {
+        let mut members: Vec<(String, Json)> = Vec::new();
+        members.push(("ok".to_string(), Json::Bool(true)));
+        return Answer::json(200, &Json::Obj(members));
+    }
+    if path == b"/echo" && method == "POST" {
+        return match json::read(body) {
+            Ok(v) => Answer::json(200, &v),
+            Err(_) => Answer::error(400, "bad_request"),
+        };
+    }
+    Answer::error(404, "not_found")
+}
+
+/// The port and the limits that the arguments say. The program's own name is the first.
+fn read_arguments() -> Option<(u16, Limits)> {
+    let mut numbers: Vec<u64> = Vec::new();
+    let mut arguments = env::args();
+    let _ = arguments.next_bytes()?;
+    while let Some(bytes) = arguments.next_bytes() {
+        let Ok(text) = str::from_utf8(bytes) else { return None; };
+        let Ok(number) = text.parse::<u64>() else { return None; };
+        numbers.push(number);
+    }
+    let mut limits = Limits::usual();
+    let port = match numbers.as_slice() {
+        &[port] => port,
+        &[port, head_ms, body_ms, idle_ms, connections] => {
+            limits.head_ms = head_ms;
+            limits.body_ms = body_ms;
+            limits.idle_ms = idle_ms;
+            let Ok(connections) = usize::try_from(connections) else { return None; };
+            limits.connections = connections;
+            port
+        }
+        _ => return None,
+    };
+    let Ok(port) = u16::try_from(port) else { return None; };
+    Some((port, limits))
+}
+
+#[unconfined]
+fn main() -> u8 {
+    let Some((port, limits)) = read_arguments() else { return 2; };
+    let Ok(listener) = TcpListener::bind((Ipv4Addr::LOCALHOST, port)) else { return 2; };
+    let Ok(address) = listener.local_addr() else { return 2; };
+    let mut line = address.port().to_string();
+    line.push('\n');
+    if io::write(OUTPUT, line.as_bytes()).is_err() {
+        return 2;
+    }
+    let _ = serve(listener, limits, Arc::new(answer));
+    2
+}

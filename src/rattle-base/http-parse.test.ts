@@ -429,6 +429,7 @@ test('each listed difference in the head of a response: node:http takes it, and 
     ['HTTP/1.1 200 OK\r\na: caf\xe9\r\n\r\n', 'Syntax', 200],
     ['HTTP/1.1 200 OK\r\nTransfer-Encoding: gzip\r\n\r\n', 'Syntax', 200],
     ['HTTP/1.0 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n', 'Syntax', 200],
+    ['HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nTransfer-Encoding: chunked\r\n\r\n', 'Conflict', 200],
     [`HTTP/1.1 200 OK\r\nContent-Length: ${'0'.repeat(19)}5\r\n\r\n`, 'TooLong', 200],
   ];
   assert.deepEqual(await readsResponses(refusals.map(([head]) => head)), refusals.map(([, name]) => `!${name}`));

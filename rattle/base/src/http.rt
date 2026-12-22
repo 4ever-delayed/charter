@@ -9,3 +9,6 @@ pub mod body;
 
 /// The head of a request and of a response: reading it, and writing it.
 pub mod head;
+
+/// A server: a thread for each connection, with limits on time, size and number.
+pub mod server;

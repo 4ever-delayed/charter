@@ -133,6 +133,9 @@ as_many refused line-feed-in-a-value check "$line_feed" src/base/http/head.rt "b
 no_return='the goal fails, where it asks for `all ≡ known.loop-name.out ++ joined (length_line known.args.body_len ∷ [] ∷ [])`'
 as_many refused bare-line-feed check "$no_return" src/base/http/head.rt 'out.extend_from_slice(b"\r\n\r\n");' 'out.extend_from_slice(b"\n\r\n");'
 as_many refused never-a-conflict check "$two_lengths" src/base/http/body.rt 'if fixed.is_some() || coding.is_some() {' 'if false {'
+# The server asks that its handler never panics: one that says it may.
+may_panic='goal serve-requires-clause-never_panics'
+as_many refused a-handler-that-may-panic serve "$may_panic" src/main.rt 'fn answer(request: &Request, body: &[u8]) -> Answer {' 'fn answer(request: &Request, body: &[u8]) -> Answer panics_only_if { ⊤ } {'
 # SHA-256 promises only that it never panics: one word more than there is room for.
 as_many refused past-the-words check "$(goals base-sha256-compress)" src/base/sha256.rt 'while i < 48 {' 'while i < 49 {'
 finish

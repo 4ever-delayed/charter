@@ -21,6 +21,8 @@ pub struct Request {
     pub target: String,
     /// In order, each name in lower case.
     pub headers: Vec<(String, String)>,
+    /// Whether it is of HTTP/1.0, and not HTTP/1.1.
+    pub is_old: bool,
 }
 
 #[derive(Drop)]
@@ -54,7 +56,7 @@ pub fn read_request(head: &[u8]) -> Result<Request, HeadBad> {
         return Err(HeadBad::Syntax);
     }
     let headers = headers(rest, is_old)?;
-    Ok(Request { method: string(method)?, target: string(target)?, headers })
+    Ok(Request { method: string(method)?, target: string(target)?, headers, is_old })
 }
 
 /// What the head of a response says. `head` ends with its blank line. Whether a body follows depends on the request and
@@ -148,7 +150,7 @@ pub fn header(line: &[u8]) -> Option<(String, String)> {
 }
 
 /// The text without the spaces and tabs at its two ends.
-fn trim(text: &[u8]) -> &[u8] {
+pub fn trim(text: &[u8]) -> &[u8] {
     let mut rest = text;
     while rest.len() > 0 && is_blank(rest[0]) {
         rest = rest.split_at(1).1;
@@ -187,7 +189,7 @@ pub fn line(text: &[u8]) -> Option<(&[u8], &[u8])>
 }
 
 /// What stands before the first `mark`, and what after it.
-fn cut(text: &[u8], mark: u8) -> Option<(&[u8], &[u8])> {
+pub fn cut(text: &[u8], mark: u8) -> Option<(&[u8], &[u8])> {
     let mut i = 0;
     while i < text.len() {
         if text[i] == mark {

@@ -6,10 +6,11 @@ any of this yet. `core/` is a program of its own and shares nothing with it.
 
 | Path | What it is |
 |---|---|
-| `base/src/` | The shared modules. `json.rt` reads and writes JSON, `http/` reads and writes the heads and bodies of HTTP/1.1, `sha256.rt` makes a digest, `door_message.rt` makes the text that the door signs |
+| `base/src/` | The shared modules. `json.rt` reads and writes JSON, `http/` reads and writes the heads and bodies of HTTP/1.1, and has a server, `sha256.rt` makes a digest, `door_message.rt` makes the text that the door signs |
 | `base/specs/` | What the contracts mean. **To know what is promised, read these**, `Json.antt` for JSON and `Http.antt` for HTTP. `Reading.antt`, and the last part of `Http.antt`, are only what private functions promise one another |
 | `base/proofs/` | Why it holds. Rattle checks these, so you need not. `Examples.antt` has worked examples |
 | `check/` | `base-check`, which answers questions about `base/` for the tests (`src/rattle-base/check.ts`) |
+| `serve/` | `base-serve`, a small service on 127.0.0.1, to test the server of `base/` (`src/rattle-base/server.test.ts`) |
 | `bin/` | The programs, and what they were built from: `built.json` has the fields of `core/bin/built.json`, but `program` has a hash for each program, by its name |
 | `build.sh` | Proves each program, checks that broken versions are refused, and writes `bin/` |
 
@@ -96,7 +97,7 @@ No other difference is known.
 ## HTTP heads and bodies
 
 `http/head.rt` reads the head of a request or a response, and writes one. `http/body.rt` says how long a body is, and joins
-one that comes in chunks. They open no socket: they are given bytes. Two readers of one connection who disagree where a
+one that comes in chunks. These two open no socket: they are given bytes. Two readers of one connection who disagree where a
 message ends can be made to take a part of one for another, so what others read in more than one way is refused.
 
 **What Rattle checked** (the contracts, with `base/specs/Http.antt`):
@@ -116,7 +117,7 @@ message ends can be made to take a part of one for another, so what others read 
 **What is only tested** (`src/rattle-base/http-parse.test.ts`): that the head of a request is read rightly, against the
 server of `node:http` on loopback with 50,000 random heads and 10,000 damaged ones; that of a response, against its client with
 10,000 damaged heads; that chunks are joined rightly, against the server with 10,000 random bodies and 10,000 damaged ones;
-that a message ends at the same byte as for Node; what is refused, and by which name. Nothing was compared with Caddy.
+that a message ends at the same byte as for Node; what is refused, and by which name. These were not compared with Caddy.
 **The contracts do not say that a call ends,** nor that what is well formed is taken.
 
 **Limits.** A head has at most 16,384 bytes, with its blank line, and 1,000 headers. A `Content-Length` has at most 19 digits,
@@ -138,8 +139,9 @@ Refused here, though `node:http` takes it:
 | A `Transfer-Encoding` in HTTP/1.0 | `Syntax` |
 | A `Content-Length` of more than 19 digits, also when the first are zeros | `TooLong` |
 
-| In the first line of a response | Refused as |
+| In the head of a response | Refused as |
 |---|---|
+| Two lines `Transfer-Encoding: chunked`, which Node's client takes as one. Its server refuses them in a request | `Conflict` |
 | A status under 100 or over 599: `600`, `999`, `000`, and `099`, which Node reads as 99 | `Syntax` |
 | A phrase after the status with a byte over 0x7e, or with a control character that is not a tab | `Syntax` |
 
@@ -158,9 +160,10 @@ they do not say that there is none.
 
 ### What is left to the caller
 
+`http/server.rt` sees to all of these that concern a request, and leaves unknown methods to its handler.
+
 - To find the end of the head, the first CR LF CR LF, and to stop at 16,384 bytes without one.
 - `Host`: none, or more than one, is not refused. Node answers 400 for none in HTTP/1.1.
-- The version: `Request` does not say whether it was HTTP/1.0.
 - No body follows the head of a response to `HEAD`, or one with status 1xx, 204 or 304, whatever `length_of` says.
 - A response whose length is not said ends with its connection. A request whose length is not said has no body.
 - To call `unchunk` with all that came of the body, and not for every few bytes: each call starts again from the first.
@@ -169,6 +172,52 @@ they do not say that there is none.
 
 `write_response` gives nothing for a status under 200 or over 599, or for a 204 or 304 with a body. It writes
 `Content-Length: 0` for a 204, which RFC 9110 asks a server not to send.
+
+## The server
+
+`serve` in `http/server.rt` answers HTTP/1.1 on a listener, with a thread for each connection, and gives each request and its
+body to a handler. It stands behind Caddy: it has no TLS, and no defence against many clients but the limits below.
+
+**What Rattle checked:** the server is memory safe and does not panic, for any handler that never panics, and a handler that may
+panic is refused. The heads and bodies that it reads and writes go through the functions above, and their contracts hold here
+too. That is all: **no contract says when it answers, what, or that a limit is kept.**
+
+**What is only tested** (`src/rattle-base/server.test.ts`, with `base-serve`): its answers, against an Express app put together as
+the host's is; the limits and the closes below; that a client that leaves, 512 that stall, and random bytes stop nobody else;
+the same calls through Caddy 2.10.2, over HTTP/2 and HTTP/1.1, with a length and without.
+
+**What was only tried by hand:** that a thread which Linux refuses closes that one connection; that an `accept` which fails is
+tried again after 100 ms; and what becomes of a handler's headers, below. When memory runs out the process ends, and no
+contract says that it can't.
+
+| Limit | `Limits::usual()` | When it is met |
+|---|---|---|
+| `head_ms`: the whole head, from its first byte, or from the start of the connection | 10 s | Closed, with no answer |
+| `body_ms`: the whole body, from the end of the head. The same again for the whole answer | 30 s | Closed, with no answer |
+| `idle_ms`: from the end of an answer to the next first byte. Caddy waits 2 minutes, so this is more | 125 s | Closed |
+| `body`: bytes in a body | 163,840 | 413 `{"error":"bad_request"}`, from the length alone if it is said, and closed |
+| `connections` at once | 512 | 503 `{"error":"capacity"}`, and closed. 64 of these at once have a second to read it, and any more are closed at once |
+| A head of 16,384 bytes | | 400 `{"error":"bad_request"}`, and closed |
+
+- A head or a length that is refused gets that 400, and so does a request that does not name one `Host`. HTTP/1.0 may name none.
+- It closes after a refusal, after HTTP/1.0, and after `Connection: close`. The last answer says `Connection: close`. Then it
+  reads on for at most a second and 1 MiB, since a close with bytes unread can destroy the answer. A client that sends more
+  after a 413 may not see it.
+- `Expect: 100-continue` gets its 100 if the body is wanted and none of it came. Any other `Expect` is passed over, where Node
+  answers 417.
+- An answer to `HEAD` keeps its length and loses its body. Which paths answer `HEAD` is for the handler.
+- A handler's `Connection` header is left out. Any other header or status that `write_response` refuses makes the answer
+  500 `{"error":"internal"}`.
+- It sends no `Date`. Caddy adds one.
+- Chunks are judged when a blank line has come, or twice as much as the last time, and not at each read. So chunks in a wrong form
+  may be refused only at the next of these, or closed at `body_ms`. A client that sends blank lines in small pieces costs more
+  time than its bytes are worth, for at most `body_ms`.
+- One body in chunks may take 13 bytes of memory for each byte of the limit while it comes, about 2 MiB with the usual one.
+
+`base-serve <port> [head_ms body_ms idle_ms connections]` writes its port to its output, and Linux chooses one for 0.
+`GET /v1/health` gives `{"ok":true}`, `POST /echo` the JSON it was sent, a body that is not JSON 400 `{"error":"bad_request"}`,
+and anything else 404 `{"error":"not_found"}`. Unlike Express it takes a path only as it is written here, reads JSON whatever
+its `Content-Type`, and takes a number, a string, `true`, `false` or `null` alone.
 
 ## base-check
 
