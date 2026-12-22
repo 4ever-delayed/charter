@@ -1,0 +1,11 @@
+//! HTTP/1.1, as bytes: what a head says, how long its body is, and what a body in chunks holds. What the contracts mean is
+//! in specs/Http.antt.
+//!
+//! Two readers of one connection who disagree where a message ends can be made to take a part of one for another. So
+//! what others read in more than one way is refused here.
+
+/// How long a body is, and a body in chunks.
+pub mod body;
+
+/// The head of a request and of a response: reading it, and writing it.
+pub mod head;

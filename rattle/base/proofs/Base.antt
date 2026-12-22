@@ -3,3 +3,4 @@ pub mod Strings
 pub mod Values
 pub mod Examples
 pub mod Json
+pub mod Http

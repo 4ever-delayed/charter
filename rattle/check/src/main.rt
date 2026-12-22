@@ -16,6 +16,8 @@ use std::io::{self, Errno};
 mod base;
 
 use base::door_message::door_message;
+use base::http::body::{BodyBad, Length, length_of, unchunk};
+use base::http::head::{HeadBad, read_request, read_response, write_request, write_response};
 use base::json::{self, Bad, Json};
 use base::sha256::{hex, sha256};
 
@@ -25,22 +27,26 @@ const OUTPUT: u32 = 1;
 /// The most bytes that one question may bring: 4 MiB.
 const LONGEST: usize = 4194304;
 
+/// The most bytes that a body may have, when a head says how many.
+const LONGEST_BODY: usize = 163840;
+
 /// What an operation makes of its bytes, or the name of its refusal.
 fn answer(operation: u8, bytes: &[u8]) -> Result<Vec<u8>, &'static str> {
     match operation {
         b'j' => rewrite(bytes),
         b's' => Ok(hex(&sha256(bytes)).into_bytes()),
         b'm' => message(bytes),
+        b'q' => request(bytes),
+        b'p' => response(bytes),
+        b'w' => head(bytes),
+        b'c' => chunks(bytes),
         _ => Err("op"),
     }
 }
 
 /// Reads JSON and writes it back.
 fn rewrite(text: &[u8]) -> Result<Vec<u8>, &'static str> {
-    let v = read(text)?;
-    let mut out: Vec<u8> = Vec::new();
-    json::write(&v, &mut out);
-    Ok(out)
+    Ok(written(read(text)?))
 }
 
 /// The door's message for `[origin, method, path, body, ts]`.
@@ -59,6 +65,130 @@ fn message(text: &[u8]) -> Result<Vec<u8>, &'static str> {
         return Err("method");
     }
     Ok(door_message(origin.as_str(), method.as_str(), path.as_str(), body.as_bytes(), ts).into_bytes())
+}
+
+/// The head of a request, as `{"method":..,"target":..,"headers":[[name,value],..],"length":..}`. The length is a number,
+/// `"chunked"`, or null if none is said.
+fn request(bytes: &[u8]) -> Result<Vec<u8>, &'static str> {
+    let it = match read_request(bytes) {
+        Ok(it) => it,
+        Err(bad) => return Err(head_bad(bad)),
+    };
+    let length = length(it.headers.as_slice())?;
+    let mut members: Vec<(String, Json)> = Vec::new();
+    members.push(("method".to_string(), Json::Str(it.method)));
+    members.push(("target".to_string(), Json::Str(it.target)));
+    members.push(("headers".to_string(), pairs(it.headers)));
+    members.push(("length".to_string(), length));
+    Ok(written(Json::Obj(members)))
+}
+
+/// The head of a response, in the same way, with `"status"` in place of the method and the target.
+fn response(bytes: &[u8]) -> Result<Vec<u8>, &'static str> {
+    let it = match read_response(bytes) {
+        Ok(it) => it,
+        Err(bad) => return Err(head_bad(bad)),
+    };
+    let length = length(it.headers.as_slice())?;
+    let mut members: Vec<(String, Json)> = Vec::new();
+    members.push(("status".to_string(), Json::Int(it.status as i64)));
+    members.push(("headers".to_string(), pairs(it.headers)));
+    members.push(("length".to_string(), length));
+    Ok(written(Json::Obj(members)))
+}
+
+/// Writes a head: of a response for `[status, headers, body_len]`, of a request for `[method, target, headers, body_len]`.
+fn head(text: &[u8]) -> Result<Vec<u8>, &'static str> {
+    let Json::Arr(items) = read(text)? else { return Err("shape"); };
+    let out = match items.as_slice() {
+        [Json::Int(status), Json::Arr(headers), Json::Int(body_len)] => {
+            let (Ok(status), Ok(body_len)) = (u16::try_from(*status), usize::try_from(*body_len)) else {
+                return Err("shape");
+            };
+            write_response(status, borrowed(headers.as_slice())?.as_slice(), body_len)
+        }
+        [Json::Str(method), Json::Str(target), Json::Arr(headers), Json::Int(body_len)] => {
+            let Ok(body_len) = usize::try_from(*body_len) else { return Err("shape"); };
+            write_request(method.as_str(), target.as_str(), borrowed(headers.as_slice())?.as_slice(), body_len)
+        }
+        _ => return Err("shape"),
+    };
+    match out {
+        Some(out) => Ok(out),
+        None => Err("None"),
+    }
+}
+
+/// The body that chunks hold. Its limit is the first 4 bytes, the lowest first. How many bytes the chunks took comes the
+/// same way before the body, and nothing at all if they have not all come.
+fn chunks(bytes: &[u8]) -> Result<Vec<u8>, &'static str> {
+    let Some((limit, bytes)) = bytes.split_first_chunk::<4>() else { return Err("shape"); };
+    let mut out: Vec<u8> = Vec::new();
+    match unchunk(bytes, u32::from_le_bytes(*limit) as usize) {
+        Ok(Some((body, used))) => {
+            let Ok(used) = u32::try_from(used) else { return Err("shape"); };
+            out.extend_from_slice(&used.to_le_bytes());
+            out.extend_from_slice(body.as_slice());
+            Ok(out)
+        }
+        Ok(None) => Ok(out),
+        Err(bad) => Err(body_bad(bad)),
+    }
+}
+
+fn length(headers: &[(String, String)]) -> Result<Json, &'static str> {
+    match length_of(headers, LONGEST_BODY) {
+        Ok(Length::None) => Ok(Json::Null),
+        Ok(Length::Chunked) => Ok(Json::Str("chunked".to_string())),
+        Ok(Length::Fixed(n)) => {
+            let Ok(n) = i64::try_from(n) else { return Err("TooLong"); };
+            Ok(Json::Int(n))
+        }
+        Err(bad) => Err(body_bad(bad)),
+    }
+}
+
+fn pairs(headers: Vec<(String, String)>) -> Json {
+    let mut items: Vec<Json> = Vec::new();
+    for (name, value) in headers {
+        let mut pair: Vec<Json> = Vec::new();
+        pair.push(Json::Str(name));
+        pair.push(Json::Str(value));
+        items.push(Json::Arr(pair));
+    }
+    Json::Arr(items)
+}
+
+fn borrowed(items: &[Json]) -> Result<Vec<(&str, &str)>, &'static str> {
+    let mut headers: Vec<(&str, &str)> = Vec::new();
+    for item in items {
+        let Json::Arr(pair) = item else { return Err("shape"); };
+        let [Json::Str(name), Json::Str(value)] = pair.as_slice() else { return Err("shape"); };
+        headers.push((name.as_str(), value.as_str()));
+    }
+    Ok(headers)
+}
+
+fn head_bad(bad: HeadBad) -> &'static str {
+    match bad {
+        HeadBad::Syntax => "Syntax",
+        HeadBad::TooLong => "TooLong",
+        HeadBad::Version => "Version",
+    }
+}
+
+fn body_bad(bad: BodyBad) -> &'static str {
+    match bad {
+        BodyBad::Conflict => "Conflict",
+        BodyBad::Syntax => "Syntax",
+        BodyBad::TooLong => "TooLong",
+    }
+}
+
+fn written(v: Json) -> Vec<u8> {
+    let mut out: Vec<u8> = Vec::new();
+    json::write(&v, &mut out);
+    out
 }
 
 /// The value that the text holds, or the name of its refusal.

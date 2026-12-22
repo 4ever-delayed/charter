@@ -59,7 +59,7 @@ pub fn read(text: &[u8]) -> Result<Json, Bad>
 }
 
 /// The first byte, and what follows it.
-fn next(text: &[u8]) -> Option<(u8, &[u8])>
+pub fn next(text: &[u8]) -> Option<(u8, &[u8])>
     ensures { text.now ≡ elim result [ None ↦ [] | Some it ↦ it.0 ∷ it.1.now ] }
 {
     if text.len() == 0 {
@@ -303,7 +303,7 @@ fn hex(text: &[u8]) -> Result<(u32, &[u8]), Bad>
 }
 
 /// What a hex digit stands for, in either case.
-fn nibble(byte: u8) -> Option<u32>
+pub fn nibble(byte: u8) -> Option<u32>
     ensures reads { (n : ℕ) → n < 16 → byte ≡ json.hex_digit n → result ≡ Some n }
     ensures gives { (n : ℕ) → result ≡ Some n → n < 16 }
 {
@@ -381,7 +381,7 @@ fn in_number(byte: u8) -> bool
     is_digit(byte) || byte == b'-' || byte == b'+' || byte == b'.' || byte == b'e' || byte == b'E'
 }
 
-fn is_digit(byte: u8) -> bool
+pub fn is_digit(byte: u8) -> bool
     ensures { result ≡ json.is_digit byte }
 {
     byte >= b'0' && byte <= b'9'

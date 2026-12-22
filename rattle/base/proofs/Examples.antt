@@ -1,13 +1,15 @@
--- Worked examples, so that a slip in what specs/Json.antt says shows here.
+-- Worked examples, so that a slip in what specs/Json.antt or specs/Http.antt says shows here.
 
 from Rattle.job.crate.proofs.Base.Numbers use integer_has_no_point
+from Rattle.job.specs.Base.Http use Header, Says, head, header_line, joined, length_lines, lines, status_line
 from Rattle.job.specs.Base.Json use WellFormed, steps, written
 from Rattle.job.types use
-    Arr, Int, Null, Obj, Raw, Start, Str, Bool as Truth, base-json-Json as Json,
+    Arr, Chunked, Fixed, Int, Null, Obj, Raw, Start, Str, Bool as Truth, None as NotSaid,
+    base-http-body-Length as Length, base-json-Json as Json,
     base-json-Json-Obj-pair-list-cons as Members-cons,
     base-json-Json-Obj-pair-list-nil as Members-nil, base-json-Json-Obj-pair-make as Member-make,
     base-json-Json-list-cons as Items-cons, base-json-Json-list-nil as Items-nil
-from RattleGenerated.Prelude use [], inl, pos, refl, true, ◌∷◌, ◌≡◌
+from RattleGenerated.Prelude use List, [], inl, pos, refl, true, ℕ, ◌∷◌, ◌≡◌
 from RattleIntegers.Integer use negsuc
 from std.Path use ap, sym
 from text.TextBytes use bytes
@@ -37,3 +39,47 @@ some_object = Obj (Members-cons (Member-make (bytes "a") (Raw (bytes "1.50"))) M
 it_is_well_formed_too : WellFormed some_object
 it_is_well_formed_too =
     (omega, (((97 ∷ [], (inl omega, tt), refl), (refl, λ n _ is. integer_has_no_point n (sym (ap (steps Start) is)))), tt))
+
+-- ---- http
+
+-- Each end that any reader takes ends a line, and CR LF ends one, not two. What follows the last end is one too.
+some_lines : lines (bytes "a\r\nb\nc\rd\r\n\r\ne") ≡ [ bytes "a", bytes "b", bytes "c", bytes "d", [], bytes "e" ]
+some_lines = refl
+
+abbrev header : (name value : List ℕ) → Header
+header name value = (record { now = name }, record { now = value })
+
+-- A head that `write_response` may write, and its lines.
+some_head :
+    lines (bytes "HTTP/1.1 200 \r\nSet-Cookie: a=b\r\nX: \r\nContent-Length: 12\r\n\r\n")
+    ≡ head (status_line 200) [ header (bytes "Set-Cookie") (bytes "a=b"), header (bytes "X") [] ] 12
+some_head = refl
+
+-- A value with a line feed would give a line more than there are headers, so such a head is none that it may write.
+one_line_more : lines (joined [ header_line (header (bytes "X") (bytes "a\nContent-Length: 9")) ])
+    ≡ [ bytes "X: a", bytes "Content-Length: 9" ]
+one_line_more = refl
+
+-- And a name may not bring its own colon.
+two_lengths : length_lines [ bytes "Content-Length: 9;a: b", bytes "X: content-length", bytes "transfer-ENCODING:x", [] ]
+    ≡ [ bytes "Content-Length: 9;a: b", bytes "transfer-ENCODING:x" ]
+two_lengths = refl
+
+one_fixed : Says [ (bytes "host", bytes "h"), (bytes "Content-Length", bytes "012") ] 12 (Fixed 12)
+one_fixed = ((bytes "012", refl, (λ is. absurd (cc only is), grind_qf, refl)), refl, omega)
+
+one_chunked : Says [ (bytes "transfer-encoding", bytes "Chunked") ] 0 Chunked
+one_chunked = ((bytes "Chunked", refl, refl), refl)
+
+-- Of two lengths, equal or not, or one said in both ways, there is nothing that `length_of` may answer but a refusal.
+two_fixed : (limit : ℕ) (said : Length)
+    → Says [ (bytes "content-length", bytes "5"), (bytes "Content-Length", bytes "5") ] limit said → ⊥
+two_fixed limit (Fixed n) ((text, is, _), _, _) = absurd (cc only is)
+two_fixed limit Chunked (_, is) = absurd (cc only is)
+two_fixed limit NotSaid (is, _) = absurd (cc only is)
+
+both_ways : (limit : ℕ) (said : Length)
+    → Says [ (bytes "content-length", bytes "5"), (bytes "transfer-encoding", bytes "chunked") ] limit said → ⊥
+both_ways limit (Fixed n) (_, is, _) = absurd (cc only is)
+both_ways limit Chunked (_, is) = absurd (cc only is)
+both_ways limit NotSaid (is, _) = absurd (cc only is)

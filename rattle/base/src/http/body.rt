@@ -1,0 +1,222 @@
+//! The body of a message: how long the headers say it is, and what one in chunks holds.
+//!
+//! A body has one length, said in one way: one `Content-Length`, or one `Transfer-Encoding` that is `chunked` alone.
+
+ghost { use Rattle.job.specs.Base.Http as http };
+ghost { from Rattle.core.specs.Numbers.Decimal use IsNumeral };
+
+use super::head::{header, in_token, is_called, line, says_length};
+use crate::base::json::{is_digit, next, nibble};
+
+/// The most bytes that the extensions and trailers of one body may have together. They are read and thrown away.
+const SPARE: usize = 8192;
+
+/// The most that 8 hex digits, the most in the size of a chunk, can say.
+const LARGEST: usize = 4294967295;
+
+/// How long the body is.
+#[derive(Clone, Copy)]
+pub enum Length {
+    /// No header says it. A request then has no body. A response may have one that ends with the connection.
+    None,
+    Fixed(usize),
+    Chunked,
+}
+
+/// Why a body, or what its headers say of it, was refused.
+#[derive(Clone, Copy)]
+pub enum BodyBad {
+    /// More than one header says how long it is.
+    Conflict,
+    /// A length or a chunk is not in the form that it has to have.
+    Syntax,
+    /// The body is over the limit, a number in it has too many digits, or its extensions and trailers have more than
+    /// 8192 bytes.
+    TooLong,
+}
+
+/// The length that the headers say, which is at most `limit`. The case of a name does not matter.
+pub fn length_of(headers: &[(String, String)], limit: usize) -> Result<Length, BodyBad>
+    ensures length_is_one { http.LengthIsOne headers.now limit result }
+{
+    let mut fixed: Option<&[u8]> = None;
+    let mut coding: Option<&[u8]> = None;
+    for (name, value) in headers {
+        if says_length(name.as_bytes()) {
+            if fixed.is_some() || coding.is_some() {
+                return Err(BodyBad::Conflict);
+            }
+            if is_called(name.as_bytes(), b"content-length") {
+                fixed = Some(value.as_bytes());
+            } else {
+                coding = Some(value.as_bytes());
+            }
+        }
+    }
+    if let Some(value) = fixed {
+        let n = number(value)?;
+        if n > limit {
+            return Err(BodyBad::TooLong);
+        }
+        return Ok(Length::Fixed(n));
+    }
+    if let Some(value) = coding {
+        if !is_called(value, b"chunked") {
+            return Err(BodyBad::Syntax);
+        }
+        return Ok(Length::Chunked);
+    }
+    Ok(Length::None)
+}
+
+/// The number that 1 to 19 digits write. That many always fit.
+fn number(text: &[u8]) -> Result<usize, BodyBad>
+    ensures { (n : ℕ) → result ≡ Ok n → IsNumeral text.now n }
+{
+    for &byte in text {
+        if !is_digit(byte) {
+            return Err(BodyBad::Syntax);
+        }
+    }
+    if text.len() > 19 {
+        return Err(BodyBad::TooLong);
+    }
+    let Ok(s) = str::from_utf8(text) else { return Err(BodyBad::Syntax); };
+    let Ok(n) = s.parse::<usize>() else { return Err(BodyBad::Syntax); };
+    Ok(n)
+}
+
+/// The body that some chunks hold, and how many bytes they took, with the trailers and the blank line. None if they have
+/// not all come: the caller asks again with more. What is wrong is refused as soon as it is there, and a chunk over the
+/// limit before its bytes are.
+///
+/// A size has at most 8 hex digits. An extension is `;name` or `;name=value`, with no space and no quotes. A trailer is
+/// a header, but none that says a length. So what came and is not finished has at most 13 bytes for each of the body,
+/// and about 8 KiB: a caller that holds more may give up.
+pub fn unchunk(bytes: &[u8], limit: usize) -> Result<Option<(Vec<u8>, usize)>, BodyBad>
+    ensures within {
+        (body : List ℕ) (used : ℕ) → result ≡ Ok (Some (body, used))
+          → (length body ≤ limit) × (used ≤ length bytes.now)
+    }
+{
+    let mut body: Vec<u8> = Vec::new();
+    let mut rest = bytes;
+    let mut spare = SPARE;
+    'each: loop {
+        let (count, after) = size(rest, limit - body.len())?;
+        let Some((extension, after)) = line(after) else { return unfinished(after, spare); };
+        if extension.len() > spare {
+            return Err(BodyBad::TooLong);
+        }
+        if !is_extension(extension) {
+            return Err(BodyBad::Syntax);
+        }
+        spare -= extension.len();
+        if count == 0 {
+            let Some(after) = trailers(after, spare)? else { return Ok(None); };
+            return Ok(Some((body, bytes.len() - after.len())));
+        }
+        if after.len() < count + 2 {
+            return Ok(None);
+        }
+        let (chunk, after) = after.split_at(count);
+        if after[0] != b'\r' || after[1] != b'\n' {
+            return Err(BodyBad::Syntax);
+        }
+        body.extend_from_slice(chunk);
+        rest = after.split_at(2).1;
+    }
+}
+
+/// What to answer when a line has not ended, and may have only `spare` bytes more.
+fn unfinished(text: &[u8], spare: usize) -> Result<Option<(Vec<u8>, usize)>, BodyBad>
+    ensures { (it : List ℕ × ℕ) → result ≢ Ok (Some it) }
+{
+    // Its CR may be there already.
+    if text.len() > spare && text.len() - spare > 1 {
+        return Err(BodyBad::TooLong);
+    }
+    Ok(None)
+}
+
+/// The size that a chunk starts with, at most `room`, and what follows its digits. 0 if nothing has come yet.
+fn size(text: &[u8], room: usize) -> Result<(usize, &[u8]), BodyBad>
+    ensures {
+        (n : ℕ) (rest : http.Slice) → result ≡ Ok (n, rest)
+          → (n ≤ room) × (n ≤ 4294967295) × (length rest.now ≤ length text.now)
+    }
+{
+    let most = if room < LARGEST { room } else { LARGEST };
+    let mut n = 0;
+    let mut digits: u8 = 0;
+    let mut rest = text;
+    'each: loop {
+        let Some((byte, after)) = next(rest) else { return Ok((n, rest)); };
+        let Some(digit) = nibble(byte) else {
+            if digits == 0 {
+                return Err(BodyBad::Syntax);
+            }
+            return Ok((n, rest));
+        };
+        if digits == 8 {
+            return Err(BodyBad::TooLong);
+        }
+        n = n * 16 + digit as usize;
+        if n > most {
+            return Err(BodyBad::TooLong);
+        }
+        digits += 1;
+        rest = after;
+    }
+}
+
+/// Whether the text is no extension, or some, each `;name` or `;name=value`.
+fn is_extension(text: &[u8]) -> bool {
+    // Whether a name or a value has to start here, and whether a `=` may not come.
+    let mut starts = false;
+    let mut has_value = true;
+    if text.len() > 0 && text[0] != b';' {
+        return false;
+    }
+    for &byte in text {
+        if in_token(byte) {
+            starts = false;
+        } else if starts {
+            return false;
+        } else if byte == b';' {
+            starts = true;
+            has_value = false;
+        } else if byte == b'=' && !has_value {
+            starts = true;
+            has_value = true;
+        } else {
+            return false;
+        }
+    }
+    !starts
+}
+
+/// What follows the trailers and their blank line. None if they have not all come.
+fn trailers(text: &[u8], mut spare: usize) -> Result<Option<&[u8]>, BodyBad>
+    ensures { (rest : http.Slice) → result ≡ Ok (Some rest) → length rest.now ≤ length text.now }
+{
+    let mut rest = text;
+    'each: loop {
+        let Some((one, after)) = line(rest) else {
+            let _ = unfinished(rest, spare)?;
+            return Ok(None);
+        };
+        if one.len() == 0 {
+            return Ok(Some(after));
+        }
+        if one.len() + 2 > spare {
+            return Err(BodyBad::TooLong);
+        }
+        let Some((name, _)) = header(one) else { return Err(BodyBad::Syntax); };
+        if says_length(name.as_bytes()) {
+            return Err(BodyBad::Conflict);
+        }
+        spare -= one.len() + 2;
+        rest = after;
+    }
+}

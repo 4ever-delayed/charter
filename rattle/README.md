@@ -6,8 +6,8 @@ any of this yet. `core/` is a program of its own and shares nothing with it.
 
 | Path | What it is |
 |---|---|
-| `base/src/` | The shared modules. `json.rt` reads and writes JSON, `sha256.rt` makes a digest, `door_message.rt` makes the text that the door signs |
-| `base/specs/` | What the contracts mean. **To know what is promised, read these**, `Json.antt` for JSON. `Reading.antt` is only what private functions promise one another |
+| `base/src/` | The shared modules. `json.rt` reads and writes JSON, `http/` reads and writes the heads and bodies of HTTP/1.1, `sha256.rt` makes a digest, `door_message.rt` makes the text that the door signs |
+| `base/specs/` | What the contracts mean. **To know what is promised, read these**, `Json.antt` for JSON and `Http.antt` for HTTP. `Reading.antt`, and the last part of `Http.antt`, are only what private functions promise one another |
 | `base/proofs/` | Why it holds. Rattle checks these, so you need not. `Examples.antt` has worked examples |
 | `check/` | `base-check`, which answers questions about `base/` for the tests (`src/rattle-base/check.ts`) |
 | `bin/` | The programs, and what they were built from: `built.json` has the fields of `core/bin/built.json`, but `program` has a hash for each program, by its name |
@@ -77,7 +77,7 @@ A test pins each of these. No other difference is known.
 - **The origin** has to be in the form that `new URL(x).origin` gives. `doorAuthMessage` puts it in that form itself.
 - **The method** has to be ASCII. `door_message` puts only the letters a to z in upper case, where `toUpperCase` also changes
   others: `é` to `É`, `ß` to `SS`, `ı` to `I`. For ASCII the two do the same.
-- **The body** has to be UTF-8, so a service refuses one that is not. `door_message` hashes the bytes as they are. The host in
+- **The body** has to be UTF-8, so a service has to refuse one that is not. `door_message` hashes the bytes as they are. The host in
   TypeScript decodes the body first (`rawJson` in `src/door-auth.ts`), so it hashes U+FFFD in place of bad bytes.
 - **The time** has to be at most 2^53 - 1. `door_message` writes any `u64` exactly, and a JavaScript number may not hold it.
 
@@ -93,6 +93,75 @@ A test pins each of these, that the origin is taken as it is given, and that a b
 `m` can't bring `door_message` such a body or a larger `ts`, so the body is pinned through `s`, and the time by its refusal.
 No other difference is known.
 
+## HTTP heads and bodies
+
+`http/head.rt` reads the head of a request or a response, and writes one. `http/body.rt` says how long a body is, and joins
+one that comes in chunks. They open no socket: they are given bytes. Two readers of one connection who disagree where a
+message ends can be made to take a part of one for another, so what others read in more than one way is refused.
+
+**What Rattle checked** (the contracts, with `base/specs/Http.antt`):
+
+- `no_injection`: when `write_response` or `write_request` gives a head, that head has exactly these lines: the first, one
+  for each header given, in order, `name: value`, then `Content-Length`, and the blank one. That holds also for a reader
+  that ends a line at a carriage return or a line feed alone.
+- `one_length`: of the lines after its first, exactly one has the name `Content-Length` or `Transfer-Encoding`, in any case,
+  and it is the `Content-Length` of the body's length that was given.
+- `length_is_one`: `length_of` gives a number only when there is one `Content-Length`, which is digits alone that write that
+  number, no `Transfer-Encoding`, and the number is within the limit. It gives `Chunked` only when there is one
+  `Transfer-Encoding`, which is `chunked` in any case and nothing else, and no `Content-Length`. It gives `None` only when
+  there is neither. Anything else is refused.
+- `within`: a body that `unchunk` gives is within the limit, and took no more bytes than there were.
+- The code does not panic.
+
+**What is only tested** (`src/rattle-base/http-parse.test.ts`): that a head is read rightly, against `node:http` on loopback
+with 50,000 random heads and 10,000 damaged ones; that chunks are joined rightly, against the same with 10,000 random bodies
+and 10,000 damaged ones; what is refused, and by which name. Nothing was compared with Caddy. **The contracts do not say
+that a call ends,** nor that what is well formed is taken.
+
+**Limits.** A head has at most 16,384 bytes, with its blank line, and 1,000 headers. A `Content-Length` has at most 19 digits,
+and the size of a chunk 8. All the extensions and trailers of one body have at most 8,192 bytes together, where each trailer
+counts with its CR LF. A chunk over the limit is refused when its size is read, before its bytes come.
+
+### Where it differs from node:http
+
+Refused here, though `node:http` takes it:
+
+| In a head | Refused as |
+|---|---|
+| A byte over 0x7e in a value, which Node reads as latin1 | `Syntax` |
+| A target that does not start with `/`, such as `http://a.example/` or `*`, or that has a `#` | `Syntax` |
+| Two spaces in the first line, or a first line with no version | `Syntax` |
+| A blank line before the first | `Syntax` |
+| `HTTP/2.0` or `HTTP/0.9` | `Version` |
+| A `Transfer-Encoding` that is not `chunked` alone. Node gives the request to its handler, and may fail later | `Syntax` |
+| A `Transfer-Encoding` in HTTP/1.0 | `Syntax` |
+| A `Content-Length` of more than 19 digits, also when the first are zeros | `TooLong` |
+
+| In a body in chunks | Refused as |
+|---|---|
+| A size of more than 8 digits, also when the first are zeros | `TooLong` |
+| An extension with quotes, with nothing after its `=`, or with nothing between two `;` | `Syntax` |
+| A byte over 0x7e in a trailer | `Syntax` |
+| More than 8,192 bytes of extensions and trailers | `TooLong` |
+
+Taken here, though `node:http` refuses it: a method that Node does not know, such as `BREW` or `get`, and `CONNECT` with a
+path. A method is any token, and the service has to refuse those that it does not have.
+
+A test pins each of these. No other difference is known.
+
+### What is left to the caller
+
+- To find the end of the head, the first CR LF CR LF, and to stop at 16,384 bytes without one.
+- `Host`: none, or more than one, is not refused. Node answers 400 for none in HTTP/1.1.
+- The version: `Request` does not say whether it was HTTP/1.0.
+- No body follows the head of a response to `HEAD`, or one with status 1xx, 204 or 304, whatever `length_of` says.
+- A response whose length is not said ends with its connection. A request whose length is not said has no body.
+- To give up on chunks that do not end. What came and is not finished has at most 13 bytes for each byte of the limit, and
+  about 8 KiB more.
+
+`write_response` gives nothing for a status under 200 or over 599, or for a 204 or 304 with a body. It writes
+`Content-Length: 0` for a 204, which RFC 9110 asks a server not to send.
+
 ## base-check
 
 A question is one byte that names an operation, a length as 4 bytes with the lowest first, and that many bytes. An answer is
@@ -104,6 +173,10 @@ one byte, 0 for ok or 1 for refused, a length the same way, and the bytes, which
 | `j` | Reads JSON and writes it back | `Syntax`, `Depth`, `Utf8`, `Trailing` |
 | `s` | The SHA-256 of the bytes, in hex | |
 | `m` | The door's message for a JSON array `[origin, method, path, body, ts]`: four strings and a whole number that is not negative | Those of `j`; `shape` for anything but five items of these types; `ts` for another number; `method` for one that is not ASCII |
+| `q` | The head of a request as JSON: `method`, `target`, `headers` as pairs, and `length`, which is a number up to 163,840, `"chunked"` or null | `Syntax`, `TooLong`, `Version`, `Conflict` |
+| `p` | The same for a response, with `status` in place of `method` and `target` | The same |
+| `w` | Writes a head: of a response for `[status, headers, length]`, of a request for `[method, target, headers, length]` | Those of `j`; `shape`; `None` for a head that it does not write |
+| `c` | Joins chunks. The limit comes first, as 4 bytes, and in the answer how many bytes the chunks took. The answer is empty if they have not all come | `Syntax`, `TooLong`, `Conflict`; `shape` with no limit |
 | any other | | `op` |
 
 To add one, add a line to `answer` in `check/src/main.rt` and to this table. A test asks it with `ask()`.
