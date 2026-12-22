@@ -6,7 +6,7 @@ import { accessSync, constants, mkdtempSync, readFileSync, readdirSync, rmSync, 
 import { createServer as createHttpServer } from 'node:http';
 import { createServer as createHttpsServer } from 'node:https';
 import { createServer, type AddressInfo, type Server, type Socket } from 'node:net';
-import { tmpdir } from 'node:os';
+import { networkInterfaces, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
@@ -24,7 +24,7 @@ type Request = {
 type Got = { status: number; headers: Array<[string, string]>; body: Buffer };
 
 /** Gives `base-serve call` or `sign` its input, and what it wrote. The status has to be 0 and there has to be one line. */
-async function run(name: 'call' | 'sign', input: string, status = 0): Promise<Record<string, unknown>> {
+async function run(name: 'call' | 'sign' | 'descriptors', input: string, status = 0): Promise<Record<string, unknown>> {
   const child = spawn(PROGRAM, [name], { stdio: ['pipe', 'pipe', 'inherit'] });
   const parts: Buffer[] = [];
   child.stdout.on('data', (part: Buffer) => parts.push(part));
@@ -68,7 +68,7 @@ type Peer = { port: number; count: number; got: string[]; stayed: number[] };
  * A server on a free port, or on a Unix socket, that does what `on` says once a whole head came, and the body that its length
  * says, or as soon as it is connected if `at` is 'connection'.
  */
-async function peer(t: TestContext, on: (socket: Socket) => unknown, { at = 'request', path }: { at?: 'request' | 'connection'; path?: string } = {}): Promise<Peer> {
+async function peer(t: TestContext, on: (socket: Socket) => unknown, { at = 'request', path, host = '127.0.0.1' }: { at?: 'request' | 'connection'; path?: string; host?: string } = {}): Promise<Peer> {
   const it: Peer = { port: 0, count: 0, got: [], stayed: [] };
   const open = new Set<Socket>();
   const server: Server = createServer({ allowHalfOpen: true }, (socket) => {
@@ -92,7 +92,7 @@ async function peer(t: TestContext, on: (socket: Socket) => unknown, { at = 'req
     if (told) void on(socket);
   });
   t.after(() => { for (const socket of open) socket.destroy(); server.close(); });
-  if (path === undefined) server.listen(0, '127.0.0.1'); else server.listen(path);
+  if (path === undefined) server.listen(0, host); else server.listen(path);
   await once(server, 'listening');
   if (path === undefined) it.port = (server.address() as AddressInfo).port;
   return it;
@@ -268,7 +268,17 @@ test('nobody listens: Connect. Read, then closed with no answer: NoAnswer. Silen
     call(`${file}-not`), call(file), call(''), call(`/${'a'.repeat(107)}`), call('/a\0b'),
     call(it.port, { ms: 0 }),
   ]), Array.from({ length: 11 }, () => 'Connect'));
+  // Only this machine is called. The address is one that nobody has (RFC 5737), and it is refused before anything is sent.
+  const started = performance.now();
+  for (const address of ['192.0.2.1:80', '0.0.0.0:80', '128.0.0.1:80', '[::]:80', '[2001:db8::1]:80', '[::ffff:192.0.2.1]:80', '[::7f00:1]:80']) assert.equal(await call(0, { tcp: address.replace(':80', `:${it.port}`) }), 'Connect', address);
+  assert.ok(performance.now() - started < SLACK);
   assert.equal(it.count, 0);
+  const hosts = [['127.0.0.1', '127.0.0.1'], ['127.9.8.7', '127.9.8.7'], ['127.0.0.1', '[::ffff:127.0.0.1]'], ...(networkInterfaces().lo?.some((one) => one.address === '::1') ? [['::1', '[::1]']] : [])];
+  t.diagnostic(`called ${hosts.map(([, address]) => address)}`);
+  for (const [host, address] of hosts) {
+    const ours = await peer(t, (socket) => socket.end(answer(OK, 'Content-Length: 0')), { host });
+    assert.equal(await brief(0, { tcp: `${address}:${ours.port}` }), '200 ', address);
+  }
 
   await each([
     { name: 'closed', text: '', then: CLOSED, want: 'NoAnswer' },
@@ -284,14 +294,18 @@ test('nobody listens: Connect. Read, then closed with no answer: NoAnswer. Silen
   };
   // Nor does one that comes late, with nothing after it.
   const late = (socket: Socket): void => void setTimeout(() => socket.write('H'), 600);
-  const slow: Array<[string, (socket: Socket) => unknown]> = [['NoAnswer', () => {}], ['NoAnswer', late], ['NoAnswer', drip(OK)], ['Body', drip(answer(OK, 'Content-Length: 1000'))], ['Body', drip(answer(OK))]];
+  const silence = (): void => {};
+  const slow: Array<[string, (socket: Socket) => unknown]> = [['NoAnswer', silence], ['NoAnswer', late], ['NoAnswer', drip(OK)], ['Body', drip(answer(OK, 'Content-Length: 1000'))], ['Body', drip(answer(OK))]];
   for (const [want, on] of slow) {
     const silent = await peer(t, on);
+    const from = performance.now();
     assert.equal(await call(silent.port, { ms: 1_000 }), want);
+    // Not sooner, which is measured from before the call: the server may see the connection late.
+    assert.ok(performance.now() - from >= 1_000);
     await sleep(50);
     assert.equal(silent.count, 1);
     const [ms] = silent.stayed;
-    assert.ok(ms! > 900 && ms! <= 1_200, `closed after ${ms} ms`);
+    assert.ok(ms! <= (on === silence ? 1_200 : 1_000 + SLACK), `closed after ${ms} ms`);
   }
 });
 
@@ -340,6 +354,11 @@ test('a server that answers before it has read the request: the answer is read, 
     const it = await early(`${answer('HTTP/1.1 413 ', 'Content-Length: 2', 'Connection: close')}no`);
     assert.equal(await brief(it.port, { method: 'POST', body }), '413 no');
     assert.equal(it.count, 1);
+  }
+  // One with no length ends with the connection. The write that failed was told of the reset, so the end looks like any other.
+  for (let i = 0; i < 5; i++) {
+    const it = await early(`${answer(OK)}hel`);
+    assert.equal(await call(it.port, { method: 'POST', body }), 'Body');
   }
   const silent = await early('');
   assert.equal(await call(silent.port, { method: 'POST', body }), 'NoAnswer');
@@ -442,12 +461,42 @@ test('a signer that gives anything but one signature on one line', { skip }, asy
     }).listen(path);
     t.after(() => signer.close());
     await once(signer, 'listening');
-    const got = await run('sign', JSON.stringify({ socket: path, message, ms: 1_000 }));
+    const got = await run('sign', JSON.stringify({ socket: path, message, ms: it.want === SIGNED ? 30_000 : 1_000 }));
     // One line, whatever the message has in it.
     assert.deepEqual(heard, [`${JSON.stringify({ message })}\n`]);
     return (got.signature ?? got.error) as string;
   });
   assert.deepEqual(await run('sign', JSON.stringify({ socket: join(at, 'none'), message, ms: 1_000 })), { error: 'Connect' });
+});
+
+test('a signer that takes only a part of the message is NoAnswer, though it sends a signature', { skip }, async (t) => {
+  const path = join(folder(t), 'signer');
+  let count = 0;
+  const signer = createServer((socket) => {
+    count++;
+    socket.on('error', () => {});
+    socket.pause();
+    socket.write(`${JSON.stringify({ signature: SIGNED })}\n`);
+    setTimeout(() => socket.destroy(), 100);
+  }).listen(path);
+  t.after(() => signer.close());
+  await once(signer, 'listening');
+  assert.deepEqual(await run('sign', JSON.stringify({ socket: path, message: 'x'.repeat(12_000_000), ms: 30_000 })), { error: 'NoAnswer' });
+  assert.equal(count, 1);
+});
+
+test('many calls in one process leave no descriptor open', { skip }, async (t) => {
+  const at = folder(t);
+  const path = join(at, 'socket');
+  const local = await peer(t, (socket) => socket.end(answer(OK, 'Content-Length: 0')), { path });
+  const tcp = await peer(t, (socket) => socket.end(answer(OK, 'Content-Length: 0')));
+  writeFileSync(join(at, 'file'), '');
+  const calls = [{ unix: path }, { tcp: `127.0.0.1:${tcp.port}` }, { unix: join(at, 'none') }, { unix: join(at, 'file') }, { unix: 'a'.repeat(108) }, { tcp: `127.0.0.1:${await freePort()}` }];
+  const got = (await run('descriptors', JSON.stringify(calls.map((to) => ({ ...USUAL, ...to }))))) as { before: number; after: number; last: Array<{ status?: number; error?: string }> };
+  assert.deepEqual(got.last.map((it) => it.status ?? it.error), [200, 200, 'Connect', 'Connect', 'Connect', 'Connect']);
+  assert.deepEqual([local.count, tcp.count], [500, 500]);
+  assert.ok(got.before > 0 && got.before < 20);
+  assert.equal(got.after, got.before);
 });
 
 // ---- Docker
@@ -569,6 +618,46 @@ test('through deploy/egress/Caddyfile: no part of the RPC\'s address is written 
   writeFileSync(loud, text.replace('\t\texclude http\n', '\t\tlevel DEBUG\n'));
   const theirs = await written(loud);
   assert.ok(theirs.includes(`/v2/${SECRET}`) && theirs.includes(address), theirs);
+});
+
+test('through deploy/egress/Caddyfile: without a path for the RPC, or with one that Caddy would change, nothing is sent', { skip: noCaddy }, async (t) => {
+  const it = await secure(t);
+  const env = { CHARTER_EGRESS_RPC: `localhost:${it.port}`, SSL_CERT_FILE: it.certificate };
+  for (const path of [undefined, '', `v2/${SECRET}`, `/v2?key=${SECRET}`, `/v2/${SECRET}?`, `/v2/${SECRET}%2F`, `/v2/${SECRET}#a`, `/v2/${SECRET}\n`]) {
+    const way = await egress(t, { ...env, ...(path === undefined ? {} : { CHARTER_EGRESS_RPC_PATH: path }) });
+    assert.equal(await brief(way.rpc, { method: 'POST', body: '{}' }), '502 ', String(path));
+    await way.stop();
+    assert.ok(!way.log().includes(SECRET));
+  }
+  assert.equal(it.sockets(), 0);
+  for (const path of ['/', `/v2/a.b_c~d-${SECRET}/`]) {
+    const way = await egress(t, { ...env, CHARTER_EGRESS_RPC_PATH: path });
+    assert.equal(await brief(way.rpc), '200 the answer');
+    assert.equal(it.asked.at(-1)!.line, `GET ${path}`);
+  }
+});
+
+test('through deploy/egress/Caddyfile: a proxy that the environment names is told nothing', { skip: noCaddy }, async (t) => {
+  let heard = '';
+  const proxy = createServer((socket) => {
+    socket.on('error', () => {});
+    socket.on('data', (part: Buffer) => { heard += part.toString(); socket.destroy(); });
+  }).listen(0, '127.0.0.1');
+  t.after(() => proxy.close());
+  await once(proxy, 'listening');
+  const url = `http://127.0.0.1:${(proxy.address() as AddressInfo).port}`;
+  // Go never uses a proxy for `localhost` or 127.0.0.1, but does for 0.0.0.0, which is this machine too. Nobody listens there.
+  const env = { CHARTER_EGRESS_DOOR: 'https://0.0.0.0:1', CHARTER_EGRESS_FACILITATOR: 'https://0.0.0.0:1', CHARTER_EGRESS_RPC: '0.0.0.0:1', CHARTER_EGRESS_RPC_PATH: '/', HTTPS_PROXY: url, HTTP_PROXY: url, ALL_PROXY: url };
+  const ours = await egress(t, env);
+  for (const port of [ours.door, ours.facilitator, ours.rpc]) assert.equal(await brief(port), '502 ');
+  assert.equal(heard, '');
+  // Without that line it is told.
+  const usual = join(folder(t), 'Caddyfile');
+  const text = readFileSync(EGRESS, 'utf8');
+  assert.ok(text.includes('\t\tnetwork_proxy none\n'));
+  writeFileSync(usual, text.replace('\t\tnetwork_proxy none\n', ''));
+  assert.equal(await brief((await egress(t, env, usual)).rpc), '502 ');
+  assert.match(heard, /^CONNECT 0\.0\.0\.0:1 /);
 });
 
 test('deploy/egress/Caddyfile listens on 127.0.0.1 only, and with nothing set goes to the two public addresses', { skip: noCaddy }, () => {

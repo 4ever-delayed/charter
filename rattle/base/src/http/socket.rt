@@ -50,11 +50,15 @@ fn left(until: Instant) -> Result<Duration, Stop> {
 
 // ---- Connecting
 
-/// A connection to an IP address and a port, such as `127.0.0.1:80` or `[::1]:80`. A name is refused: to look one up takes
-/// time that nothing here could bound.
+/// A connection to a loopback address and a port, such as `127.0.0.1:80` or `[::1]:80`. Any other address is refused, since
+/// nothing here has TLS, and so is a name: to look one up takes time that nothing here could bound.
 #[unconfined]
 pub fn connect_tcp(address: &str, until: Instant) -> Result<TcpStream, Stop> {
     let Ok(address) = address.parse::<SocketAddr>() else { return Err(Stop::Gone); };
+    // `::ffff:127.0.0.1` is 127.0.0.1 too.
+    if !address.ip().to_canonical().is_loopback() {
+        return Err(Stop::Gone);
+    }
     let Ok(stream) = TcpStream::connect_timeout(&address, left(until)?) else { return Err(Stop::Gone); };
     if stream.set_nodelay(true).is_err() {
         return Err(Stop::Gone);
@@ -111,6 +115,8 @@ fn unix_socket() -> Option<(TcpStream, u32)> {
 // ---- Reading and writing
 
 /// Adds what comes next to `buffer`, at least one byte.
+///
+/// After a write that failed, `End` may be a reset: Linux tells of a reset once, and that write was told.
 #[unconfined]
 pub fn read_some(mut stream: &TcpStream, buffer: &mut Vec<u8>, until: Instant) -> Result<(), Stop> {
     let mut room = [0; 8192];

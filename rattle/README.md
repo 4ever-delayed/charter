@@ -224,12 +224,13 @@ contract says that it can't.
 and anything else 404 `{"error":"not_found"}`. Unlike Express it takes a path only as it is written here, reads JSON whatever
 its `Content-Type`, and takes a number, a string, `true`, `false` or `null` alone.
 
-`base-serve call` and `base-serve sign` read one JSON object from their input, make one call with the client below, and write one
-JSON object. `serve/src/main.rt` says what is in them.
+`base-serve call`, `sign` and `descriptors` read JSON from their input, make calls with the client below, and write one JSON
+object. `serve/src/main.rt` says what is in them.
 
 ## The client
 
-`call` in `http/client.rt` sends one request on a connection of its own, to an IP address or a Unix socket, and gives the answer.
+`call` in `http/client.rt` sends one request on a connection of its own, to a loopback address (127.0.0.0/8 or `::1`) or a Unix socket, and gives the
+answer.
 `sign_with` sends one message to a signer on a Unix socket and gives its signature. Both have one limit of time, `ms`, for all of
 it, the connecting too. Neither ever tries again. There is no TLS: a call that leaves the machine goes through a proxy on it, below.
 
@@ -237,14 +238,15 @@ it, the connecting too. Neither ever tries again. There is no TLS: a call that l
 
 | Error | What happened | Can the other side have acted? |
 |---|---|---|
-| `Connect` | There was no connection. A name in place of an IP address gives this too: nothing is looked up | No |
+| `Connect` | There was no connection. An address that is not loopback gives this too, and so does a name: nothing is looked up | No |
 | `NotSent` | No byte of the request was written: it can't be, as it was given, or the connection took none | No |
 | `NoAnswer` | All of the request was written, or a part, and the other side closed or was silent before the head was whole | **Yes** |
 | `Head` | What came is not the head of an answer, or has over 16,384 bytes with those passed over, or is a 101 | **Yes** |
-| `Body` | The body is cut short, late, malformed or over `limit`, or the head says its length in more than one way | **Yes** |
+| `Body` | The body is cut short, late, malformed or over `limit`, or the head says its length in more than one way, or in none after a request that was written only in part | **Yes** |
 
-**What Rattle checked:** the client does not panic, and is memory safe outside the two `unsafe` lines in `unix_socket`
-(`http/socket.rt`), where it is taken from the code that a descriptor is closed once. The head of the request is made by
+**What Rattle checked:** the client does not panic, and is memory safe. That holds with the two `unsafe` calls in `unix_socket`
+(`http/socket.rt`) too, which put a new socket in the place of another and close its first descriptor. What is not covered is which
+file or socket a descriptor reaches after them: that is read from the code, and tested. The head of the request is made by
 `write_request`, the length of the answer is judged by `length_of`, and chunks are joined by `Chunks::add`, so their contracts
 hold here too. That is all: **no contract says which error is given, that a limit of time is kept, or that nothing is sent twice.**
 
@@ -253,13 +255,16 @@ answers that are read, whole and a byte at a time; each error in the table, and 
 an answer that comes before the request was read, such as a 413; that a request signed through a signer passes `verifyDoorRequest`;
 Docker's `/version`; and the way out through Caddy 2.10.2.
 
+Also that 1,000 calls that worked and 2,000 that were refused, in one process, leave no descriptor open.
+
 **What is not tested:** a `NotSent` from a connection that was made and then took no byte. In the tests each comes from a request that
 can't be written.
 
 - It writes `Host`, `Connection: close` and `Content-Length` itself. With one of these or `Transfer-Encoding` among the headers it
   gives `NotSent` and connects to nobody.
 - If the request can't be written to its end, it looks for an answer in the time that is left, since a server may refuse a
-  large body before it has read it.
+  large body before it has read it. That answer has to say its length: without one, it can't be told from one that was cut by a
+  reset, and is `Body`. A signer that took only a part of the message gives `NoAnswer`, whatever it sent.
 - An answer from 100 to 199 is passed over, but for 101. After `HEAD`, 204 and 304 no body is read, whatever the head says.
 - The names of the answer's headers are in lower case, and the body is as it came. What follows the body is not looked at.
 - A signer's line has at most 1,024 bytes and one member, `signature`: `0x` and 130 hex digits in either case, given back as it
@@ -284,7 +289,8 @@ can't be written.
 `deploy/egress/Caddyfile` is for a Caddy on the same machine that takes plain HTTP on three ports of 127.0.0.1 and passes it on over
 HTTPS: to the door, to the facilitator, and to the RPC. It says which variables it reads. Nothing runs it yet. What is tested: a
 certificate that the machine does not trust gives a 502 and the upstream is asked nothing; the upstream gets its own name as
-`Host`, and no `X-Forwarded-*` or `Via`; each call has a connection of its own and is made once; and when a call to the RPC fails,
+`Host`, and no `X-Forwarded-*` or `Via`; a proxy that the environment names is not used; an RPC path that is not set, or has a
+query or anything else but letters, digits and `. _ ~ / -`, gives a 502 and nothing is sent; each call has a connection of its own and is made once; and when a call to the RPC fails,
 no part of its address or path is in what Caddy writes. The cost of that is that a 502 leaves no trace in its log.
 
 The tests bring their own authority in `SSL_CERT_FILE`, which Go reads in place of the machine's list. The file itself has no setting

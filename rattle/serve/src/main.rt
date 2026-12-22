@@ -8,9 +8,10 @@
 //!
 //!     base-serve call
 //!     base-serve sign
+//!     base-serve descriptors
 //!
-//! These read one JSON object to the end of their input, make one call, write one JSON object and a line feed, and exit with 0.
-//! An object has these members, all of them and no others, in any order:
+//! These read JSON to the end of their input, make their calls, write one JSON object and a line feed, and exit with 0. `call` and
+//! `sign` take one object and make one call. An object has these members, all of them and no others, in any order:
 //!
 //!     call   {"tcp":"127.0.0.1:80", "host":"a", "method":"GET", "target":"/", "headers":[["name","value"]], "body":"", "ms":1000, "limit":1000}
 //!            with "unix", a path, or "tcp"
@@ -18,13 +19,18 @@
 //!     sign   {"socket":"/path", "message":"text", "ms":1000}
 //!         -> {"signature":"0x.."}
 //!
-//! and either gives {"error":"NoAnswer"}, with the name of a `CallBad`. They exit with 2, and call nobody, for any other input
-//! or one over 16 MiB. No contract speaks of any of this.
+//! and either gives {"error":"NoAnswer"}, with the name of a `CallBad`. `descriptors` takes an array of objects as `call` does, makes
+//! all these calls 500 times over, and gives how many descriptors were open before and after, and what the last round gave:
+//!
+//!     {"before":4, "after":4, "last":[{"error":"Connect"}]}
+//!
+//! They exit with 2 for any other input or one over 16 MiB, and `call` and `sign` then call nobody. No contract speaks of any of this.
 
 #![targets("x86_64-linux")]
 #![never_panics]
 
 use std::env;
+use std::fs;
 use std::io::{self, Errno};
 use std::net::{Ipv4Addr, TcpListener};
 use std::sync::Arc;
@@ -109,8 +115,8 @@ fn listen(port: u16, limits: Limits) {
 
 /// Makes the call that the input asks for, and gives what to write. None if it asks for none.
 #[unconfined]
-fn make_call(input: &[u8]) -> Option<Json> {
-    let Ok(Json::Obj(members)) = json::read(input) else { return None; };
+fn make_call(input: &Json) -> Option<Json> {
+    let Json::Obj(members) = input else { return None; };
     let members = members.as_slice();
     // Each is found below, so there is no other, and none comes twice.
     if members.len() != 8 {
@@ -158,8 +164,8 @@ fn make_call(input: &[u8]) -> Option<Json> {
 
 /// The same for a signature.
 #[unconfined]
-fn make_signature(input: &[u8]) -> Option<Json> {
-    let Ok(Json::Obj(members)) = json::read(input) else { return None; };
+fn make_signature(input: &Json) -> Option<Json> {
+    let Json::Obj(members) = input else { return None; };
     let members = members.as_slice();
     if members.len() != 3 {
         return None;
@@ -168,6 +174,41 @@ fn make_signature(input: &[u8]) -> Option<Json> {
         Ok(it) => Some(object("signature", it.as_str())),
         Err(bad) => Some(failed(bad)),
     }
+}
+
+/// Makes many calls in this one process, and counts the descriptors that are open before and after.
+#[unconfined]
+fn count_descriptors(input: &Json) -> Option<Json> {
+    let Json::Arr(items) = input else { return None; };
+    let before = open_descriptors()?;
+    let mut last: Vec<Json> = Vec::new();
+    let mut round = 0;
+    while round < 500 {
+        last.clear();
+        for item in items {
+            last.push(make_call(item)?);
+        }
+        round += 1;
+    }
+    let mut out: Vec<(String, Json)> = Vec::new();
+    out.push(("before".to_string(), Json::Int(before as i64)));
+    out.push(("after".to_string(), Json::Int(open_descriptors()? as i64)));
+    out.push(("last".to_string(), Json::Arr(last)));
+    Some(Json::Obj(out))
+}
+
+/// The one that reads the folder is among them.
+#[unconfined]
+fn open_descriptors() -> Option<u32> {
+    let Ok(entries) = fs::read_dir("/proc/self/fd") else { return None; };
+    let mut count: u32 = 0;
+    for entry in entries {
+        if entry.is_err() {
+            return None;
+        }
+        count = count.saturating_add(1);
+    }
+    Some(count)
 }
 
 fn failed(bad: CallBad) -> Json {
@@ -234,16 +275,26 @@ fn write_all(mut bytes: &[u8]) -> Result<(), Errno> {
     Ok(())
 }
 
-/// Runs `call` or `sign`, and says whether it wrote an answer.
+/// Runs the command of this name, and says whether it wrote an answer. None if there is no such command.
 #[unconfined]
-fn ask(is_call: bool) -> bool {
-    let Some(input) = read_input() else { return false; };
-    let made = if is_call { make_call(input.as_slice()) } else { make_signature(input.as_slice()) };
-    let Some(it) = made else { return false; };
+fn ask(name: &[u8]) -> Option<bool> {
+    if name != b"call" && name != b"sign" && name != b"descriptors" {
+        return None;
+    }
+    let Some(input) = read_input() else { return Some(false); };
+    let Ok(input) = json::read(input.as_slice()) else { return Some(false); };
+    let made = if name == b"call" {
+        make_call(&input)
+    } else if name == b"sign" {
+        make_signature(&input)
+    } else {
+        count_descriptors(&input)
+    };
+    let Some(it) = made else { return Some(false); };
     let mut out: Vec<u8> = Vec::new();
     json::write(&it, &mut out);
     out.push(b'\n');
-    write_all(out.as_slice()).is_ok()
+    Some(write_all(out.as_slice()).is_ok())
 }
 
 /// The argument, if there is only one. The program's own name is the first.
@@ -260,8 +311,8 @@ fn only_argument() -> Option<&'static [u8]> {
 #[unconfined]
 fn main() -> u8 {
     if let Some(name) = only_argument() {
-        if name == b"call" || name == b"sign" {
-            return if ask(name == b"call") { 0 } else { 2 };
+        if let Some(is_done) = ask(name) {
+            return if is_done { 0 } else { 2 };
         }
     }
     let Some((port, limits)) = read_arguments() else { return 2; };

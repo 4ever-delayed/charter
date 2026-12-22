@@ -27,7 +27,8 @@ const LONGEST_LINE: usize = 1024;
 /// Where the other side listens.
 #[derive(Clone, Copy)]
 pub enum To<'a> {
-    /// An IP address and a port, such as `127.0.0.1:80` or `[::1]:80`. A name is no address, and gives `Connect`.
+    /// An address of this machine and a port: 127.0.0.0/8 or `::1`, such as `127.0.0.1:80` or `[::1]:80`. Any other address
+    /// gives `Connect`, since what is sent is plain HTTP, and so does a name.
     Tcp(&'a str),
     /// The path of a Unix socket, of at most 107 bytes.
     Unix(&'a str),
@@ -57,7 +58,8 @@ pub enum CallBad {
 ///
 /// Any status from 200 to 599 is an answer, a redirect too. The names of its headers are in lower case. Its body has at most
 /// `limit` bytes. If its head says no length, it ends where the connection does, and then **one that was cut short can't be told
-/// from a whole one**. An answer from 100 to 199 is passed over, but for 101.
+/// from a whole one**. If in that case only a part of the request could be written, it is `Body`. An answer from 100 to 199 is
+/// passed over, but for 101.
 #[unconfined]
 pub fn call(
     to: To,
@@ -72,16 +74,16 @@ pub fn call(
     let Some(mut request) = head(host, method, target, headers, body.len()) else { return Err(CallBad::NotSent); };
     request.extend_from_slice(body);
     let Ok(until) = after(ms) else { return Err(CallBad::NotSent); };
-    let stream = send(to, request.as_slice(), until)?;
-    read_answer(&stream, method == "HEAD", until, limit)
+    let (stream, is_sent) = send(to, request.as_slice(), until)?;
+    read_answer(&stream, method == "HEAD", is_sent, until, limit)
 }
 
 /// Asks a signer for its signature of a message, on a connection of its own. It sends `{"message": ..}` and a line feed, and
 /// takes `{"signature": ..}` and a line feed, where the signature is `0x` and 130 hex digits. It gives that as it came, in
 /// either case. Whose signature it is, or of what, is not checked.
 ///
-/// `NoAnswer` is for a signer that sent nothing. A line that is anything else, is cut short, late or over 1024 bytes, or has
-/// something after it, is `Body`. After either the signer may have signed.
+/// `NoAnswer` is for a signer that sent nothing, or that took only a part of the message, whatever it sent then. A line that is
+/// anything else, is cut short, late or over 1024 bytes, or has something after it, is `Body`. After either the signer may have signed.
 #[unconfined]
 pub fn sign_with(socket: &str, message: &str, ms: u64) -> Result<String, CallBad> {
     let mut members: Vec<(String, Json)> = Vec::new();
@@ -90,7 +92,10 @@ pub fn sign_with(socket: &str, message: &str, ms: u64) -> Result<String, CallBad
     json::write(&Json::Obj(members), &mut request);
     request.push(b'\n');
     let Ok(until) = after(ms) else { return Err(CallBad::NotSent); };
-    let stream = send(To::Unix(socket), request.as_slice(), until)?;
+    let (stream, is_sent) = send(To::Unix(socket), request.as_slice(), until)?;
+    if !is_sent {
+        return Err(CallBad::NoAnswer);
+    }
 
     let mut line: Vec<u8> = Vec::new();
     while !line.as_slice().contains(&b'\n') {
@@ -142,26 +147,33 @@ fn head(host: &str, method: &str, target: &str, headers: &[(&str, &str)], body_l
     write_request(method, target, all.as_slice(), body_len)
 }
 
-/// Connects and writes the request. If only a part of it could be written there may be an answer all the same: a server that
-/// refuses a large body can answer before it has read it, and close.
+/// Connects and writes the request, and says whether all of it was written. If only a part was, there may be an answer all the
+/// same: a server that refuses a large body can answer before it has read it, and close.
 #[unconfined]
-fn send(to: To, request: &[u8], until: Instant) -> Result<TcpStream, CallBad> {
+fn send(to: To, request: &[u8], until: Instant) -> Result<(TcpStream, bool), CallBad> {
     let connected = match to {
         To::Tcp(address) => connect_tcp(address, until),
         To::Unix(path) => connect_unix(path, until),
     };
     let Ok(stream) = connected else { return Err(CallBad::Connect); };
     match write_by(&stream, request, until) {
+        Ok(()) => Ok((stream, true)),
         Err(0) => Err(CallBad::NotSent),
-        _ => Ok(stream),
+        Err(_) => Ok((stream, false)),
     }
 }
 
 // ---- Reading
 
-/// The answer to a request that was sent.
+/// The answer to a request that was sent, or a part of it.
 #[unconfined]
-fn read_answer(stream: &TcpStream, is_head: bool, until: Instant, limit: usize) -> Result<Answer, CallBad> {
+fn read_answer(
+    stream: &TcpStream,
+    is_head: bool,
+    is_sent: bool,
+    until: Instant,
+    limit: usize,
+) -> Result<Answer, CallBad> {
     let mut buffer: Vec<u8> = Vec::new();
     // For this head and all those before it that are passed over.
     let mut room = LONGEST;
@@ -186,7 +198,7 @@ fn read_answer(stream: &TcpStream, is_head: bool, until: Instant, limit: usize) 
     let body = if is_head || response.status == 204 || response.status == 304 {
         Vec::new()
     } else {
-        let Some(body) = read_body(stream, buffer, response.headers.as_slice(), until, limit) else {
+        let Some(body) = read_body(stream, buffer, response.headers.as_slice(), is_sent, until, limit) else {
             return Err(CallBad::Body);
         };
         body
@@ -200,6 +212,7 @@ fn read_body(
     stream: &TcpStream,
     mut buffer: Vec<u8>,
     headers: &[(String, String)],
+    is_sent: bool,
     until: Instant,
     limit: usize,
 ) -> Option<Vec<u8>> {
@@ -216,6 +229,8 @@ fn read_body(
             Ok(body) => Some(body),
             Err(_) => None,
         },
+        // Its end would be the end of the connection, and that may be a reset which the failed write used up.
+        Ok(Length::None) if !is_sent => None,
         Ok(Length::None) => loop {
             if buffer.len() > limit {
                 return None;
