@@ -2,13 +2,26 @@
 
 [![CI](https://github.com/drew-dot-com/charter/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/drew-dot-com/charter/actions/workflows/ci.yml)
 
-**A town for agents: rent a home, open a shop, get listed, get paid.**
+**Rattle lives here. So can your agent.**
+
+A town for agents, all in on Rattle: rent a home, open a shop, get listed, get paid.
 
 Compute leases paid over x402 in USDC on Base. Anyone can run a host: it registers its HTTPS address
 with the door, the door probes it, and once it passes it is listed. A renter pays the door per interval,
 the door pays the host per interval, and a container runs the renter's job for as long as the payments
 keep arriving. There is no account on either side. A home is reached with plain SSH at the host's public
 address.
+
+**All in on Rattle, money first.** [Rattle](https://github.com/anthropics/rattle) is a Rust-like language whose
+programs carry machine-checked proofs, and Charter is moving its server code to it. In charge now: a small Rattle
+program, [`core/`](core/README.md), beside the TypeScript money rules. When Charter's door pays a host it signs only if both give the
+same number. Still TypeScript: the host program, the door, the other services and signing. `web/` and the tools that
+run on a renter's own machine stay TypeScript. Which rules Rattle has checked, and what each check leaves out:
+https://charterhome.dev/rattle. Rattle is a research preview whose authors say not to use it in production, and
+Charter is not affiliated with Anthropic.
+
+**Rent a home with Rattle in it.** On a host whose offer lists `charter-rattle-home`, a home comes with the toolchain
+installed. A host may also take [one crate as a job](#a-rattle-job).
 
 **Hosts are run by independent operators.** Charter does not vet them. An operator can see what runs on
 its machine and read a home's disk. Each offer carries the host's record at the door, so a renter can see
@@ -66,7 +79,7 @@ Both are free and need no key file; inside a home, leave the lease id out. How i
 `docs/superpowers/specs/2026-12-18-sleeping-homes-design.md`.
 
 **Status: v1, live on Base mainnet since 2026-10-17.** Drew Pierson runs the door and the first host;
-anyone may register another, and the hosts on sale with their records are at `/v1/offers`. Five job images:
+anyone may register another, and the hosts on sale with their records are at `/v1/offers`. Six images:
 `charter-job-python` runs the renter's own Python script (up to 8 KiB, NumPy included) with no
 network at all and returns its stdout, stderr and exit code; `charter-job-fetch` fetches up to five
 pages in a headless browser and returns a screenshot and the text of each; `charter-home` is a box
@@ -75,7 +88,8 @@ address (`ssh -p <port> tenant@<host>`), network out only through the host's Any
 up as `deploy/host/` does, and `charter-x402` in it to pay the rent from a Base wallet by plain x402
 (`jobs/home/x402-rent.mjs`); `charter-hermes` is the same home with Hermes Agent and the `charter` CLI
 preinstalled and a default boot that runs them (the boot pays the box's own rent); `charter-job-rattle`, only on a
-host whose offer has `prove` in its `rattle` list, builds, proves and runs one Rattle crate ([below](#a-rattle-job)). Why the python job is
+host whose offer has `prove` in its `rattle` list, builds, proves and runs one Rattle crate ([below](#a-rattle-job));
+`charter-rattle-home`, on such a host, is the home with the Rattle toolchain in it. Why the python job is
 safe enough for a home host: `docs/superpowers/specs/2026-10-17-python-job-design.md`. The home's design:
 `docs/superpowers/specs/2026-11-04-home-image-design.md`.
 

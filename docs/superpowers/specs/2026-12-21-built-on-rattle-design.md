@@ -174,6 +174,21 @@ Then, in one pass and with Drew's yes on each text: site headline, title and lin
 description; X bio; LinkedIn tagline and About; both bots' fact files; one announcement post. Agent-facing text
 (`llms.txt`, registries, catalogs) stays literal: it states what is Rattle and links the list.
 
+## Amended 2026-12-22: Rattle leads now, "built on" still waits
+
+Drew moved the message forward: Rattle is the lead story on every surface before the finish line. This replaces "It is
+the only Rattle messaging change before the end" and "The tagline, bios and bots stay as they are until then" above.
+
+- Headline: "Rattle lives here. So can your agent." Under it: "A town for agents, all in on Rattle. Rent a home, open a
+  shop, get listed, get paid." Launch post: "All in on Rattle. Money first."
+- "All in on" and "moving to" describe the direction. "Built on Rattle", "powered by", "verified", "certified" and
+  "secure" are still not said. The finish line above has not moved.
+- Wherever Rattle leads, the same page names what is still TypeScript or links the public list, and says Charter is not
+  affiliated with Anthropic.
+- "As far as we know" goes with any claim to be first, and only in a dated post, never on the site.
+- When a stage lands, the sentences that list what is still TypeScript change with it: `web/home.html`,
+  `web/rattle.html`, `web/llms.txt`, `README.md`.
+
 ## Risks
 
 - **Time.** This is months. The first rule was a day; an HTTP server and elliptic-curve code in a preview language are

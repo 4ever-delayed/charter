@@ -105,7 +105,7 @@ test('the fixed closing paragraph is present word for word', () => {
 
 test('page shell: title, door CSP', () => {
   const page = read('./rattle.html');
-  assert.match(page, /<title>What Rattle checks in Charter<\/title>/);
+  assert.match(page, /<title>All in on Rattle: what Rattle checks in Charter<\/title>/);
   assert.doesNotMatch(page, /<style|style=|<script(?![^>]*src=)|data:font/i);
 });
 
