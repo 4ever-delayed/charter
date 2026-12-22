@@ -1,0 +1,4 @@
+//! What Charter's Rattle programs share, a module each. rattle/build.sh copies this folder into each program as `base`.
+
+/// JSON: reading it, and writing it as `JSON.stringify` does.
+pub mod json;

@@ -1,0 +1,78 @@
+-- What the loops of src/ keep true.
+
+from RattleGenerated.Prelude use ThisTarget
+mod Base ⦃this_target : ThisTarget⦄ where
+
+from Rattle.job.crate.given use
+    base-json-array-given, base-json-object-given, base-json-is_number-given, base-json-run-given,
+    base-json-skip-given, base-json-string-given, base-json-write_items-given, base-json-write_members-given,
+    base-json-write_string-given
+from Rattle.job.crate.proofs.Base.Values use ItemsFit, ItemsLeft, MembersFit, MembersLeft
+from Rattle.job.specs.Base.Json use escapes, later_items, later_members, steps, written_items, written_members
+from Rattle.job.specs.Base.Reading use IsText, closed, run, skip
+from Rattle.job.types use
+    Start, base-json-Json-Obj-pair-list as Members, base-json-Json-list as Items,
+    base-json-Json-Obj-pair-list-back as back_members, base-json-Json-list-back as back_items
+from RattleGenerated.Prelude use List, cond, length, ℕ, ◌+◌, ◌++◌, ◌∷◌, ◌≡◌
+
+abbrev pub base-json-skip {𝓁} : base-json-skip-given {𝓁, _}
+base-json-skip = record {
+  loop-rest = λ now. skip now.rest.now ≡ skip now.args.text.now;
+}
+
+abbrev pub base-json-run {𝓁} : base-json-run-given {𝓁, _}
+base-json-run = record {
+  loop-byte = λ now. (now.n + run now.byte-iterator ≡ run now.args.text.now)
+      × (now.n + length now.byte-iterator ≡ length now.args.text.now);
+}
+
+abbrev pub base-json-is_number {𝓁} : base-json-is_number-given {𝓁, _}
+base-json-is_number = record {
+  loop-byte = λ now. steps now.place now.byte-iterator ≡ steps Start now.args.text.now;
+}
+
+-- What is still to come of the string that the text began with.
+abbrev pub base-json-string {𝓁} : base-json-string-given {𝓁, _}
+base-json-string = record {
+  each = λ now. (all tail : List ℕ) → IsText all → now.args.text.now ≡ closed all ++ tail
+      → (left : List ℕ) × (all ≡ now.bytes ++ left) × (now.rest.now ≡ closed left ++ tail);
+}
+
+-- What was read fits, and what the text began with has at least one item more.
+abbrev pub base-json-array {𝓁} : base-json-array-given {𝓁, _}
+base-json-array = record {
+  each = λ now. ItemsFit (now.args.outer + 1) (back_items now.items)
+      × ((all : Items) (tail : List ℕ) → ItemsFit (now.args.outer + 1) all → now.args.text.now
+          ≡ written_items all ++ 93 ∷ tail
+          → ItemsLeft (now.args.outer + 1) all now.items now.rest.now tail);
+}
+
+abbrev pub base-json-object {𝓁} : base-json-object-given {𝓁, _}
+base-json-object = record {
+  each = λ now. MembersFit (now.args.outer + 1) (back_members now.members)
+      × ((all : Members) (tail : List ℕ) → MembersFit (now.args.outer + 1) all
+          → now.args.text.now ≡ written_members all ++ 125 ∷ tail
+          → MembersLeft (now.args.outer + 1) all now.members now.rest.now tail);
+}
+
+abbrev pub base-json-write_string {𝓁} : base-json-write_string-given {𝓁, _}
+base-json-write_string = record {
+  loop-byte = λ now. now.out.old ++ escapes now.byte-iterator ≡ now.args.out.old ++ 34 ∷ escapes now.args.text.now;
+}
+
+abbrev pub base-json-write_items {𝓁} : base-json-write_items-given {𝓁, _}
+base-json-write_items = record {
+  loop-item = λ now.
+      now.out.old ++ cond now.later (later_items (back_items now.item-iterator))
+          (written_items (back_items now.item-iterator))
+      ≡ now.args.out.old ++ written_items (back_items now.args.items.now);
+}
+
+abbrev pub base-json-write_members {𝓁} : base-json-write_members-given {𝓁, _}
+base-json-write_members = record {
+  loop-key = λ now.
+      now.out.old
+        ++ cond now.later (later_members (back_members now.key-iterator))
+            (written_members (back_members now.key-iterator))
+      ≡ now.args.out.old ++ written_members (back_members now.args.members.now);
+}

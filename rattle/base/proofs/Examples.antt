@@ -1,0 +1,29 @@
+-- Worked examples, so that a slip in what specs/Json.antt says shows here.
+
+from Rattle.job.specs.Base.Json use WellFormed, written
+from Rattle.job.types use
+    Arr, Int, Null, Obj, Raw, Str, Bool as Truth, base-json-Json as Json,
+    base-json-Json-Obj-pair-list-cons as Members-cons,
+    base-json-Json-Obj-pair-list-nil as Members-nil, base-json-Json-Obj-pair-make as Member-make,
+    base-json-Json-list-cons as Items-cons, base-json-Json-list-nil as Items-nil
+from RattleGenerated.Prelude use [], inl, pos, refl, true, ◌∷◌, ◌≡◌
+from RattleIntegers.Integer use negsuc
+from text.TextBytes use bytes
+
+-- A key that comes twice, an escape of each length, and a number that `Int` does not cover.
+abbrev everything : Json
+everything = Obj (
+  Members-cons (Member-make (bytes "a") (Arr (
+    Items-cons Null (Items-cons (Truth true) (Items-cons (Int (negsuc 11))
+      (Items-cons (Raw (bytes "1.50")) Items-nil))))))
+  (Members-cons (Member-make (bytes "a") (Str (34 ∷ 10 ∷ 31 ∷ 47 ∷ []))) Members-nil))
+
+everything_written : written everything ≡ bytes "{\"a\":[null,true,-12,1.50],\"a\":\"\\\"\\n\\u001f/\"}"
+everything_written = refl
+
+-- Some value is well formed, so what is promised of those that are says something.
+abbrev some_value : Json
+some_value = Arr (Items-cons (Int (pos 9007199254740991)) (Items-cons (Str (10 ∷ [])) Items-nil))
+
+it_is_well_formed : WellFormed some_value
+it_is_well_formed = (omega, ((omega, omega), ((10 ∷ [], (inl omega, tt), refl), tt)))

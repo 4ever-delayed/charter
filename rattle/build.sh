@@ -1,0 +1,125 @@
+#!/usr/bin/env bash
+# Proves each program of this folder, and checks that broken versions of what they share are refused. Run it on the
+# Rattle server, from a copy of the repo:
+#
+#   rattle/build.sh
+#
+# It proves inside the image charter-job-rattle (deploy/rattle/build-image.sh), with no network.
+#
+# Rattle builds one crate at a time, so `base/` is copied into each program's crate as its module `base`:
+#
+#   base/src/base.rt, base/src/<module>.rt       src/base.rt, src/base/<module>.rt
+#   base/specs/Base.antt, base/specs/<X>.antt    specs/Base.antt, specs/Base/<X>.antt     (and `proofs` the same)
+#   base/proofs/Invariants.antt                  proofs/Invariants/Base.antt
+#
+# A program says `mod base;` in src/main.rt, and `pub mod Base` in specs/Lib.antt, proofs/Lib.antt and
+# proofs/Invariants.antt. A new module of `base/` is named in base.rt and the two Base.antt, and nowhere else.
+set -euo pipefail
+cd "$(dirname "$0")"
+
+# The compiler that is allowed to build this, from Rattle 3237c1496bb7566637d2bacf51c67d8c984d4e56. It is the one of
+# core/build.sh: move both together.
+COMPILER=f33002fbf311d44a0c1d4df229dbcbed5bdb06e401a992fb12f615fdc35747e0
+image=${CHARTER_RATTLE_IMAGE:-charter-job-rattle}
+
+die() { echo "rattle/build: $*" >&2; exit 1; }
+# The work folder goes once whatever still runs beside a failure has ended.
+work=$(mktemp -d); trap 'wait; rm -rf "$work"' EXIT
+chmod 755 "$work"
+
+compiler=$(docker run --rm --network none --entrypoint sha256sum "$image" /opt/rattle/root/rattle | cut -d' ' -f1)
+[ "$compiler" = "$COMPILER" ] || die "the image has another compiler: $compiler"
+
+# lay_out <program> <crate>: the program's folder with `base/` in it, as above.
+lay_out() {
+  local part module
+  mkdir -p "$2"
+  cp -R "$1/src" "$1/specs" "$1/proofs" "$2/"
+  for part in src specs proofs; do
+    module=Base; [ "$part" != src ] || module=base
+    cp -R "base/$part" "$2/$part/$module"
+    mv "$2/$part/$module/$module".* "$2/$part/"
+  done
+  mkdir -p "$2/proofs/Invariants"
+  mv "$2/proofs/Base/Invariants.antt" "$2/proofs/Invariants/Base.antt"
+  chmod -R a+rX "$2"
+}
+
+# prove <name> <crate>: Rattle's report in $work/<name>.log, the program in $work/<name>/program.
+prove() {
+  mkdir -p "$work/$1"
+  chmod 777 "$work/$1"
+  docker run --rm --name "charter-rattle-$1" --network none --memory 4g --cpus 3 \
+    -v "$2:/crate:ro" -v "$work/$1:/out" --entrypoint python3 "$image" \
+    /opt/rattle/driver /crate prove /out >"$work/$1.log" 2>&1
+}
+
+# twice <program>: proves it with no axioms, and builds the same program again.
+twice() {
+  lay_out "$1" "$work/$1-crate"
+  prove "$1" "$work/$1-crate" || { cat "$work/$1.log"; die "the proof of $1 failed"; }
+  [ -e "$work/$1/axioms" ] || die "$1 has no list of axioms"
+  [ ! -s "$work/$1/axioms" ] || die "the proof of $1 uses axioms"
+  echo "proved: $1"
+  prove "$1-again" "$work/$1-crate" || { cat "$work/$1-again.log"; die "the second proof of $1 failed"; }
+  cmp "$work/$1/program" "$work/$1-again/program" || die "two builds of $1 differ"
+  echo "two builds are the same: $1"
+}
+
+# swap <name> <program> <file> <old> <new>: its crate with one piece of text replaced, which must be there exactly once.
+swap() {
+  lay_out "$2" "$work/$1-crate"
+  python3 - "$work/$1-crate/$3" "$4" "$5" <<'PY'
+import sys
+path, old, new = sys.argv[1:]
+text = open(path, encoding='utf-8').read()
+if text.count(old) != 1:
+    sys.exit(f'{text.count(old)} places have: {old}')
+open(path, 'w', encoding='utf-8').write(text.replace(old, new))
+PY
+}
+
+# refused <name> <program> <what the report must say> <file> <old> <new>: the change must fail for that reason, and
+# give no program.
+refused() {
+  swap "$1" "$2" "$4" "$5" "$6"
+  if prove "$1" "$work/$1-crate"; then die "$1 was proved"; fi
+  [ ! -e "$work/$1/program" ] || die "$1 left a program"
+  grep -qF -- "$3" "$work/$1.log" || { cat "$work/$1.log"; die "$1 was refused, but its report does not say: $3"; }
+  echo "refused: $1"
+}
+
+# as_many <command>...: runs it beside the others, three at a time (9 CPUs and 12 GB). One that fails ends the build.
+running=0
+as_many() {
+  if [ "$running" -ge 3 ]; then wait -n; running=$((running - 1)); fi
+  ("$@") &
+  running=$((running + 1))
+}
+finish() { while [ "$running" -gt 0 ]; do wait -n; running=$((running - 1)); done; }
+
+goals() { echo "error: \`$1\` has goals that its tactic doesn't prove"; }
+
+for program in check serve; do
+  if [ -d "$program" ]; then as_many twice "$program"; fi
+done
+finish
+
+# An edit that changes nothing still proves, so the ones below are refused for what they change.
+swap harmless check src/base/json.rt "if byte == b'\"' {
+        out" "if b'\"' == byte {
+        out"
+prove harmless "$work/harmless-crate" || { cat "$work/harmless.log"; die "a harmless edit was refused"; }
+echo "proved: a harmless edit"
+
+# JSON. A string that would end early, or break a file of lines; another character than was given; 65 arrays, one
+# inside another; a whole number whose neighbour JavaScript takes for the same.
+as_many refused bare-quote check "$(goals base-json-write_byte)" src/base/json.rt 'out.extend_from_slice(b"\\\"");' "out.push(b'\"');"
+as_many refused bare-newline check "$(goals base-json-write_byte)" src/base/json.rt 'out.extend_from_slice(b"\\n");' "out.push(b'\\n');"
+as_many refused another-escape check "$(goals base-json-write_byte)" src/base/json.rt 'out.push(hex_digit(byte % 16));' 'out.push(hex_digit(if byte == 0x1f { 14 } else { byte % 16 }));'
+# The goal that an empty array inside 64 others fits, and the value that breaks `Int`'s bound.
+empty_array='goal returns-then-next-eq93-clause-gives'
+too_large='`positive_part n` = `9007199254740992`'
+as_many refused sixty-five-deep check "$empty_array" src/base/json.rt 'pub const DEPTH: usize = 64;' 'pub const DEPTH: usize = 65;'
+as_many refused two-to-the-53 check "$too_large" src/base/json.rt 'const LARGEST: i64 = 9007199254740991;' 'const LARGEST: i64 = 9007199254740992;'
+finish
