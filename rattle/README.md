@@ -72,11 +72,14 @@ A test pins each of these. No other difference is known.
 
 ### Where the message differs from JavaScript
 
-`door_message` leaves two things to its caller, and gives another text than `doorAuthMessage` when they are not seen to:
+`door_message` leaves four things to its caller, and may give another text than `doorAuthMessage` when they are not seen to:
 
 - **The origin** has to be in the form that `new URL(x).origin` gives. `doorAuthMessage` puts it in that form itself.
 - **The method** has to be ASCII. `door_message` puts only the letters a to z in upper case, where `toUpperCase` also changes
   others: `é` to `É`, `ß` to `SS`, `ı` to `I`. For ASCII the two do the same.
+- **The body** has to be UTF-8, so a service refuses one that is not. `door_message` hashes the bytes as they are. The host in
+  TypeScript decodes the body first (`rawJson` in `src/door-auth.ts`), so it hashes U+FFFD in place of bad bytes.
+- **The time** has to be at most 2^53 - 1. `door_message` writes any `u64` exactly, and a JavaScript number may not hold it.
 
 `base-check` refuses these, though `doorAuthMessage` takes them:
 
@@ -86,7 +89,9 @@ A test pins each of these. No other difference is known.
 | A `ts` that is negative, over 2^53 - 1, or not written as a whole number: `-1`, `1.5`, `1e3`, `-0` | `ts` |
 | Half of a surrogate pair in a string, which JavaScript hashes as U+FFFD | `Utf8` |
 
-A test pins each of these, and that the origin is taken as it is given. No other difference is known.
+A test pins each of these, that the origin is taken as it is given, and that a body which is not UTF-8 is hashed as it is.
+`m` can't bring `door_message` such a body or a larger `ts`, so the body is pinned through `s`, and the time by its refusal.
+No other difference is known.
 
 ## base-check
 

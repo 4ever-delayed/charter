@@ -98,3 +98,13 @@ test('the origin is taken as it is given, so the caller has to put it in the for
   assert.ok(theirs.startsWith('charter-door-v1\nhttps://a.example\n'));
   assert.equal(got, theirs.replace('https://a.example', given));
 });
+
+test('a body that is not UTF-8 is hashed as it is, where the TypeScript host hashes U+FFFD, so the caller has to refuse it', { skip }, async () => {
+  const body = Buffer.from([0xff]);
+  // As `rawJson` of door-auth.ts decodes it.
+  const theirs = doorAuthMessage('https://a.example', 'POST', '/', body.toString('utf8'), 1).split('\n')[4];
+  const [asItIs, replaced] = await digests([body, Buffer.from('\ufffd')]);
+  assert.equal(asItIs, sha256(body));
+  assert.notEqual(asItIs, theirs);
+  assert.equal(replaced, theirs);
+});
