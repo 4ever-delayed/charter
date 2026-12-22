@@ -25,10 +25,10 @@ const LONG: Limits = { head: 60_000, body: 60_000, idle: 60_000, connections: 51
 
 type Server = { port: number; pid: number; alive: () => boolean };
 
-/** A base-serve on a free port of 127.0.0.1, which is stopped when the test ends. */
-async function serve(t: TestContext, limits: Partial<Limits> = {}): Promise<Server> {
+/** A base-serve on a free port of 127.0.0.1, which is stopped when the test ends. With a folder it also keeps files there. */
+async function serve(t: TestContext, limits: Partial<Limits> = {}, folder?: string): Promise<Server> {
   const { head, body, idle, connections } = { ...LONG, ...limits };
-  const child = spawn(PROGRAM, ['0', head, body, idle, connections].map(String), { stdio: ['ignore', 'pipe', 'inherit'] });
+  const child = spawn(PROGRAM, [...(folder === undefined ? [] : ['keep', folder]), '0', head, body, idle, connections].map(String), { stdio: ['ignore', 'pipe', 'inherit'] });
   t.after(async () => {
     if (child.exitCode !== null || child.signalCode !== null) return;
     child.kill('SIGKILL');
@@ -195,9 +195,48 @@ test('answers what the host\'s Express app answers', { skip }, async (t) => {
 });
 
 test('base-serve takes a port, or a port and four limits, and nothing else', { skip }, () => {
-  for (const args of [[], ['x'], ['65536'], ['-1'], ['0', '1'], ['0', '1', '2', '3'], ['0', '1', '2', '3', '4', '5'], ['call', '0'], ['sign', 'x'], ['0', 'call']]) {
+  for (const args of [[], ['x'], ['65536'], ['-1'], ['0', '1'], ['0', '1', '2', '3'], ['0', '1', '2', '3', '4', '5'], ['call', '0'], ['sign', 'x'], ['0', 'call'], ['keep'], ['keep', 'x'], ['keep', 'x', 'y'], ['0', 'keep', 'x'], ['keep', 'keep', 'x', '0']]) {
     assert.equal(spawnSync(PROGRAM, args, { timeout: 10_000 }).status, 2, JSON.stringify(args));
   }
+});
+
+// ---- What it keeps, with a folder
+
+test('with a folder, `/saved` replaces one file and `/records` adds to another, each whole, from many connections at once', { skip }, async (t) => {
+  const folder = mkdtempSync(join(tmpdir(), 'base-serve-'));
+  t.after(() => rmSync(folder, { recursive: true, force: true }));
+  const { port } = await serve(t, {}, folder);
+  const send = async (path: string, body: string): Promise<[number, string]> => {
+    const got = await call(port, { name: path, method: 'POST', path, body });
+    return [got.status, got.body];
+  };
+  const file = (name: string): string => readFileSync(join(folder, name), 'utf8');
+  // Writes that overlapped would lose a record, tear a line, or fail on the temporary file.
+  const long = 'x'.repeat(20_000);
+  const all = Array.from({ length: 200 }, (_, i) => i);
+  await Promise.all(all.map(async (i) => {
+    assert.deepEqual(await send('/records', JSON.stringify({ i, long })), OK);
+    assert.deepEqual(await send('/saved', JSON.stringify([i, long])), OK);
+  }));
+  const lines = file('records.jsonl').split('\n');
+  assert.equal(lines.pop(), '');
+  const records = lines.map((line) => JSON.parse(line) as { i: number; long: string });
+  assert.deepEqual(records.map(({ i }) => i).sort((a, b) => a - b), all);
+  assert.ok(records.every((it) => it.long === long));
+  const [last, text] = JSON.parse(file('saved.json')) as [number, string];
+  assert.ok(all.includes(last) && text === long);
+  assert.deepEqual(readdirSync(folder).sort(), ['records.jsonl', 'saved.json']);
+
+  // What is refused changes nothing. A number that was cut short would be another number.
+  const before = [file('saved.json'), file('records.jsonl')];
+  for (const [path, body] of [['/saved', '{"a":'], ['/records', '{"a":'], ['/records', '12']] as const) assert.deepEqual(await send(path, body), BAD);
+  assert.equal((await call(port, { name: '', method: 'GET', path: '/saved' })).status, 404);
+  assert.deepEqual([file('saved.json'), file('records.jsonl')], before);
+  rmSync(folder, { recursive: true });
+  for (const path of ['/saved', '/records']) assert.deepEqual(await send(path, '[1]'), [500, '{"error":"internal"}']);
+  // Without a folder there are no such routes.
+  const without = await serve(t);
+  for (const path of ['/saved', '/records']) assert.equal((await call(without.port, { name: '', method: 'POST', path, body: '[1]' })).status, 404);
 });
 
 // ---- One connection

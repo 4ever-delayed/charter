@@ -583,7 +583,8 @@ test('through deploy/egress/Caddyfile: a server with a certificate the machine d
   // Go reads the authorities that it trusts from this file if it is set, so the committed Caddyfile is the same.
   const trusted = await egress(t, { ...env, SSL_CERT_FILE: it.certificate });
   for (const port of [trusted.door, trusted.facilitator]) assert.equal(await brief(port, post), '200 the answer');
-  assert.equal(await brief(trusted.rpc, { ...post, target: '/' }), '200 the answer');
+  // What the caller says after the RPC's address is dropped, a query too.
+  assert.equal(await brief(trusted.rpc, { ...post, target: '/a?b=c' }), '200 the answer');
   assert.deepEqual(it.asked.map(({ line, body }) => [line, body]), [['POST /settle?a=b', post.body], ['POST /settle?a=b', post.body], [`POST /v2/${SECRET}`, post.body]]);
   // The upstream's own name, and nothing of who asked, or through what.
   for (const { headers } of it.asked) {
@@ -623,7 +624,7 @@ test('through deploy/egress/Caddyfile: no part of the RPC\'s address is written 
 test('through deploy/egress/Caddyfile: without a path for the RPC, or with one that Caddy would change, nothing is sent', { skip: noCaddy }, async (t) => {
   const it = await secure(t);
   const env = { CHARTER_EGRESS_RPC: `localhost:${it.port}`, SSL_CERT_FILE: it.certificate };
-  for (const path of [undefined, '', `v2/${SECRET}`, `/v2?key=${SECRET}`, `/v2/${SECRET}?`, `/v2/${SECRET}%2F`, `/v2/${SECRET}#a`, `/v2/${SECRET}\n`]) {
+  for (const path of [undefined, '', `v2/${SECRET}`, `/v2?key=${SECRET}`, `/v2/${SECRET}?`, `/v2/${SECRET}%2F`, `/v2/${SECRET}#a`, `/v2/${SECRET}\n`, `/v2/${SECRET}{a}`, `/v2/${SECRET}/{env.HOME}`]) {
     const way = await egress(t, { ...env, ...(path === undefined ? {} : { CHARTER_EGRESS_RPC_PATH: path }) });
     assert.equal(await brief(way.rpc, { method: 'POST', body: '{}' }), '502 ', String(path));
     await way.stop();

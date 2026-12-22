@@ -59,10 +59,12 @@ http://:{$CHARTER_EGRESS_FACILITATOR_PORT:3782} {
 
 http://:{$CHARTER_EGRESS_RPC_PORT:3783} {
 	bind 127.0.0.1
-	# Caddy would drop a query here, and write some characters in another way, so a key could go missing in silence.
-	@path vars_regexp {env.CHARTER_EGRESS_RPC_PATH} ^/[A-Za-z0-9._~/-]*$
+	# Caddy would drop a query here, and write some characters in another way, so a key could go missing in silence. An
+	# expression sees the path as it is set, where `vars_regexp` first puts something in the place of each `{..}`.
+	@path expression `{env.CHARTER_EGRESS_RPC_PATH}.matches("^/[A-Za-z0-9._~/-]*$")`
 	handle @path {
-		rewrite * {env.CHARTER_EGRESS_RPC_PATH}
+		# In the place of all that the caller wrote. The `?` drops the caller's own query, which would be sent on without it.
+		rewrite * {env.CHARTER_EGRESS_RPC_PATH}?
 		reverse_proxy {env.CHARTER_EGRESS_RPC} {
 			import upstream
 		}

@@ -224,6 +224,11 @@ contract says that it can't.
 and anything else 404 `{"error":"not_found"}`. Unlike Express it takes a path only as it is written here, reads JSON whatever
 its `Content-Type`, and takes a number, a string, `true`, `false` or `null` alone.
 
+`base-serve keep <folder> <port> [..]` has two routes more, for the soak (`scripts/rattle-base-soak.ts`): `POST /saved` replaces
+`<folder>/saved.json` with the JSON it was sent, and `POST /records` adds an object or an array to `<folder>/records.jsonl`. Each gives
+`{"ok":true}` once that is synced, 400 for what it does not take, and 500 `{"error":"internal"}` if the file failed, after which the
+record may be there all the same. One lock is around both, since `store.rt` has none.
+
 `base-serve call`, `sign` and `descriptors` read JSON from their input, make calls with the client below, and write one JSON
 object. `serve/src/main.rt` says what is in them.
 
@@ -290,7 +295,8 @@ can't be written.
 HTTPS: to the door, to the facilitator, and to the RPC. It says which variables it reads. Nothing runs it yet. What is tested: a
 certificate that the machine does not trust gives a 502 and the upstream is asked nothing; the upstream gets its own name as
 `Host`, and no `X-Forwarded-*` or `Via`; a proxy that the environment names is not used; an RPC path that is not set, or has a
-query or anything else but letters, digits and `. _ ~ / -`, gives a 502 and nothing is sent; each call has a connection of its own and is made once; and when a call to the RPC fails,
+query or anything else but letters, digits and `. _ ~ / -`, gives a 502 and nothing is sent; the RPC gets the path that is set, whatever
+path and query the caller wrote; each call has a connection of its own and is made once; and when a call to the RPC fails,
 no part of its address or path is in what Caddy writes. The cost of that is that a 502 leaves no trace in its log.
 
 The tests bring their own authority in `SSL_CERT_FILE`, which Go reads in place of the machine's list. The file itself has no setting
