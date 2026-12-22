@@ -1650,11 +1650,14 @@ async function refundRuns(core?: Pick<ServiceCore, 'ruled'>): Promise<string[]> 
     r.chain.spent = 200_000n;
     let landed = 0n;
     let unsettled = false;
+    const wrong: string[] = [];
     const log: string[] = [];
     r.chain.refund = async (_to, micro) => {
       r.chain.calls.push(`refund:${micro}`);
-      assert.equal(String(micro), e.creditMicro, `seed ${seed}: the whole credit`);
-      assert.ok(micro > 0n && (r.chain.revoked || r.chain.expired) && !unsettled, `seed ${seed}: ${log.join(' ')}`);
+      // Kept for after the run: the biller takes whatever a refund throws for a lost answer.
+      if (micro <= 0n || String(micro) !== e.creditMicro) wrong.push(`seed ${seed}: ${micro} of a credit of ${e.creditMicro}`);
+      if (!r.chain.revoked && !r.chain.expired) wrong.push(`seed ${seed}: the permission is open`);
+      if (unsettled) wrong.push(`seed ${seed}: an earlier refund is unsettled`);
       const how = below(4);
       if (how === 0) throw new NotSent('not sent');
       if (how === 1) {
@@ -1681,6 +1684,7 @@ async function refundRuns(core?: Pick<ServiceCore, 'ruled'>): Promise<string[]> 
       log.push(`${act} ${r.chain.sends().join('+')} ${r.door.stateOf(id)} ${r.credit(id)} [${[...new Set(r.problems.map((p) => p.key))].join(' ')}]`);
       r.problems.length = 0;
     }
+    assert.deepEqual(wrong, []);
     if (['ended', 'refused'].includes(r.door.stateOf(id))) assert.equal(e.creditMicro, '0', `seed ${seed}: an end holds nothing back`);
     story.push(`seed ${seed}: ${log.join('; ')}`);
   }

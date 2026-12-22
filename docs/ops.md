@@ -1568,7 +1568,8 @@ needs a newer charter-core`. The undo is the setting: remove it, or set `shadow`
 When an allowance ends the biller revokes the permission, books what the chain shows was pulled, and sends the credit back
 (`finish` in `src/allow/biller.ts`). `charter-core` answers the same question as kind 12 (`src/allow/refund-rule.ts`): `refund
 <credit>`, `no open` (the permission can still be pulled from), `no sent` (a refund is out whose outcome is not known) or `no
-nothing`. It is the biller's own program, the one kind 7 uses.
+nothing`. The biller revokes, and stops on an unsettled refund, before it asks, so in practice the answer checks the amount.
+It is the biller's own program, the one kind 7 uses.
 
 - **Off (unset) or `shadow`:** the biller's own rule decides, exactly as before. In `shadow` it also asks, and writes both answers
   to `/root/charter-allow/data/core-shadow.jsonl` as `"rule":"refund"`; a difference alerts under `allow-core-shadow`.
