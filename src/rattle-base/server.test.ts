@@ -75,19 +75,19 @@ function parse(text: string, heads: number[] = []): Got[] {
 /** One connection, by hand. */
 class Client {
   text = '';
-  /** Milliseconds from the start of the connection to its end, by either side. */
+  /** Milliseconds to its end, by either side, from before it was opened, so not less than the server counts. */
   ended: Promise<number>;
-  private constructor(readonly socket: Socket) {
-    const started = performance.now();
+  private constructor(readonly socket: Socket, started: number) {
     socket.setNoDelay(true).setEncoding('latin1').on('data', (part: string) => { this.text += part; });
     socket.on('error', () => {});
     this.ended = new Promise((done) => { socket.once('close', () => done(performance.now() - started)); });
   }
   /** `stays`: it does not close when the server does. */
   static async open(port: number, { localAddress, stays = false }: { localAddress?: string; stays?: boolean } = {}): Promise<Client> {
+    const started = performance.now();
     const socket = connect({ port, host: '127.0.0.1', localAddress, allowHalfOpen: stays });
     await once(socket, 'connect');
-    return new Client(socket);
+    return new Client(socket, started);
   }
   send(text: string | Buffer): this {
     this.socket.write(typeof text === 'string' ? Buffer.from(text, 'latin1') : text);
@@ -131,6 +131,12 @@ async function isAnswered(port: number): Promise<boolean> {
 async function isAnsweredWithin(port: number, ms: number): Promise<boolean> {
   for (const until = performance.now() + ms; performance.now() < until; await sleep(50)) if (await isAnswered(port)) return true;
   return false;
+}
+
+/** The CPU time that a process has used, in user and system. Linux counts it in hundredths of a second here. */
+function cpuMs(pid: number): number {
+  const fields = readFileSync(`/proc/${pid}/stat`, 'utf8').split(') ')[1]!.split(' ');
+  return (Number(fields[11]) + Number(fields[12])) * 10;
 }
 
 // ---- What it answers
@@ -230,6 +236,37 @@ test('half a request, then the rest', { skip }, async (t) => {
     await sleep(1);
   }
   assert.deepEqual(brief(await client.answers(3)), answers);
+  client.socket.destroy();
+});
+
+test('a wrong chunk that comes late is refused when its line or its data ends', { skip }, async (t) => {
+  const { port } = await serve(t);
+  const start = chunked(['x'.repeat(1_000)]).replace(/0\r\n\r\n$/, '');
+  await Promise.all(['2;\r\n', '2 \r\n', '1\r\nabc', `${LIMIT.toString(16)}\r\n`, '0\r\na b: c\r\n', '0\r\nContent-Length: 1\r\n'].map(async (wrong) => {
+    const client = (await Client.open(port)).send(start);
+    await sleep(100);
+    // The client then waits, and the time for the body is far from over.
+    client.send(wrong);
+    assert.deepEqual(brief(await client.all()), [[wrong.startsWith(LIMIT.toString(16)) ? 413 : 400, BAD[1]]], JSON.stringify(wrong));
+    assert.ok(await client.ended < LONG.body / 2);
+  }));
+});
+
+test('a body in small chunks costs time for the bytes that come, and not for those before them', { skip }, async (t) => {
+  const { port, pid } = await serve(t);
+  const client = (await Client.open(port)).send('POST /echo HTTP/1.1\r\nHost: a\r\nTransfer-Encoding: chunked\r\n\r\n');
+  client.send('1\r\nx\r\n'.repeat(100_000));
+  // Each of these holds a blank line, and comes alone.
+  for (let i = 0; i < 4_000; i++) {
+    client.send('2\r\n\r\n\r\n');
+    await sleep(1);
+  }
+  client.send('0\r\n\r\n');
+  assert.deepEqual(brief(await client.answers(1)), [BAD]);
+  const ms = cpuMs(pid);
+  t.diagnostic(`${ms} ms of CPU`);
+  // One that reads the body again for each packet takes some 4,000 ms.
+  assert.ok(ms < 1_000, `${ms} ms of CPU`);
   client.socket.destroy();
 });
 
@@ -344,7 +381,7 @@ async function drip(client: Client, everyMs: number): Promise<number> {
   return client.ended.finally(() => { clearInterval(timer); clearTimeout(late); });
 }
 function assertTook(ms: number, limit: number, what: string): void {
-  assert.ok(ms >= limit - 50 && ms < limit + SLACK, `${what}: closed after ${Math.round(ms)} ms, and the limit is ${limit}`);
+  assert.ok(ms >= limit && ms < limit + SLACK, `${what}: closed after ${Math.round(ms)} ms, and the limit is ${limit}`);
 }
 
 test('one byte a second: closed at head_ms, not later', { skip }, async (t) => {
@@ -379,14 +416,13 @@ test('a slow body is closed at body_ms, and a connection in no use at idle_ms', 
 });
 
 test('a client that never reads holds its place no longer than body_ms', { skip }, async (t) => {
-  const { port } = await serve(t, { body: 1_000, connections: 1 });
+  const { port } = await serve(t, { body: 5_000, connections: 1 });
   const client = await Client.open(port);
   client.socket.pause();
   const big = post(`["${'x'.repeat(LIMIT - 4)}"]`);
   for (let i = 0; i < 200; i++) client.send(big);
-  await sleep(300);
   assert.equal(await isAnswered(port), false);
-  assert.ok(await isAnsweredWithin(port, 1_000 + SLACK));
+  assert.ok(await isAnsweredWithin(port, 5_000 + SLACK));
   client.socket.destroy();
 });
 

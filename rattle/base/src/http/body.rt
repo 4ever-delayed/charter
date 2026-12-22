@@ -87,64 +87,149 @@ fn number(text: &[u8]) -> Result<usize, BodyBad>
 }
 
 /// The body that some chunks hold, and how many bytes they took, with the trailers and the blank line. None if they have
-/// not all come: the caller asks again with all of them and more, and each call starts again from the first byte. A chunk
-/// over the limit is refused before its bytes are there. An extension or a trailer is judged when its line ends, or has
-/// more bytes than are left for it.
-///
-/// A size has at most 8 hex digits. An extension is `;name` or `;name=value`, with no space and no quotes. A trailer is
-/// a header, but none that says a length. So what came and is not finished has at most 13 bytes for each of the body,
-/// and about 8 KiB: a caller that holds more may give up.
+/// not all come. `Chunks` reads them, and says what is refused.
 pub fn unchunk(bytes: &[u8], limit: usize) -> Result<Option<(Vec<u8>, usize)>, BodyBad>
     ensures within {
         (body : List ℕ) (used : ℕ) → result ≡ Ok (Some (body, used))
           → (length body ≤ limit) × (used ≤ length bytes.now)
     }
 {
-    let mut body: Vec<u8> = Vec::new();
-    let mut rest = bytes;
-    let mut spare = SPARE;
-    'each: loop {
-        let (count, after) = size(rest, limit - body.len())?;
-        let Some((extension, after)) = line(after) else { return unfinished(after, spare); };
-        if extension.len() > spare {
-            return Err(BodyBad::TooLong);
+    let mut chunks = Chunks::new(limit);
+    let (used, is_whole) = chunks.add(bytes)?;
+    if !is_whole {
+        return Ok(None);
+    }
+    Ok(Some((chunks.body, used)))
+}
+
+/// A body in chunks, as it comes. A byte that was taken is never read again.
+///
+/// A size has at most 8 hex digits. An extension is `;name` or `;name=value`, with no space and no quotes. A trailer is
+/// a header, but none that says a length.
+#[derive(Drop)]
+pub struct Chunks {
+    /// What the chunks held so far.
+    pub body: Vec<u8>,
+    limit: usize,
+    /// How many bytes the extensions and trailers that are still to come may have.
+    spare: usize,
+    place: Place,
+}
+
+/// What comes next.
+#[derive(Clone, Copy)]
+pub enum Place {
+    /// The line with the size of a chunk.
+    Size,
+    /// So many bytes of a chunk. A chunk has room in the limit before its first byte is taken.
+    Data(usize),
+    /// The CR LF after them.
+    Close,
+    /// A trailer, or the blank line.
+    Trailer,
+}
+
+impl Chunks {
+    pub fn new(limit: usize) -> Chunks
+        ensures { http.Fits limit result × (length result.body ≡ 0) }
+    {
+        Chunks { body: Vec::new(), limit, spare: SPARE, place: Place::Size }
+    }
+
+    /// Takes what it can of the bytes, and gives how many that were and whether the body has ended. The caller comes back
+    /// with the bytes that were not taken and those after them. They are the start of one line, or a CR.
+    ///
+    /// A chunk over the limit is refused before its bytes are there. An extension or a trailer is judged when its line
+    /// ends, or has more bytes than are left for it, and the end of a chunk when both its bytes are there.
+    pub fn add(&mut self, bytes: &[u8]) -> Result<(usize, bool), BodyBad>
+        requires { http.Fits self.old.limit self.old }
+        ensures within {
+            (used : ℕ) (is_whole : _) → result ≡ Ok (used, is_whole)
+              → http.Fits self.old.limit self.new × (used ≤ length bytes.now)
         }
-        if !is_extension(extension) {
-            return Err(BodyBad::Syntax);
+        ensures short {
+            (used : ℕ) → result ≡ Ok (used, false) → length bytes.now ≤ used + 8201
         }
-        spare -= extension.len();
-        if count == 0 {
-            let Some(after) = trailers(after, spare)? else { return Ok(None); };
-            return Ok(Some((body, bytes.len() - after.len())));
+    {
+        let mut rest = bytes;
+        'each: loop {
+            match self.place {
+                Place::Size => {
+                    let (count, after) = size(rest, self.limit - self.body.len())?;
+                    let Some((extension, after)) = line(after) else {
+                        unfinished(after, self.spare)?;
+                        return Ok((bytes.len() - rest.len(), false));
+                    };
+                    if extension.len() > self.spare {
+                        return Err(BodyBad::TooLong);
+                    }
+                    if !is_extension(extension) {
+                        return Err(BodyBad::Syntax);
+                    }
+                    self.spare -= extension.len();
+                    self.place = if count == 0 { Place::Trailer } else { Place::Data(count) };
+                    rest = after;
+                }
+                Place::Data(count) => {
+                    if rest.len() < count {
+                        self.body.extend_from_slice(rest);
+                        self.place = Place::Data(count - rest.len());
+                        return Ok((bytes.len(), false));
+                    }
+                    let (data, after) = rest.split_at(count);
+                    self.body.extend_from_slice(data);
+                    self.place = Place::Close;
+                    rest = after;
+                }
+                Place::Close => {
+                    if rest.len() < 2 {
+                        return Ok((bytes.len() - rest.len(), false));
+                    }
+                    if rest[0] != b'\r' || rest[1] != b'\n' {
+                        return Err(BodyBad::Syntax);
+                    }
+                    self.place = Place::Size;
+                    rest = rest.split_at(2).1;
+                }
+                Place::Trailer => {
+                    let Some((one, after)) = line(rest) else {
+                        unfinished(rest, self.spare)?;
+                        return Ok((bytes.len() - rest.len(), false));
+                    };
+                    if one.len() == 0 {
+                        return Ok((bytes.len() - after.len(), true));
+                    }
+                    if one.len() + 2 > self.spare {
+                        return Err(BodyBad::TooLong);
+                    }
+                    let Some((name, _)) = header(one) else { return Err(BodyBad::Syntax); };
+                    if says_length(name.as_bytes()) {
+                        return Err(BodyBad::Conflict);
+                    }
+                    self.spare -= one.len() + 2;
+                    rest = after;
+                }
+            }
         }
-        if after.len() < count + 2 {
-            return Ok(None);
-        }
-        let (chunk, after) = after.split_at(count);
-        if after[0] != b'\r' || after[1] != b'\n' {
-            return Err(BodyBad::Syntax);
-        }
-        body.extend_from_slice(chunk);
-        rest = after.split_at(2).1;
     }
 }
 
-/// What to answer when a line has not ended, and may have only `spare` bytes more.
-fn unfinished(text: &[u8], spare: usize) -> Result<Option<(Vec<u8>, usize)>, BodyBad>
-    ensures { (it : List ℕ × ℕ) → result ≢ Ok (Some it) }
+/// Refuses a line that has not ended, if it has more than `spare` bytes.
+fn unfinished(text: &[u8], spare: usize) -> Result<(), BodyBad>
+    ensures { result ≡ Ok tt → length text.now ≤ spare + 1 }
 {
     // Its CR may be there already.
     if text.len() > spare && text.len() - spare > 1 {
         return Err(BodyBad::TooLong);
     }
-    Ok(None)
+    Ok(())
 }
 
 /// The size that a chunk starts with, at most `room`, and what follows its digits. 0 if nothing has come yet.
 fn size(text: &[u8], room: usize) -> Result<(usize, &[u8]), BodyBad>
     ensures {
         (n : ℕ) (rest : http.Slice) → result ≡ Ok (n, rest)
-          → (n ≤ room) × (n ≤ 4294967295) × (length rest.now ≤ length text.now)
+          → (n ≤ room) × (n ≤ 4294967295) × (length rest.now ≤ length text.now) × (length text.now ≤ length rest.now + 8)
     }
 {
     let most = if room < LARGEST { room } else { LARGEST };
@@ -195,29 +280,4 @@ fn is_extension(text: &[u8]) -> bool {
         }
     }
     !starts
-}
-
-/// What follows the trailers and their blank line. None if they have not all come.
-fn trailers(text: &[u8], mut spare: usize) -> Result<Option<&[u8]>, BodyBad>
-    ensures { (rest : http.Slice) → result ≡ Ok (Some rest) → length rest.now ≤ length text.now }
-{
-    let mut rest = text;
-    'each: loop {
-        let Some((one, after)) = line(rest) else {
-            let _ = unfinished(rest, spare)?;
-            return Ok(None);
-        };
-        if one.len() == 0 {
-            return Ok(Some(after));
-        }
-        if one.len() + 2 > spare {
-            return Err(BodyBad::TooLong);
-        }
-        let Some((name, _)) = header(one) else { return Err(BodyBad::Syntax); };
-        if says_length(name.as_bytes()) {
-            return Err(BodyBad::Conflict);
-        }
-        spare -= one.len() + 2;
-        rest = after;
-    }
 }

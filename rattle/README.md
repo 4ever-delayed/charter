@@ -111,7 +111,10 @@ message ends can be made to take a part of one for another, so what others read 
   number, no `Transfer-Encoding`, and the number is within the limit. It gives `Chunked` only when there is one
   `Transfer-Encoding`, which is `chunked` in any case and nothing else, and no `Content-Length`. It gives `None` only when
   there is neither. Anything else is refused.
-- `within`: a body that `unchunk` gives is within the limit, and took no more bytes than there were.
+- `within`: a body that `unchunk` gives is within the limit, and took no more bytes than there were. The same holds each time
+  that bytes are added to a body as it comes (`Chunks::add`): what was taken so far, with what is still to come of a chunk
+  that was let in, is within the limit, and what is left for extensions and trailers never grows past 8,192 bytes.
+- `short`: of the bytes that were added, at most 8,201 are left untaken, for the caller to bring again.
 - The code does not panic.
 
 **What is only tested** (`src/rattle-base/http-parse.test.ts`): that the head of a request is read rightly, against the
@@ -166,9 +169,7 @@ they do not say that there is none.
 - `Host`: none, or more than one, is not refused. Node answers 400 for none in HTTP/1.1.
 - No body follows the head of a response to `HEAD`, or one with status 1xx, 204 or 304, whatever `length_of` says.
 - A response whose length is not said ends with its connection. A request whose length is not said has no body.
-- To call `unchunk` with all that came of the body, and not for every few bytes: each call starts again from the first.
-- To give up on chunks that do not end. What came and is not finished has at most 13 bytes for each byte of the limit, and
-  about 8 KiB more.
+- To read a body that comes in pieces with `Chunks`, which takes each byte once. `unchunk` starts at the first byte.
 
 `write_response` gives nothing for a status under 200 or over 599, or for a 204 or 304 with a body. It writes
 `Content-Length: 0` for a 204, which RFC 9110 asks a server not to send.
@@ -209,10 +210,12 @@ contract says that it can't.
 - A handler's `Connection` header is left out. Any other header or status that `write_response` refuses makes the answer
   500 `{"error":"internal"}`.
 - It sends no `Date`. Caddy adds one.
-- Chunks are judged when a blank line has come, or twice as much as the last time, and not at each read. So chunks in a wrong form
-  may be refused only at the next of these, or closed at `body_ms`. A client that sends blank lines in small pieces costs more
-  time than its bytes are worth, for at most `body_ms`.
-- One body in chunks may take 13 bytes of memory for each byte of the limit while it comes, about 2 MiB with the usual one.
+- Chunks are taken as they come, and a wrong one is refused when its line or its data ends. Only a line that has not ended, of
+  at most about 8 KB, is looked at again when more comes.
+- Nothing bounds the time of the handler. One that blocks holds its place among the connections, so to bound it is for the
+  handler.
+- Memory: 512 connections that each hold back the end of a body of 163,000 bytes took 263 MB in all when it came in
+  chunks of one byte, and 226 MB in one chunk. Whoever sets a limit adds to this what the handler and its answers take.
 
 `base-serve <port> [head_ms body_ms idle_ms connections]` writes its port to its output, and Linux chooses one for 0.
 `GET /v1/health` gives `{"ok":true}`, `POST /echo` the JSON it was sent, a body that is not JSON 400 `{"error":"bad_request"}`,

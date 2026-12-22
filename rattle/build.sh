@@ -133,6 +133,8 @@ as_many refused line-feed-in-a-value check "$line_feed" src/base/http/head.rt "b
 no_return='the goal fails, where it asks for `all ≡ known.loop-name.out ++ joined (length_line known.args.body_len ∷ [] ∷ [])`'
 as_many refused bare-line-feed check "$no_return" src/base/http/head.rt 'out.extend_from_slice(b"\r\n\r\n");' 'out.extend_from_slice(b"\n\r\n");'
 as_many refused never-a-conflict check "$two_lengths" src/base/http/body.rt 'if fixed.is_some() || coding.is_some() {' 'if false {'
+# A body in chunks that is within the limit only chunk by chunk, and not as a whole.
+as_many refused each-chunk-alone check "$(goals base-http-body-impl-Chunks-add)" src/base/http/body.rt 'size(rest, self.limit - self.body.len())' 'size(rest, self.limit)'
 # The server asks that its handler never panics: one that says it may.
 may_panic='goal serve-requires-clause-never_panics'
 as_many refused a-handler-that-may-panic serve "$may_panic" src/main.rt 'fn answer(request: &Request, body: &[u8]) -> Answer {' 'fn answer(request: &Request, body: &[u8]) -> Answer panics_only_if { ⊤ } {'

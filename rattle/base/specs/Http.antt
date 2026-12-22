@@ -2,9 +2,10 @@
 
 from Rattle.core.specs.Numbers.Decimal use IsNumeral, of_natural
 from Rattle.job.types use
-    Chunked, Fixed, None as NotSaid, base-http-body-BodyBad as BodyBad, base-http-body-Length as Length
+    Chunked, Data, Fixed, None as NotSaid, base-http-body-BodyBad as BodyBad, base-http-body-Chunks as Chunks,
+    base-http-body-Length as Length, base-http-body-Place as Place
 from RattleGenerated.Prelude use
-    Bool, List, None, Ok, Option, Result, Some, [], cond, eqb, false, leb, true, ⊤, ℕ, ◌&&◌, ◌+◌, ◌++◌, ◌||◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌
+    Bool, List, None, Ok, Option, Result, Some, [], cond, eqb, false, leb, length, true, ⊤, ℕ, ◌&&◌, ◌+◌, ◌++◌, ◌||◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌
 from RattleOwnership.References use RefValue
 from text.TextBytes use bytes
 
@@ -135,3 +136,15 @@ AreFine (it ∷ rest) = (IsName it.0.now × Clean it.1.now × (names_length it.0
 abbrev pub found : Option Slice → List (List ℕ)
 found None = []
 found (Some value) = [ value.now ]
+
+-- ---- A body in chunks
+
+-- How many bytes of a chunk are still to come.
+abbrev pub waits : Place → ℕ
+waits (Data count) = count
+waits _ = 0
+
+-- What came, with what is still to come of a chunk that was let in, is within the limit, and so is what is left for
+-- extensions and trailers.
+abbrev pub Fits : (limit : ℕ) → Chunks → Type 0
+Fits limit it = (it.limit ≡ limit) × (length it.body + waits it.place ≤ limit) × (it.spare ≤ 8192)

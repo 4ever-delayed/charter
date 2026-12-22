@@ -13,7 +13,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::thread::{self, Builder};
 use std::time::{Duration, Instant};
 
-use super::body::{BodyBad, Length, length_of, unchunk};
+use super::body::{BodyBad, Chunks, Length, length_of};
 use super::head::{LONGEST, Request, cut, is_called, read_request, trim, write_response};
 use crate::base::json::{self, Json};
 
@@ -93,6 +93,7 @@ enum Bad {
 /// and goes on. An answer to `HEAD` keeps the length of its body, and the body is not sent.
 ///
 /// The handler runs on many threads at once, and has to be proved never to panic, since a panic ends the process.
+/// Nothing bounds its time: one that blocks holds its place among the connections, and that is for the handler to prevent.
 #[unconfined]
 pub fn serve<H>(listener: TcpListener, limits: Limits, handler: Arc<H>) -> io::Result<()>
 where
@@ -249,28 +250,19 @@ fn read_body(stream: &TcpStream, buffer: &mut Vec<u8>, request: &Request, limits
     Ok(take(buffer, count))
 }
 
-/// Takes a body in chunks. `unchunk` starts from the first byte at each call, so it is asked only when the body may have
-/// ended, which it does with a blank line, or when twice as much has come as the last time.
+/// Takes a body in chunks. Each byte leaves the buffer once, so what is read again is at most the start of a line.
 #[unconfined]
 fn read_chunks(stream: &TcpStream, buffer: &mut Vec<u8>, limit: usize, until: Instant) -> Result<Vec<u8>, Bad> {
-    // More than this holds no body within the limit that is not finished (body.rt).
-    let most = limit.saturating_mul(13).saturating_add(8256);
-    let mut asked = 0;
-    let mut looked = 0;
+    let mut chunks = Chunks::new(limit);
     loop {
-        let came = buffer.len();
-        if came / 2 >= asked || came > most || blank_line(buffer.as_slice(), looked).is_some() {
-            match unchunk(buffer.as_slice(), limit) {
-                Ok(Some((body, used))) => {
-                    let _ = take(buffer, used);
-                    return Ok(body);
-                }
-                Ok(None) if came > most => return Err(Bad::TooLarge),
-                Ok(None) => asked = came,
-                Err(bad) => return Err(refused(bad)),
-            }
+        let (used, is_whole) = match chunks.add(buffer.as_slice()) {
+            Ok(it) => it,
+            Err(bad) => return Err(refused(bad)),
+        };
+        let _ = take(buffer, used);
+        if is_whole {
+            return Ok(chunks.body);
         }
-        looked = came.saturating_sub(3);
         read_some(stream, buffer, until)?;
     }
 }
