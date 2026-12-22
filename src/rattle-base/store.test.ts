@@ -155,6 +155,7 @@ test('no permission is an error', { skip: skip || (process.getuid!() === 0 && 'r
   const dir = folder(t);
   mkdirSync(join(dir, 'shut'));
   for (const name of ['unread', 'shut/f', 'read-only']) writeFileSync(join(dir, name), '[1]');
+  writeFileSync(join(dir, 'whole'), '[1]\n', { mode: 0o400 });
   chmodSync(join(dir, 'unread'), 0o000);
   chmodSync(join(dir, 'read-only'), 0o400);
   chmodSync(join(dir, 'shut'), 0o000);
@@ -162,6 +163,11 @@ test('no permission is an error', { skip: skip || (process.getuid!() === 0 && 'r
     assert.deepEqual(await answers(dir, ['l', name], ['d', name], ['a', name, '[]']), Array(3).fill('!PermissionDenied'), name);
   }
   assert.equal(await answer(dir, 'r', 'shut/f', '[2]'), '!PermissionDenied');
+  // A listed difference: GrantStore takes a file in a shut folder for no file.
+  assert.deepEqual(new GrantStore(join(dir, 'shut/f'), () => 1).all(), []);
+  assert.throws(() => new GrantStore(join(dir, 'unread'), () => 1), /EACCES/);
+  // One that ends well needs no right to write.
+  assert.equal(await answer(dir, 'd', 'whole'), '[[[1]],0]');
   // It can be read, but its torn end can't be ended.
   assert.deepEqual(await answers(dir, ['l', 'read-only'], ['d', 'read-only'], ['a', 'read-only', '[]']), ['[1]', '!PermissionDenied', '!PermissionDenied']);
   // A folder that takes no new file.
@@ -235,6 +241,11 @@ test('a full disk: the error is reported and the old file is whole, and what an 
   const dir = mkdtempSync(join(SMALL_DISK!, 'full-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const long = (letter: string): string => JSON.stringify([letter.repeat(100_000)]);
+
+  // A listed difference: what LeaseStore could not finish stays, under a name that only the same process uses again.
+  assert.throws(() => new LeaseStore(join(dir, 'leases.json')).put(lease('x'.repeat(100_000))), /ENOSPC/);
+  assert.deepEqual(readdirSync(dir), [`leases.json.tmp-${process.pid}`]);
+  rmSync(join(dir, `leases.json.tmp-${process.pid}`));
 
   assert.equal(await answer(dir, 'r', 'f', '{"old":1}'), '');
   assert.equal(await answer(dir, 'r', 'f', long('x')), '!StorageFull');

@@ -58,7 +58,8 @@ fn move_in(temporary: &str, path: &str, bytes: &[u8]) -> io::Result<()> {
 /// `InvalidData`, and so is an empty one.
 #[unconfined]
 pub fn load(path: &str) -> io::Result<Option<Json>> {
-    let Some(bytes) = read(path)? else { return Ok(None); };
+    let Some(mut file) = open(path)? else { return Ok(None); };
+    let bytes = read(&mut file)?;
     match json::read(bytes.as_slice()) {
         Ok(v) => Ok(Some(v)),
         Err(_) => Err(io::Error::from(ErrorKind::InvalidData)),
@@ -68,9 +69,16 @@ pub fn load(path: &str) -> io::Result<Option<Json>> {
 /// Adds a record on a line of its own, in one write, and makes the file with mode 0600 if there is none. If the last line is
 /// torn, the write starts with the line feed that ends it.
 ///
-/// **After an error the record may be in the file or not**, whole or in part, so `records` has to say which. `WriteZero` is
-/// the error of a write that took only some of the bytes. The record has to be well formed (specs/Json.antt), or it may be
-/// lost when it is read, and an array or an object: of a bare number that was cut short, what is left is another number.
+/// Nothing was written if the error is `FileTooLarge`, or came from opening the file or from syncing its folder. **After any
+/// other the record may be in the file or not**, whole or in part. `WriteZero` is the error of a write that took only some of
+/// the bytes.
+///
+/// `records` shows what can be read, and not what is on the disk. After a sync that failed, Linux may show the record and never
+/// write it, and a later sync that succeeds does not prove that it did. So the caller appends the record again under the same
+/// id, and drops repeats when it reads, or it stops and treats the file as suspect.
+///
+/// The record has to be well formed (specs/Json.antt), or it may be lost when it is read, and an array or an object: of a
+/// bare number that was cut short, what is left is another number.
 #[unconfined]
 pub fn append(path: &str, record: &Json) -> io::Result<()> {
     let mut file = match OpenOptions::new().read(true).append(true).open(path) {
@@ -81,7 +89,8 @@ pub fn append(path: &str, record: &Json) -> io::Result<()> {
     };
     let (length, is_torn) = end_of(&mut file)?;
     if length == 0 {
-        // Before the first record, so that no file which has one can still lack its name on the disk.
+        // Before the first record, so that a file made here has its name on the disk once it has one. One that was made
+        // elsewhere, and has some already, is left to whoever made it.
         open_folder(path)?.sync_all()?;
     }
     add(&mut file, length, lines::line(record, is_torn).as_slice())
@@ -91,15 +100,20 @@ pub fn append(path: &str, record: &Json) -> io::Result<()> {
 /// first, in the file too, and then it is read as any other: a record that lacks only its line feed is not lost.
 ///
 /// A line that is not JSON or not UTF-8 is lost and counted. One with nothing in it but space is neither, as in `GrantStore`.
+///
+/// The file is synced before its records are given, so one that a stopped process wrote and did not sync is on the disk by
+/// then. That does not hold for one whose sync failed (`append`). If this sync fails, that is the error.
 #[unconfined]
 pub fn records(path: &str) -> io::Result<(Vec<Json>, usize)> {
-    let Some(mut bytes) = read(path)? else { return Ok((Vec::new(), 0)); };
-    if let Some(&last) = bytes.as_slice().last() {
-        if last != b'\n' {
-            let mut file = OpenOptions::new().append(true).open(path)?;
-            add(&mut file, bytes.len(), b"\n")?;
+    let Some(mut file) = open(path)? else { return Ok((Vec::new(), 0)); };
+    let mut bytes = read(&mut file)?;
+    match bytes.as_slice().last() {
+        Some(&last) if last != b'\n' => {
+            let mut end = OpenOptions::new().append(true).open(path)?;
+            add(&mut end, bytes.len(), b"\n")?;
             bytes.push(b'\n');
         }
+        _ => file.sync_data()?,
     }
     Ok(lines::parse(bytes.as_slice()))
 }
@@ -131,13 +145,19 @@ fn end_of(file: &mut File) -> io::Result<(usize, bool)> {
     Ok((length, last[0] != b'\n'))
 }
 
-/// All the bytes of a file, or None when there is no file of that name.
+/// The file, to read it, or None when there is no file of that name.
 #[unconfined]
-fn read(path: &str) -> io::Result<Option<Vec<u8>>> {
-    let mut file = match File::open(path) {
-        Err(error) if is_absent(&error) => return Ok(None),
-        opened => opened?,
-    };
+fn open(path: &str) -> io::Result<Option<File>> {
+    match File::open(path) {
+        Ok(file) => Ok(Some(file)),
+        Err(error) if is_absent(&error) => Ok(None),
+        Err(error) => Err(error),
+    }
+}
+
+/// All the bytes of a file that was just opened.
+#[unconfined]
+fn read(file: &mut File) -> io::Result<Vec<u8>> {
     if file.metadata()?.len() > LONGEST as u64 {
         return Err(io::Error::from(ErrorKind::FileTooLarge));
     }
@@ -146,7 +166,7 @@ fn read(path: &str) -> io::Result<Option<Vec<u8>>> {
     loop {
         let count = file.read(&mut room)?;
         if count == 0 {
-            return Ok(Some(bytes));
+            return Ok(bytes);
         }
         // It may have grown since.
         if bytes.len() > LONGEST || count > LONGEST - bytes.len() {

@@ -242,21 +242,24 @@ with `split`, and `append` writes what its `line` gives.
 
 These speak of bytes in memory. **No contract says what is in a file, on a disk, or after a crash.**
 
-**What is only tested** (`src/rattle-base/store.test.ts`): everything that `store.rt` does to a file. That `LeaseStore` and
+**What is only tested** (`src/rattle-base/store.test.ts`), of what `store.rt` does to a file: that `LeaseStore` and
 `GrantStore` read what it wrote, and it what they wrote; which errors it gives; the modes; a full disk; and that when it is killed
 at any moment of `replace`, 500 times, the file has the old value or the new one. How `parse` treats a line that was not written
 by `write` is tested too.
 
+**What is not tested:** that anything is synced, since no test fails when a sync is left out; what happens when one fails, that of
+the folder among them; the 64 MiB limit of `replace`; and a path with no folder in it, such as `f`.
+
 **Killing a process does not test a power cut.** What was written is still in the memory of Linux then, and reaches the disk
-later. That the calls which sync are made, and in which order, was looked at with `strace` once. That the disk keeps what was
+later. That the calls which sync are made, and in which order, was looked at by hand, with `strace`. That the disk keeps what was
 synced is taken from Linux and from the disk. No test here cuts the power.
 
 | | What it does |
 |---|---|
-| `replace` | Removes a `<path>.tmp-rt` that was left, makes a new one with mode 0600, writes it, syncs it, renames it to `path`, and syncs the folder. After an error the old file is there, and the temporary one is removed if it can be |
+| `replace` | Removes a `<path>.tmp-rt` that was left, makes a new one with mode 0600, writes it, syncs it, renames it to `path`, and syncs the folder. After an error the old file is there, but for a failed sync of the folder, and the temporary one is removed if it can be |
 | `load` | None only when no file has that name. A file that is empty or not JSON is an error |
 | `append` | One write of the record and its line feed, and a line feed before them if the end is torn. Then it syncs the data. It makes a file with mode 0600 if there is none, and syncs the folder before the first record goes in. A write that took fewer bytes is the error `WriteZero`, and the next `append` ends what it left |
-| `records` | Ends a torn last line in the file first, then reads. If it can't end it, as on a full disk, that is an error. A record that lacks only its line feed is kept. A line that can't be read is lost, and counted. A line with nothing in it but space is passed over and not counted |
+| `records` | Reads the file, ends a torn last line in it, and syncs its data before it gives the records. If it can't end the line, as on a full disk, or can't sync, that is an error. A record that lacks only its line feed is kept. A line that can't be read is lost, and counted. A line with nothing in it but space is passed over and not counted |
 
 A file has at most 64 MiB (`LONGEST`). A longer one is refused before memory is taken for it, and `replace` and `append` refuse to
 make one, since it could not be read again. What is read takes more memory than its bytes: a file of nothing but short lines or
@@ -266,15 +269,22 @@ short numbers takes many times its length. 64 MiB of the line `1` took 1.6 GB in
 
 - **One writer for each file.** Two calls that write one file must not overlap, in one process or in two. `records` is such a
   call, since it may end a line. Nothing locks. `load` may run beside a `replace`.
-- **An `append` that gave an error may have put its record in the file all the same**, as when only the sync failed. So whoever
-  tries again may have it twice, and has to look with `records`, or give each record an id.
+- **An `append` that gave an error may have put its record in the file all the same.** It is sure that nothing was written if the error
+  is `FileTooLarge`, or came from opening the file or from syncing its folder. A failed sync of the folder has no kind of its own, so
+  who can't tell it from one of the file takes it for that.
+- **`records` shows what can be read, and not what is on the disk.** After an `append` whose sync failed, Linux may show the
+  record and never write it, and no later success, of `records` or of another `append`, proves that it did. So give each record
+  an id, append it again under the same one, and drop repeats when reading. Or stop, and treat the file as suspect. A record that
+  a killed process wrote and did not sync is another case: `records` syncs it before it gives it.
 - If the sync of the folder fails, which is the last step of `replace`, the error is given though the new file is in place. A
-  power cut may then bring back the old one.
+  power cut may then bring back the old one. The same holds after a process that was killed just before that sync, and `load`
+  syncs nothing.
 - To look at how many lines `records` lost. It is not an error.
 - A record has to be well formed, which is what `read` gives, or it may be lost when it is read. And it has to be an array or an
   object: `12` is what is left of a `123` that was cut short.
 - To look at the shape of what comes back: any JSON is a record.
-- To make the folder.
+- To make the folder, and to sync the one that it is in, or a power cut may take the new folder with all its files. The same goes
+  for the name of a file of records that something else made: `append` syncs the folder only while the file is empty.
 
 ### Where it differs from the stores in TypeScript
 
@@ -326,6 +336,16 @@ The programs run on x86-64 Linux with AVX2 only, and are built on the Rattle ser
 ```sh
 COPYFILE_DISABLE=1 tar --no-xattrs -cf - --exclude bin rattle | ssh root@<server> 'rm -rf /root/charter-rattle/rattle && mkdir -p /root/charter-rattle && tar xf - -C /root/charter-rattle && /root/charter-rattle/rattle/build.sh'
 scp 'root@<server>:/root/charter-rattle/rattle/bin/*' rattle/bin/
+```
+
+The tests in `src/rattle-base/` need three things there, or some of them skip: a user that is not root, since root may read
+everything; a tmpfs of 64 KiB, in `RATTLE_SMALL_DISK`; and Caddy 2.10.2, in `CADDY`. From a copy of the repo with its
+`node_modules` for Linux, all of it readable by that user:
+
+```sh
+docker run --rm --init --user 1000:1000 --cpus 6 --memory 6g -v "$PWD:/w:ro" -w /w -v <folder>/caddy:/caddy:ro \
+  -e CADDY=/caddy -e HOME=/tmp -e RATTLE_SMALL_DISK=/small --tmpfs /small:size=64k,mode=1777 \
+  node:22 node --test --import tsx 'src/rattle-base/*.test.ts'
 ```
 
 `src/rattle-base/built.test.ts` fails when anything here but this file changed and `bin/` did not.
