@@ -1,8 +1,9 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { coreRunsHere, seeded } from '../door/test-core.js';
-import { ask } from './check.js';
+import { ask, CHECK_PROGRAM } from './check.js';
 
 const skip = coreRunsHere();
 const MANY = 200_000;
@@ -95,6 +96,8 @@ test('200,000 damaged texts: Rattle accepts only what JSON.parse accepts', { ski
     if (!answer.startsWith('!')) {
       accepted++;
       assert.ok(theirs, `text ${i} is not JSON, and Rattle accepts it: ${text}`);
+      // `text` has U+FFFD for bad bytes, so JSON.parse alone would not notice that Rattle took them.
+      assert.ok(Buffer.from(text).equals(bytes), `text ${i} is not UTF-8, and Rattle accepts it: ${bytes.toString('hex')}`);
       assert.deepEqual(JSON.parse(answer), theirs.value, `text ${i}: ${text}`);
     } else if (theirs) {
       // No other difference than the listed ones: bytes that are not UTF-8, and half of a surrogate pair.
@@ -153,4 +156,15 @@ test('a question of another operation is refused as `op`, and one of over 4 MiB 
   const longest = `"${'a'.repeat(4 * 1024 * 1024 - 2)}"`;
   assert.ok((await rewritten([longest]))[0] === longest);
   await assert.rejects(rewritten([`${longest} `]), /ended with status 2/);
+});
+
+test('input that stops inside a question ends the program with status 2', { skip }, () => {
+  const whole = Buffer.from([0x6a, 2, 0, 0, 0, 0x31, 0x32]);
+  const statuses = Array.from({ length: whole.length + 1 }, (_, n) => spawnSync(CHECK_PROGRAM, { input: whole.subarray(0, n), timeout: 10_000 }).status);
+  assert.deepEqual(statuses, [0, 2, 2, 2, 2, 2, 2, 0]);
+});
+
+test('a program that takes too long is stopped, and `ask` says so', { skip }, async () => {
+  const long = { op: 'j', bytes: Buffer.from(`"${'a'.repeat(4 * 1024 * 1024 - 2)}"`) };
+  await assert.rejects(ask(Array.from({ length: 20 }, () => long), [], 1), /base-check did not end within 1 ms/);
 });

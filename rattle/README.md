@@ -6,7 +6,7 @@ any of this yet. `core/` is a program of its own and shares nothing with it.
 
 | Path | What it is |
 |---|---|
-| `base/src/` | The shared modules. `json.rt` reads and writes JSON |
+| `base/src/` | The shared modules. `json.rt` reads and writes JSON, `sha256.rt` makes a digest, `door_message.rt` makes the text that the door signs |
 | `base/specs/` | What the contracts mean. **To know what is promised, read these**, `Json.antt` for JSON. `Reading.antt` is only what private functions promise one another |
 | `base/proofs/` | Why it holds. Rattle checks these, so you need not. `Examples.antt` has worked examples |
 | `check/` | `base-check`, which answers questions about `base/` for the tests (`src/rattle-base/check.ts`) |
@@ -57,6 +57,37 @@ Accepted, and written in another way than `JSON.stringify(JSON.parse(text))`:
 
 A test pins each of these. No other difference is known.
 
+## SHA-256 and the door's message
+
+`sha256` gives the digest of some bytes. `door_message` gives the text that the door signs for each request to a host, as
+`doorAuthMessage` in `src/door-auth.ts` does. It checks no signature.
+
+**What Rattle checked:** the code does not panic. Nothing else.
+
+**What is only tested** (`src/rattle-base/message.test.ts`):
+
+- That a digest is right, against the published examples and against `node:crypto` on 20,000 random inputs, of every length
+  from 0 to 300 bytes among them. No contract says it.
+- That the message is the one of `doorAuthMessage`, on 5,000 random requests. No contract says this either.
+
+### Where the message differs from JavaScript
+
+`door_message` leaves two things to its caller, and gives another text than `doorAuthMessage` when they are not seen to:
+
+- **The origin** has to be in the form that `new URL(x).origin` gives. `doorAuthMessage` puts it in that form itself.
+- **The method** has to be ASCII. `door_message` puts only the letters a to z in upper case, where `toUpperCase` also changes
+  others: `é` to `É`, `ß` to `SS`, `ı` to `I`. For ASCII the two do the same.
+
+`base-check` refuses these, though `doorAuthMessage` takes them:
+
+| In `[origin, method, path, body, ts]` | Refused as |
+|---|---|
+| A method that is not ASCII, also one that `toUpperCase` leaves as it is | `method` |
+| A `ts` that is negative, over 2^53 - 1, or not written as a whole number: `-1`, `1.5`, `1e3`, `-0` | `ts` |
+| Half of a surrogate pair in a string, which JavaScript hashes as U+FFFD | `Utf8` |
+
+A test pins each of these, and that the origin is taken as it is given. No other difference is known.
+
 ## base-check
 
 A question is one byte that names an operation, a length as 4 bytes with the lowest first, and that many bytes. An answer is
@@ -66,6 +97,8 @@ one byte, 0 for ok or 1 for refused, a length the same way, and the bytes, which
 | Operation | What it does | Refusals |
 |---|---|---|
 | `j` | Reads JSON and writes it back | `Syntax`, `Depth`, `Utf8`, `Trailing` |
+| `s` | The SHA-256 of the bytes, in hex | |
+| `m` | The door's message for a JSON array `[origin, method, path, body, ts]`: four strings and a whole number that is not negative | Those of `j`; `shape` for anything but five items of these types; `ts` for another number; `method` for one that is not ASCII |
 | any other | | `op` |
 
 To add one, add a line to `answer` in `check/src/main.rt` and to this table. A test asks it with `ask()`.

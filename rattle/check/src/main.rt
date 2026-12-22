@@ -15,7 +15,9 @@ use std::io::{self, Errno};
 
 mod base;
 
-use base::json::{self, Bad};
+use base::door_message::door_message;
+use base::json::{self, Bad, Json};
+use base::sha256::{hex, sha256};
 
 const INPUT: u32 = 0;
 const OUTPUT: u32 = 1;
@@ -27,18 +29,42 @@ const LONGEST: usize = 4194304;
 fn answer(operation: u8, bytes: &[u8]) -> Result<Vec<u8>, &'static str> {
     match operation {
         b'j' => rewrite(bytes),
+        b's' => Ok(hex(&sha256(bytes)).into_bytes()),
+        b'm' => message(bytes),
         _ => Err("op"),
     }
 }
 
 /// Reads JSON and writes it back.
 fn rewrite(text: &[u8]) -> Result<Vec<u8>, &'static str> {
+    let v = read(text)?;
+    let mut out: Vec<u8> = Vec::new();
+    json::write(&v, &mut out);
+    Ok(out)
+}
+
+/// The door's message for `[origin, method, path, body, ts]`.
+fn message(text: &[u8]) -> Result<Vec<u8>, &'static str> {
+    let Json::Arr(items) = read(text)? else { return Err("shape"); };
+    let [Json::Str(origin), Json::Str(method), Json::Str(path), Json::Str(body), ts] = items.as_slice() else {
+        return Err("shape");
+    };
+    let ts = match ts {
+        Json::Int(n) => *n,
+        Json::Raw(_) => return Err("ts"),
+        _ => return Err("shape"),
+    };
+    let Ok(ts) = u64::try_from(ts) else { return Err("ts"); };
+    if !method.as_str().is_ascii() {
+        return Err("method");
+    }
+    Ok(door_message(origin.as_str(), method.as_str(), path.as_str(), body.as_bytes(), ts).into_bytes())
+}
+
+/// The value that the text holds, or the name of its refusal.
+fn read(text: &[u8]) -> Result<Json, &'static str> {
     match json::read(text) {
-        Ok(v) => {
-            let mut out: Vec<u8> = Vec::new();
-            json::write(&v, &mut out);
-            Ok(out)
-        }
+        Ok(v) => Ok(v),
         Err(Bad::Syntax) => Err("Syntax"),
         Err(Bad::Depth) => Err("Depth"),
         Err(Bad::Utf8) => Err("Utf8"),

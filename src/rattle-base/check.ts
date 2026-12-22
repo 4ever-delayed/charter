@@ -15,19 +15,22 @@ function frame(first: number, bytes: Uint8Array): Buffer {
 /**
  * Asks one base-check, started with `args`, every question in turn, and gives its answers in that order. `op` is one ASCII
  * character. The bytes of a refusal are its name. Fails when the program ends with a status other than 0, or with another
- * number of answers.
+ * number of answers, or has not ended after `limitMs`, when it is stopped.
  */
-export async function ask(questions: Array<{ op: string; bytes: Uint8Array }>, args: string[] = []): Promise<Array<{ ok: boolean; bytes: Buffer }>> {
+export async function ask(questions: Array<{ op: string; bytes: Uint8Array }>, args: string[] = [], limitMs = 60_000): Promise<Array<{ ok: boolean; bytes: Buffer }>> {
   const child = spawn(CHECK_PROGRAM, args, { stdio: ['pipe', 'pipe', 'inherit'] });
   const chunks: Buffer[] = [];
   child.stdout.on('data', (chunk: Buffer) => chunks.push(chunk));
   // A program that ended early takes no more input. Its status says why.
   child.stdin.on('error', () => {});
   child.stdin.end(Buffer.concat(questions.map((q) => frame(q.op.charCodeAt(0), q.bytes))));
+  let late = false;
+  const timer = setTimeout(() => { late = child.kill('SIGKILL'); }, limitMs);
   const ended = await new Promise<string>((resolve, reject) => {
     child.on('error', reject);
     child.on('close', (status, signal) => resolve(signal ?? `status ${status}`));
-  });
+  }).finally(() => clearTimeout(timer));
+  if (late) throw new Error(`base-check did not end within ${limitMs} ms`);
   if (ended !== 'status 0') throw new Error(`base-check ended with ${ended}`);
 
   const out = Buffer.concat(chunks);

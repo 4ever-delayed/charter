@@ -125,6 +125,8 @@ empty_array='goal returns-then-next-eq93-clause-gives'
 too_large='`positive_part n` = `9007199254740992`'
 as_many refused sixty-five-deep check "$empty_array" src/base/json.rt 'pub const DEPTH: usize = 64;' 'pub const DEPTH: usize = 65;'
 as_many refused two-to-the-53 check "$too_large" src/base/json.rt 'const LARGEST: i64 = 9007199254740991;' 'const LARGEST: i64 = 9007199254740992;'
+# SHA-256 promises only that it never panics: one word more than there is room for.
+as_many refused past-the-words check "$(goals base-sha256-compress)" src/base/sha256.rt 'while i < 48 {' 'while i < 49 {'
 finish
 
 rm -rf bin
