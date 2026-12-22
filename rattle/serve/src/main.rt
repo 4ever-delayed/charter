@@ -1,25 +1,49 @@
-//! base-serve: the server of rattle/base with two routes, to test it (src/rattle-base/server.test.ts). Nothing else uses it.
+//! base-serve: the server of rattle/base with two routes, and its client, to test them (src/rattle-base/server.test.ts and
+//! client.test.ts). Nothing else uses it.
 //!
 //!     base-serve <port> [head_ms body_ms idle_ms connections]
 //!
 //! It listens on 127.0.0.1 only, and first writes the port to its output, which Linux chooses if it is given as 0. It
-//! exits with 2 if its arguments are not these, or if it can't listen. No contract speaks of any of this.
+//! exits with 2 if its arguments are not these, or if it can't listen.
+//!
+//!     base-serve call
+//!     base-serve sign
+//!
+//! These read one JSON object to the end of their input, make one call, write one JSON object and a line feed, and exit with 0.
+//! An object has these members, all of them and no others, in any order:
+//!
+//!     call   {"tcp":"127.0.0.1:80", "host":"a", "method":"GET", "target":"/", "headers":[["name","value"]], "body":"", "ms":1000, "limit":1000}
+//!            with "unix", a path, or "tcp"
+//!         -> {"status":200, "headers":[["name","value"]], "body":"<hex>"}
+//!     sign   {"socket":"/path", "message":"text", "ms":1000}
+//!         -> {"signature":"0x.."}
+//!
+//! and either gives {"error":"NoAnswer"}, with the name of a `CallBad`. They exit with 2, and call nobody, for any other input
+//! or one over 16 MiB. No contract speaks of any of this.
 
 #![targets("x86_64-linux")]
 #![never_panics]
 
 use std::env;
-use std::io;
+use std::io::{self, Errno};
 use std::net::{Ipv4Addr, TcpListener};
 use std::sync::Arc;
 
 mod base;
 
+use base::http::client::{CallBad, To, call, sign_with};
 use base::http::head::{Request, cut};
 use base::http::server::{Answer, Limits, serve};
 use base::json::{self, Json};
+use base::sha256::hex;
 
+const INPUT: u32 = 0;
 const OUTPUT: u32 = 1;
+
+/// The most bytes of input: 16 MiB.
+const LONGEST: usize = 16777216;
+
+// ---- The server
 
 /// `HEAD` is answered as `GET` is, and the server leaves out the body, as Express does.
 fn answer(request: &Request, body: &[u8]) -> Answer {
@@ -69,16 +93,178 @@ fn read_arguments() -> Option<(u16, Limits)> {
     Some((port, limits))
 }
 
+/// Serves until it is stopped. It returns only when it can't.
 #[unconfined]
-fn main() -> u8 {
-    let Some((port, limits)) = read_arguments() else { return 2; };
-    let Ok(listener) = TcpListener::bind((Ipv4Addr::LOCALHOST, port)) else { return 2; };
-    let Ok(address) = listener.local_addr() else { return 2; };
+fn listen(port: u16, limits: Limits) {
+    let Ok(listener) = TcpListener::bind((Ipv4Addr::LOCALHOST, port)) else { return; };
+    let Ok(address) = listener.local_addr() else { return; };
     let mut line = address.port().to_string();
     line.push('\n');
-    if io::write(OUTPUT, line.as_bytes()).is_err() {
-        return 2;
+    if write_all(line.as_bytes()).is_ok() {
+        let _ = serve(listener, limits, Arc::new(answer));
     }
-    let _ = serve(listener, limits, Arc::new(answer));
+}
+
+// ---- The client
+
+/// Makes the call that the input asks for, and gives what to write. None if it asks for none.
+#[unconfined]
+fn make_call(input: &[u8]) -> Option<Json> {
+    let Ok(Json::Obj(members)) = json::read(input) else { return None; };
+    let members = members.as_slice();
+    // Each is found below, so there is no other, and none comes twice.
+    if members.len() != 8 {
+        return None;
+    }
+    let to = match text(members, "tcp") {
+        Some(address) => To::Tcp(address),
+        None => To::Unix(text(members, "unix")?),
+    };
+    let Json::Arr(items) = member(members, "headers")? else { return None; };
+    let mut headers: Vec<(&str, &str)> = Vec::new();
+    for item in items {
+        let Json::Arr(pair) = item else { return None; };
+        let [Json::Str(name), Json::Str(value)] = pair.as_slice() else { return None; };
+        headers.push((name.as_str(), value.as_str()));
+    }
+    let Ok(limit) = usize::try_from(number(members, "limit")?) else { return None; };
+    let made = call(
+        to,
+        text(members, "host")?,
+        text(members, "method")?,
+        text(members, "target")?,
+        headers.as_slice(),
+        text(members, "body")?.as_bytes(),
+        number(members, "ms")?,
+        limit,
+    );
+    let it = match made {
+        Ok(it) => it,
+        Err(bad) => return Some(failed(bad)),
+    };
+    let mut pairs: Vec<Json> = Vec::new();
+    for (name, value) in it.headers {
+        let mut pair: Vec<Json> = Vec::new();
+        pair.push(Json::Str(name));
+        pair.push(Json::Str(value));
+        pairs.push(Json::Arr(pair));
+    }
+    let mut out: Vec<(String, Json)> = Vec::new();
+    out.push(("status".to_string(), Json::Int(it.status as i64)));
+    out.push(("headers".to_string(), Json::Arr(pairs)));
+    out.push(("body".to_string(), Json::Str(hex(it.body.as_slice()))));
+    Some(Json::Obj(out))
+}
+
+/// The same for a signature.
+#[unconfined]
+fn make_signature(input: &[u8]) -> Option<Json> {
+    let Ok(Json::Obj(members)) = json::read(input) else { return None; };
+    let members = members.as_slice();
+    if members.len() != 3 {
+        return None;
+    }
+    match sign_with(text(members, "socket")?, text(members, "message")?, number(members, "ms")?) {
+        Ok(it) => Some(object("signature", it.as_str())),
+        Err(bad) => Some(failed(bad)),
+    }
+}
+
+fn failed(bad: CallBad) -> Json {
+    object("error", match bad {
+        CallBad::Connect => "Connect",
+        CallBad::NotSent => "NotSent",
+        CallBad::NoAnswer => "NoAnswer",
+        CallBad::Head => "Head",
+        CallBad::Body => "Body",
+    })
+}
+
+/// An object with one member, a string.
+fn object(name: &str, value: &str) -> Json {
+    let mut members: Vec<(String, Json)> = Vec::new();
+    members.push((name.to_string(), Json::Str(value.to_string())));
+    Json::Obj(members)
+}
+
+fn member<'a>(members: &'a [(String, Json)], wanted: &str) -> Option<&'a Json> {
+    for (name, value) in members {
+        if name.as_str() == wanted {
+            return Some(value);
+        }
+    }
+    None
+}
+
+fn text<'a>(members: &'a [(String, Json)], wanted: &str) -> Option<&'a str> {
+    let Json::Str(it) = member(members, wanted)? else { return None; };
+    Some(it.as_str())
+}
+
+fn number(members: &[(String, Json)], wanted: &str) -> Option<u64> {
+    let Json::Int(it) = member(members, wanted)? else { return None; };
+    let Ok(it) = u64::try_from(*it) else { return None; };
+    Some(it)
+}
+
+/// All of the input. None if it can't be read, or is too long.
+#[unconfined]
+fn read_input() -> Option<Vec<u8>> {
+    let mut buffer = [0; 4096];
+    let mut bytes: Vec<u8> = Vec::new();
+    loop {
+        let Ok(count) = io::read(INPUT, &mut buffer) else { return None; };
+        if count == 0 {
+            return Some(bytes);
+        }
+        bytes.extend_from_slice(buffer.split_at(count).0);
+        if bytes.len() > LONGEST {
+            return None;
+        }
+    }
+}
+
+/// A write may take only some of the bytes.
+#[unconfined]
+fn write_all(mut bytes: &[u8]) -> Result<(), Errno> {
+    while bytes.len() > 0 {
+        let written = io::write(OUTPUT, bytes)?;
+        bytes = bytes.split_at(written).1;
+    }
+    Ok(())
+}
+
+/// Runs `call` or `sign`, and says whether it wrote an answer.
+#[unconfined]
+fn ask(is_call: bool) -> bool {
+    let Some(input) = read_input() else { return false; };
+    let made = if is_call { make_call(input.as_slice()) } else { make_signature(input.as_slice()) };
+    let Some(it) = made else { return false; };
+    let mut out: Vec<u8> = Vec::new();
+    json::write(&it, &mut out);
+    out.push(b'\n');
+    write_all(out.as_slice()).is_ok()
+}
+
+/// The argument, if there is only one. The program's own name is the first.
+fn only_argument() -> Option<&'static [u8]> {
+    let mut arguments = env::args();
+    let _ = arguments.next_bytes()?;
+    let only = arguments.next_bytes()?;
+    if arguments.next_bytes().is_some() {
+        return None;
+    }
+    Some(only)
+}
+
+#[unconfined]
+fn main() -> u8 {
+    if let Some(name) = only_argument() {
+        if name == b"call" || name == b"sign" {
+            return if ask(name == b"call") { 0 } else { 2 };
+        }
+    }
+    let Some((port, limits)) = read_arguments() else { return 2; };
+    listen(port, limits);
     2
 }

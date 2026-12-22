@@ -139,6 +139,8 @@ impl Chunks {
     /// Takes what it can of the bytes, and gives how many that were and whether the body has ended. The caller comes back
     /// with the bytes that were not taken and those after them. They are the start of one line, or a CR.
     ///
+    /// Once it has given true, or an error, it must not be called again: what it would then say means nothing.
+    ///
     /// A chunk over the limit is refused before its bytes are there. An extension or a trailer is judged when its line
     /// ends, or has more bytes than are left for it, and the end of a chunk when both its bytes are there.
     pub fn add(&mut self, bytes: &[u8]) -> Result<(usize, bool), BodyBad>

@@ -7,8 +7,14 @@
 /// How long a body is, and a body in chunks.
 pub mod body;
 
+/// A client: one request on a connection of its own, and its answer, and one message to a signer.
+pub mod client;
+
 /// The head of a request and of a response: reading it, and writing it.
 pub mod head;
 
 /// A server: a thread for each connection, with limits on time, size and number.
 pub mod server;
+
+/// A socket whose every wait has an end, for the server and the client.
+mod socket;

@@ -8,7 +8,7 @@ from Rattle.job.crate.given use
     base-http-body-impl-Chunks-add-given, base-http-head-is_called-given,
     base-http-head-is_target-given, base-http-head-is_text-given, base-http-head-is_token-given,
     base-http-head-line-given, base-http-head-write_headers-given,
-    base-http-server-read_chunks-given,
+    base-http-socket-take_chunks-given,
     base-json-array-given, base-json-object-given, base-json-is_number-given, base-json-run-given,
     base-json-skip-given, base-json-string-given, base-json-write_items-given, base-json-write_members-given,
     base-json-write_string-given,
@@ -148,8 +148,8 @@ base-http-body-size = record {
       × (length now.args.text.now ≡ length now.rest.now + now.digits);
 }
 
-abbrev pub base-http-server-read_chunks {𝓁} : base-http-server-read_chunks-given {𝓁, _}
-base-http-server-read_chunks = record { loop-chunks = λ now. Fits now.args.limit now.chunks; }
+abbrev pub base-http-socket-take_chunks {𝓁} : base-http-socket-take_chunks-given {𝓁, _}
+base-http-socket-take_chunks = record { loop-chunks = λ now. Fits now.args.limit now.chunks; }
 
 -- ---- lines
 

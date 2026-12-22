@@ -2,24 +2,21 @@ import { test, type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
 import { once } from 'node:events';
-import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { request, type IncomingHttpHeaders } from 'node:http';
 import { connect as connectHttp2 } from 'node:http2';
-import { connect, createServer, type AddressInfo, type Socket } from 'node:net';
+import { connect, type AddressInfo, type Socket } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
-import { fileURLToPath } from 'node:url';
 import express from 'express';
 import { rawJson } from '../door-auth.js';
 import { coreRunsHere, seeded } from '../door/test-core.js';
 import { finish } from '../host/server.js';
+import { BAD_CHUNKS } from './bad-chunks.js';
+import { PROGRAM, SLACK, caddy, freePort } from './serve.js';
 
 const skip = coreRunsHere();
-const PROGRAM = fileURLToPath(new URL('../../rattle/bin/base-serve', import.meta.url));
-
-/** How much later than asked something may happen on a busy machine. */
-const SLACK = 4_000;
 const LIMIT = 163_840;
 
 type Limits = { head: number; body: number; idle: number; connections: number };
@@ -198,7 +195,7 @@ test('answers what the host\'s Express app answers', { skip }, async (t) => {
 });
 
 test('base-serve takes a port, or a port and four limits, and nothing else', { skip }, () => {
-  for (const args of [[], ['x'], ['65536'], ['-1'], ['0', '1'], ['0', '1', '2', '3'], ['0', '1', '2', '3', '4', '5']]) {
+  for (const args of [[], ['x'], ['65536'], ['-1'], ['0', '1'], ['0', '1', '2', '3'], ['0', '1', '2', '3', '4', '5'], ['call', '0'], ['sign', 'x'], ['0', 'call']]) {
     assert.equal(spawnSync(PROGRAM, args, { timeout: 10_000 }).status, 2, JSON.stringify(args));
   }
 });
@@ -252,17 +249,51 @@ test('a wrong chunk that comes late is refused when its line or its data ends', 
   }));
 });
 
+test('chunks that come in random pieces are refused, or taken, as those that come at once', { skip }, async (t) => {
+  const seed = Number(process.env.RATTLE_SEED ?? 7);
+  const below = seeded(seed);
+  const { port } = await serve(t);
+  const x = (n: number): string => 'x'.repeat(n);
+  const start = 'POST /echo HTTP/1.1\r\nHost: a\r\nTransfer-Encoding: chunked\r\n\r\n';
+  // 8,192 bytes of extensions and trailers over the whole body, each trailer with its CR LF, and then one more.
+  const spare = (last: number): string => `1;${x(2_000)}\r\n[\r\n1;${x(3_000)}\r\n1\r\n1;a=b\r\n]\r\n0;${x(100)}\r\na:${x(1_000)}\r\nb:${x(last)}\r\n\r\n`;
+  const most = 8_192 - (2_001 + 3_001 + 4 + 101 + 1_004) - 4;
+  const cases: Array<[sent: string, status: number]> = [
+    ...BAD_CHUNKS.flatMap(([sent, name]): Array<[string, number]> => (name === null ? [] : [[sent, name === 'TooLong' ? 413 : 400]])),
+    [spare(most), 200],
+    [spare(most + 1), 413],
+    [`1\r\n1\r\n0\r\n${'a:\r\n'.repeat(2_048)}\r\n`, 200],
+    [`1\r\n1\r\n0\r\n${'a:\r\n'.repeat(2_049)}\r\n`, 413],
+  ];
+  await Promise.all(cases.flatMap(([sent, status]) => Array.from({ length: 5 }, async () => {
+    const client = await Client.open(port);
+    const cuts = [0, ...Array.from({ length: Math.min(sent.length, 1 + below(12)) }, () => below(sent.length + 1)).sort((a, b) => a - b), sent.length];
+    client.send(start);
+    for (let i = 1; i < cuts.length; i++) {
+      // Each piece is a read of its own.
+      await sleep(10);
+      client.send(sent.slice(cuts[i - 1], cuts[i]));
+    }
+    // After a body that is taken comes the next request. After a refusal nothing does.
+    if (status === 200) client.send(HEALTH);
+    const got = status === 200 ? await client.answers(2) : await client.all();
+    assert.deepEqual(got.map((it) => it.status), status === 200 ? [200, 200] : [status], `seed ${seed}, ${JSON.stringify([sent.slice(0, 100), cuts])}`);
+    client.socket.destroy();
+  })));
+});
+
 test('a body in small chunks costs time for the bytes that come, and not for those before them', { skip }, async (t) => {
   const { port, pid } = await serve(t);
   const client = (await Client.open(port)).send('POST /echo HTTP/1.1\r\nHost: a\r\nTransfer-Encoding: chunked\r\n\r\n');
-  client.send('1\r\nx\r\n'.repeat(100_000));
+  // Space, and then a number: only a body that was taken to its end, and rightly, is answered with it.
+  client.send('1\r\n \r\n'.repeat(100_000));
   // Each of these holds a blank line, and comes alone.
   for (let i = 0; i < 4_000; i++) {
     client.send('2\r\n\r\n\r\n');
     await sleep(1);
   }
-  client.send('0\r\n\r\n');
-  assert.deepEqual(brief(await client.answers(1)), [BAD]);
+  client.send('1\r\n7\r\n0\r\n\r\n');
+  assert.deepEqual(brief(await client.answers(1)), [[200, '7']]);
   const ms = cpuMs(pid);
   t.diagnostic(`${ms} ms of CPU`);
   // One that reads the body again for each packet takes some 4,000 ms.
@@ -308,7 +339,7 @@ test('after a 400 or a 413 it closes, and takes nothing that follows', { skip },
     [`GET /v1/health HTTP/1.1\r\nHost: a\r\na: ${'b'.repeat(16_384)}`, 400],
     [head('POST /echo HTTP/1.1', 'Host: a', `Content-Length: ${LIMIT + 1}`), 413],
     [`${head('POST /echo HTTP/1.1', 'Host: a', 'Transfer-Encoding: chunked')}${(LIMIT + 1).toString(16)}\r\n`, 413],
-    // One byte in each chunk, so that what is not finished is as long as it can be.
+    // One byte in each chunk, so that only all of them together are over the limit.
     [chunked(Array.from({ length: LIMIT + 1 }, () => 'x')), 413],
   ];
   await Promise.all(refused.map(async ([text, status]) => {
@@ -506,20 +537,6 @@ test(`${STREAMS} random byte streams: every answer is whole, and the server goes
 });
 
 // ---- Caddy
-
-/** The program that `CADDY` names, or the first `caddy` in PATH. */
-function caddy(): string | undefined {
-  return process.env.CADDY ?? process.env.PATH?.split(':').map((folder) => join(folder, 'caddy')).find((file) => existsSync(file));
-}
-
-async function freePort(): Promise<number> {
-  const server = createServer().listen(0, '127.0.0.1');
-  await once(server, 'listening');
-  const { port } = server.address() as AddressInfo;
-  server.close();
-  await once(server, 'close');
-  return port;
-}
 
 test('behind Caddy', { skip: skip || (caddy() ? false : 'there is no caddy in PATH or CADDY') }, async (t) => {
   const [server, theirs, port] = await Promise.all([serve(t), host(t), freePort()]);

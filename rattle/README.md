@@ -6,11 +6,11 @@ any of this yet. `core/` is a program of its own and shares nothing with it.
 
 | Path | What it is |
 |---|---|
-| `base/src/` | The shared modules. `json.rt` reads and writes JSON, `http/` reads and writes the heads and bodies of HTTP/1.1, and has a server, `sha256.rt` makes a digest, `door_message.rt` makes the text that the door signs, `lines.rt` splits a file of lines, and `store.rt` keeps files |
+| `base/src/` | The shared modules. `json.rt` reads and writes JSON, `http/` reads and writes the heads and bodies of HTTP/1.1, and has a server and a client, `sha256.rt` makes a digest, `door_message.rt` makes the text that the door signs, `lines.rt` splits a file of lines, and `store.rt` keeps files |
 | `base/specs/` | What the contracts mean. **To know what is promised, read these**, `Json.antt` for JSON, `Http.antt` for HTTP and `Lines.antt` for a file of lines. `Reading.antt`, and the last part of `Http.antt` and of `Lines.antt`, are only what private functions promise one another |
 | `base/proofs/` | Why it holds. Rattle checks these, so you need not. `Examples.antt` has worked examples |
 | `check/` | `base-check`, which answers questions about `base/` for the tests (`src/rattle-base/check.ts`) |
-| `serve/` | `base-serve`, a small service on 127.0.0.1, to test the server of `base/` (`src/rattle-base/server.test.ts`) |
+| `serve/` | `base-serve`, a small service on 127.0.0.1 and a caller, to test the server and the client of `base/` (`src/rattle-base/server.test.ts`, `client.test.ts`) |
 | `bin/` | The programs, and what they were built from: `built.json` has the fields of `core/bin/built.json`, but `program` has a hash for each program, by its name |
 | `build.sh` | Proves each program, checks that broken versions are refused, and writes `bin/` |
 
@@ -163,13 +163,15 @@ they do not say that there is none.
 
 ### What is left to the caller
 
-`http/server.rt` sees to all of these that concern a request, and leaves unknown methods to its handler.
+`http/server.rt` sees to all of these that concern a request, and leaves unknown methods to its handler. `http/client.rt` sees
+to those that concern a response.
 
 - To find the end of the head, the first CR LF CR LF, and to stop at 16,384 bytes without one.
 - `Host`: none, or more than one, is not refused. Node answers 400 for none in HTTP/1.1.
 - No body follows the head of a response to `HEAD`, or one with status 1xx, 204 or 304, whatever `length_of` says.
 - A response whose length is not said ends with its connection. A request whose length is not said has no body.
-- To read a body that comes in pieces with `Chunks`, which takes each byte once. `unchunk` starts at the first byte.
+- To read a body that comes in pieces with `Chunks`, which takes each byte once. `unchunk` starts at the first byte. After
+  `add` has said that the body ended, or has refused it, it must not be called again.
 
 `write_response` gives nothing for a status under 200 or over 599, or for a 204 or 304 with a body. It writes
 `Content-Length: 0` for a 204, which RFC 9110 asks a server not to send.
@@ -221,6 +223,72 @@ contract says that it can't.
 `GET /v1/health` gives `{"ok":true}`, `POST /echo` the JSON it was sent, a body that is not JSON 400 `{"error":"bad_request"}`,
 and anything else 404 `{"error":"not_found"}`. Unlike Express it takes a path only as it is written here, reads JSON whatever
 its `Content-Type`, and takes a number, a string, `true`, `false` or `null` alone.
+
+`base-serve call` and `base-serve sign` read one JSON object from their input, make one call with the client below, and write one
+JSON object. `serve/src/main.rt` says what is in them.
+
+## The client
+
+`call` in `http/client.rt` sends one request on a connection of its own, to an IP address or a Unix socket, and gives the answer.
+`sign_with` sends one message to a signer on a Unix socket and gives its signature. Both have one limit of time, `ms`, for all of
+it, the connecting too. Neither ever tries again. There is no TLS: a call that leaves the machine goes through a proxy on it, below.
+
+**What an error says.** Code that moves money has to treat the first two and the last three differently:
+
+| Error | What happened | Can the other side have acted? |
+|---|---|---|
+| `Connect` | There was no connection. A name in place of an IP address gives this too: nothing is looked up | No |
+| `NotSent` | No byte of the request was written: it can't be, as it was given, or the connection took none | No |
+| `NoAnswer` | All of the request was written, or a part, and the other side closed or was silent before the head was whole | **Yes** |
+| `Head` | What came is not the head of an answer, or has over 16,384 bytes with those passed over, or is a 101 | **Yes** |
+| `Body` | The body is cut short, late, malformed or over `limit`, or the head says its length in more than one way | **Yes** |
+
+**What Rattle checked:** the client does not panic, and is memory safe outside the two `unsafe` lines in `unix_socket`
+(`http/socket.rt`), where it is taken from the code that a descriptor is closed once. The head of the request is made by
+`write_request`, the length of the answer is judged by `length_of`, and chunks are joined by `Chunks::add`, so their contracts
+hold here too. That is all: **no contract says which error is given, that a limit of time is kept, or that nothing is sent twice.**
+
+**What is only tested** (`src/rattle-base/client.test.ts`, with `base-serve call` and `base-serve sign`): the bytes that are sent; the
+answers that are read, whole and a byte at a time; each error in the table, and that there was one connection; the limit of time;
+an answer that comes before the request was read, such as a 413; that a request signed through a signer passes `verifyDoorRequest`;
+Docker's `/version`; and the way out through Caddy 2.10.2.
+
+**What is not tested:** a `NotSent` from a connection that was made and then took no byte. In the tests each comes from a request that
+can't be written.
+
+- It writes `Host`, `Connection: close` and `Content-Length` itself. With one of these or `Transfer-Encoding` among the headers it
+  gives `NotSent` and connects to nobody.
+- If the request can't be written to its end, it looks for an answer in the time that is left, since a server may refuse a
+  large body before it has read it.
+- An answer from 100 to 199 is passed over, but for 101. After `HEAD`, 204 and 304 no body is read, whatever the head says.
+- The names of the answer's headers are in lower case, and the body is as it came. What follows the body is not looked at.
+- A signer's line has at most 1,024 bytes and one member, `signature`: `0x` and 130 hex digits in either case, given back as it
+  came. A signer that sent nothing is `NoAnswer`. Anything else, and anything that came with the line after its end, is `Body`.
+- Linux makes whoever connects to a Unix socket wait, without end, when too many wait already. Here that ends with `ms`.
+
+### What is left to the caller
+
+- **After `NoAnswer`, `Head` or `Body`, not to take it that nothing was done, and not to send it again** unless twice does no harm.
+  Find out first what became of it.
+- **Any status from 200 to 599 is an answer, also a 502 from a proxy, and that does not say that nothing was done.** Caddy gives the
+  same 502 when it could not connect and when the other side left after it had read the request.
+- An answer with no length ends where its connection does, so one that was cut short can look whole. Whether the answer says what
+  it has to say, such as whole JSON, is for the caller to see.
+- To follow a redirect, or not. To look at the status and at `Content-Type`.
+- To give a `limit` that it has the memory for, and an `ms`.
+- To check the signature if that matters: whose it is, and of what. After an error of `sign_with` but the first two there may be a
+  signature that the caller does not have.
+
+### The way out
+
+`deploy/egress/Caddyfile` is for a Caddy on the same machine that takes plain HTTP on three ports of 127.0.0.1 and passes it on over
+HTTPS: to the door, to the facilitator, and to the RPC. It says which variables it reads. Nothing runs it yet. What is tested: a
+certificate that the machine does not trust gives a 502 and the upstream is asked nothing; the upstream gets its own name as
+`Host`, and no `X-Forwarded-*` or `Via`; each call has a connection of its own and is made once; and when a call to the RPC fails,
+no part of its address or path is in what Caddy writes. The cost of that is that a 502 leaves no trace in its log.
+
+The tests bring their own authority in `SSL_CERT_FILE`, which Go reads in place of the machine's list. The file itself has no setting
+for it, and none that leaves the check out.
 
 ## Files
 
@@ -338,12 +406,13 @@ COPYFILE_DISABLE=1 tar --no-xattrs -cf - --exclude bin rattle | ssh root@<server
 scp 'root@<server>:/root/charter-rattle/rattle/bin/*' rattle/bin/
 ```
 
-The tests in `src/rattle-base/` need three things there, or some of them skip: a user that is not root, since root may read
-everything; a tmpfs of 64 KiB, in `RATTLE_SMALL_DISK`; and Caddy 2.10.2, in `CADDY`. From a copy of the repo with its
+The tests in `src/rattle-base/` need four things there, or some of them skip: a user that is not root, since root may read
+everything; a tmpfs of 64 KiB, in `RATTLE_SMALL_DISK`; Caddy 2.10.2, in `CADDY`; and Docker's socket,
+which one test asks for `/version` and nothing else. From a copy of the repo with its
 `node_modules` for Linux, all of it readable by that user:
 
 ```sh
-docker run --rm --init --user 1000:1000 --cpus 6 --memory 6g -v "$PWD:/w:ro" -w /w -v <folder>/caddy:/caddy:ro \
+docker run --rm --init --user 1000:1000 --group-add "$(stat -c %g /var/run/docker.sock)" -v /var/run/docker.sock:/var/run/docker.sock --cpus 6 --memory 6g -v "$PWD:/w:ro" -w /w -v <folder>/caddy:/caddy:ro \
   -e CADDY=/caddy -e HOME=/tmp -e RATTLE_SMALL_DISK=/small --tmpfs /small:size=64k,mode=1777 \
   node:22 node --test --import tsx 'src/rattle-base/*.test.ts'
 ```

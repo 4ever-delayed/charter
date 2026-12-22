@@ -4,17 +4,17 @@
 //! what follows cannot be trusted to start another. No contract speaks of any of this: that it does not panic, if its
 //! handler never does, is proved, and what it answers, and when, is tested.
 
-use std::io::{self, ErrorKind, Read, Write};
+use std::io;
 use std::marker::Unconditional;
-use std::mem;
 use std::net::{Shutdown, TcpListener, TcpStream};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::thread::{self, Builder};
 use std::time::{Duration, Instant};
 
-use super::body::{BodyBad, Chunks, Length, length_of};
+use super::body::{BodyBad, Length, length_of};
 use super::head::{LONGEST, Request, cut, is_called, read_request, trim, write_response};
+use super::socket::{Stop, after, read_some, take, take_chunks, take_head, write_by};
 use crate::base::json::{self, Json};
 
 /// The stack of a connection's thread. The handler runs on it.
@@ -57,6 +57,8 @@ impl Limits {
 #[derive(Drop)]
 pub struct Answer {
     pub status: u16,
+    /// As a handler gives them to the server. In what `call` of the client gives, they are as they came.
+    ///
     /// A name may come twice. `Content-Length` and `Connection` are for the server to say: with the first the answer is
     /// replaced by a 500, as with any header that `write_response` refuses, and the second is left out.
     pub headers: Vec<(String, String)>,
@@ -87,6 +89,16 @@ enum Bad {
     Gone,
     Request,
     TooLarge,
+}
+
+impl From<Stop> for Bad {
+    fn from(stop: Stop) -> Bad {
+        match stop {
+            Stop::End | Stop::Gone => Bad::Gone,
+            Stop::Endless => Bad::Request,
+            Stop::Body(bad) => refused(bad),
+        }
+    }
 }
 
 /// Answers every request with what `handler` makes of it and its body. It does not return: when `accept` fails it waits
@@ -198,22 +210,12 @@ where
 /// Takes the head of the next request from `buffer`, and from the connection until it is whole.
 #[unconfined]
 fn read_head(stream: &TcpStream, buffer: &mut Vec<u8>, until: Instant) -> Result<Request, Bad> {
-    let mut looked = 0;
-    loop {
-        if let Some(end) = blank_line(buffer.as_slice(), looked) {
-            let head = take(buffer, end);
-            let Ok(request) = read_request(head.as_slice()) else { return Err(Bad::Request); };
-            if !has_host(&request) {
-                return Err(Bad::Request);
-            }
-            return Ok(request);
-        }
-        if buffer.len() >= LONGEST {
-            return Err(Bad::Request);
-        }
-        looked = buffer.len().saturating_sub(3);
-        read_some(stream, buffer, until)?;
+    let head = take_head(stream, buffer, LONGEST, until)?;
+    let Ok(request) = read_request(head.as_slice()) else { return Err(Bad::Request); };
+    if !has_host(&request) {
+        return Err(Bad::Request);
     }
+    Ok(request)
 }
 
 /// Whether it names one host. HTTP/1.0 need not name any.
@@ -241,30 +243,15 @@ fn read_body(stream: &TcpStream, buffer: &mut Vec<u8>, request: &Request, limits
     let until = after(limits.body_ms)?;
     // A client that has sent some of the body does not wait to be asked for it.
     if buffer.len() == 0 && !request.is_old && says(request.headers.as_slice(), b"expect", b"100-continue") {
-        write_by(stream, b"HTTP/1.1 100 Continue\r\n\r\n", until)?;
+        write(stream, b"HTTP/1.1 100 Continue\r\n\r\n", until)?;
     }
-    let Length::Fixed(count) = length else { return read_chunks(stream, buffer, limits.body, until); };
+    let Length::Fixed(count) = length else {
+        return Ok(take_chunks(stream, buffer, limits.body, until)?);
+    };
     while buffer.len() < count {
         read_some(stream, buffer, until)?;
     }
     Ok(take(buffer, count))
-}
-
-/// Takes a body in chunks. Each byte leaves the buffer once, so what is read again is at most the start of a line.
-#[unconfined]
-fn read_chunks(stream: &TcpStream, buffer: &mut Vec<u8>, limit: usize, until: Instant) -> Result<Vec<u8>, Bad> {
-    let mut chunks = Chunks::new(limit);
-    loop {
-        let (used, is_whole) = match chunks.add(buffer.as_slice()) {
-            Ok(it) => it,
-            Err(bad) => return Err(refused(bad)),
-        };
-        let _ = take(buffer, used);
-        if is_whole {
-            return Ok(chunks.body);
-        }
-        read_some(stream, buffer, until)?;
-    }
 }
 
 fn refused(bad: BodyBad) -> Bad {
@@ -272,25 +259,6 @@ fn refused(bad: BodyBad) -> Bad {
         BodyBad::TooLong => Bad::TooLarge,
         BodyBad::Conflict | BodyBad::Syntax => Bad::Request,
     }
-}
-
-/// Where the first blank line ends that starts at `from` or later, with the end of the line before it.
-fn blank_line(bytes: &[u8], from: usize) -> Option<usize> {
-    let mut i = from;
-    while i < bytes.len() && bytes.len() - i >= 4 {
-        if bytes[i] == b'\r' && bytes[i + 1] == b'\n' && bytes[i + 2] == b'\r' && bytes[i + 3] == b'\n' {
-            return Some(i + 4);
-        }
-        i += 1;
-    }
-    None
-}
-
-/// The first `count` bytes, which leave the buffer. All of them if there are fewer.
-fn take(buffer: &mut Vec<u8>, count: usize) -> Vec<u8> {
-    let count = if count < buffer.len() { count } else { buffer.len() };
-    let rest = buffer.split_off(count);
-    mem::replace(buffer, rest)
 }
 
 /// Whether a header of this name has this option, among those that a comma parts. Both are in lower case.
@@ -350,10 +318,19 @@ fn send_last(stream: &TcpStream, answer: &Answer, is_head: bool, ms: u64) -> Res
 fn send(stream: &TcpStream, answer: &Answer, is_head: bool, closes: bool, ms: u64) -> Result<(), Bad> {
     let until = after(ms)?;
     if let Some(bytes) = written(answer, is_head, closes) {
-        return write_by(stream, bytes.as_slice(), until);
+        return write(stream, bytes.as_slice(), until);
     }
     let Some(bytes) = written(&Answer::error(500, "internal"), is_head, closes) else { return Err(Bad::Gone); };
-    write_by(stream, bytes.as_slice(), until)
+    write(stream, bytes.as_slice(), until)
+}
+
+/// Writes all the bytes. `Gone` if the client left, or did not take them by then.
+#[unconfined]
+fn write(stream: &TcpStream, bytes: &[u8], until: Instant) -> Result<(), Bad> {
+    match write_by(stream, bytes, until) {
+        Ok(()) => Ok(()),
+        Err(_) => Err(Bad::Gone),
+    }
 }
 
 /// The bytes of an answer. None if `write_response` refuses its status or a header.
@@ -372,71 +349,4 @@ fn written(answer: &Answer, is_head: bool, closes: bool) -> Option<Vec<u8>> {
         out.extend_from_slice(answer.body.as_slice());
     }
     Some(out)
-}
-
-// ---- The socket
-
-/// The time that is `ms` from now.
-#[unconfined]
-fn after(ms: u64) -> Result<Instant, Bad> {
-    let Ok(now) = Instant::try_now() else { return Err(Bad::Gone); };
-    match now.checked_add(Duration::from_millis(ms)) {
-        Some(it) => Ok(it),
-        None => Err(Bad::Gone),
-    }
-}
-
-/// How long it is until then, for a timeout of the socket, which can't be 0. `Gone` once the time has come.
-#[unconfined]
-fn left(until: Instant) -> Result<Duration, Bad> {
-    let Ok(now) = Instant::try_now() else { return Err(Bad::Gone); };
-    let left = until.saturating_duration_since(now);
-    if left.is_zero() {
-        return Err(Bad::Gone);
-    }
-    let least = Duration::from_millis(1);
-    Ok(if left < least { least } else { left })
-}
-
-/// Adds what comes next to `buffer`, at least one byte. `Gone` if there is no more, or not by then.
-#[unconfined]
-fn read_some(mut stream: &TcpStream, buffer: &mut Vec<u8>, until: Instant) -> Result<(), Bad> {
-    let mut room = [0; 8192];
-    loop {
-        if stream.set_read_timeout(Some(left(until)?)).is_err() {
-            return Err(Bad::Gone);
-        }
-        match stream.read(&mut room) {
-            Ok(0) => return Err(Bad::Gone),
-            Ok(count) => {
-                buffer.extend_from_slice(room.split_at(count).0);
-                return Ok(());
-            }
-            Err(error) if !is_passing(&error) => return Err(Bad::Gone),
-            Err(_) => {}
-        }
-    }
-}
-
-/// Writes all the bytes. `Gone` if the client left, or did not take them by then.
-#[unconfined]
-fn write_by(mut stream: &TcpStream, bytes: &[u8], until: Instant) -> Result<(), Bad> {
-    let mut rest = bytes;
-    while rest.len() > 0 {
-        if stream.set_write_timeout(Some(left(until)?)).is_err() {
-            return Err(Bad::Gone);
-        }
-        match stream.write(rest) {
-            Ok(0) => return Err(Bad::Gone),
-            Ok(count) => rest = rest.split_at(count).1,
-            Err(error) if !is_passing(&error) => return Err(Bad::Gone),
-            Err(_) => {}
-        }
-    }
-    Ok(())
-}
-
-/// Whether the call may be made again: a signal ended it, or its timeout did, and then the time that is left says more.
-fn is_passing(error: &io::Error) -> bool {
-    matches!(error.kind(), ErrorKind::Interrupted | ErrorKind::WouldBlock)
 }

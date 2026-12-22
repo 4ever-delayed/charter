@@ -3,7 +3,7 @@
 /// The text that the door signs for each request to a host.
 pub mod door_message;
 
-/// HTTP/1.1: the heads and bodies of its messages, and a server.
+/// HTTP/1.1: the heads and bodies of its messages, a server, and a client.
 pub mod http;
 
 /// JSON: reading it, and writing it, nearly as `JSON.stringify` does.

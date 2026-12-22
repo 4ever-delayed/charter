@@ -4,6 +4,7 @@ import { once } from 'node:events';
 import { METHODS, createServer, get as fetch, type IncomingMessage } from 'node:http';
 import { connect, createServer as listen, type AddressInfo } from 'node:net';
 import { coreRunsHere, seeded } from '../door/test-core.js';
+import { BAD_CHUNKS } from './bad-chunks.js';
 import { ask } from './check.js';
 
 const skip = coreRunsHere();
@@ -521,44 +522,7 @@ test('a chunk size over the limit is refused before its bytes arrive', { skip },
 });
 
 test('chunks in another form are refused, and so are extensions and trailers without end', { skip }, async () => {
-  const x = (n: number): string => 'x'.repeat(n);
-  const refusals: Array<[sent: string, name: string | null]> = [
-    ['x', 'Syntax'],
-    ['\r\n', 'Syntax'],
-    [' 5\r\n', 'Syntax'],
-    ['+5\r\n', 'Syntax'],
-    ['-5\r\n', 'Syntax'],
-    ['0x5\r\n', 'Syntax'],
-    ['5 \r\n', 'Syntax'],
-    ['5\nhello\r\n0\r\n\r\n', 'Syntax'],
-    ['5\r\nhello0\r\n\r\n', 'Syntax'],
-    ['5\r\nhello\n\n', 'Syntax'],
-    ['5\r\nhello!\r\n0\r\n\r\n', 'Syntax'],
-    ['0;\r\n\r\n', 'Syntax'],
-    ['0;=b\r\n\r\n', 'Syntax'],
-    ['0;a=\r\n\r\n', 'Syntax'],
-    ['0;a=b=c\r\n\r\n', 'Syntax'],
-    ['0;a\nb\r\n\r\n', 'Syntax'],
-    ['0;a\0\r\n\r\n', 'Syntax'],
-    ['0\r\na\r\n\r\n', 'Syntax'],
-    ['0\r\n a: b\r\n\r\n', 'Syntax'],
-    ['0\r\na: b\nc: d\r\n\r\n', 'Syntax'],
-    ['0\r\nContent-Length: 5\r\n\r\n', 'Conflict'],
-    ['0\r\ntransfer-encoding: chunked\r\n\r\n', 'Conflict'],
-    // 8192 bytes for all of them together, each trailer with its CR LF.
-    [`1;${x(8_191)}\r`, null],
-    [`1;${x(8_192)}`, null],
-    [`1;${x(8_193)}`, 'TooLong'],
-    [`1;${x(8_192)}\r\n`, 'TooLong'],
-    [`1;${x(4_095)}\r\na\r\n1;${x(4_095)}\r\n`, null],
-    [`1;${x(4_095)}\r\na\r\n1;${x(4_096)}\r\n`, 'TooLong'],
-    [`0\r\na:${x(8_188)}\r\n`, null],
-    [`0\r\na:${x(8_189)}\r\n`, 'TooLong'],
-    [`0\r\n${'a:\r\n'.repeat(2_048)}`, null],
-    [`0\r\n${'a:\r\n'.repeat(2_049)}`, 'TooLong'],
-    [`0\r\n${x(8_194)}`, 'TooLong'],
-  ];
-  assert.deepEqual(await unchunks(refusals.map(([sent]) => [sent, 100])), refusals.map(([, name]) => name));
+  assert.deepEqual(await unchunks(BAD_CHUNKS.map(([sent]) => [sent, 100])), BAD_CHUNKS.map(([, name]) => name));
 });
 
 /** The same for a body in chunks, which is read as node:http would up to the first thing that Rattle does not take. */
