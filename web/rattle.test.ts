@@ -54,10 +54,10 @@ test('a proved row names its setting, and says whose commit is shown', () => {
   assert.match(html, /commit of the Rattle compiler that built the program/);
 });
 
-test('the page says near its top that a listed rule is not necessarily switched on, and does not promise a check on every row', () => {
+test('the page says near its top where the checked rules are switched on, and that a check decides only while its setting is on, and does not promise a check on every row', () => {
   const page = read('./rattle.html');
   const top = page.slice(0, page.indexOf('<!--checks-->'));
-  assert.match(top, /not necessarily switched on/);
+  assert.match(top, /switched on in Charter's own door, grant fund, allowance biller and hosts\..*decides only while that setting is on.*someone else chooses for itself/);
   assert.doesNotMatch(top, /what the check says/);
   assert.doesNotMatch(top, /Anthropic/);
 });
