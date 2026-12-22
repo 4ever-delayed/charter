@@ -1641,6 +1641,10 @@ any other.
 
 ## Publishing the /rattle page
 
+**Published 2026-12-22**, on the owner's yes, with the link in `web/index.html` and the line in `web/llms.txt`. Its intro says that every
+checked rule is switched on in Charter's own services: turn one off or back to shadow for more than a short while, and change that
+sentence too. The steps below are how it was done.
+
 The page (`web/rattle.html`, its rows in `docs/rattle-checks.json`) is built into every door image and served by none until it is
 published: without `CHARTER_RATTLE_PAGE=on` the door answers 404 for `/rattle`, its files and `/v1/rattle-checks`, and nothing links
 to it. Merging or deploying does not publish it.
