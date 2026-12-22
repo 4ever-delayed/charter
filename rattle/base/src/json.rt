@@ -37,7 +37,7 @@ pub enum Bad {
     Syntax,
     /// More than 64 arrays and objects are open at once.
     Depth,
-    /// A string is not UTF-8.
+    /// A string is not UTF-8, or a `\u` escape in it is half of a surrogate pair, alone.
     Utf8,
     /// Something other than space follows the value.
     Trailing,
@@ -45,7 +45,8 @@ pub enum Bad {
 
 // ---- Reading
 
-/// The value that a text holds, with nothing but space around it.
+/// The value that a text holds, with nothing but space around it. There is no limit on the length of the
+/// text, and what is read of it takes memory in proportion, so the caller has to limit it.
 pub fn read(text: &[u8]) -> Result<Json, Bad>
     ensures round_trip { (v : types.base-json-Json) → json.WellFormed v → text.now ≡ json.written v → result ≡ Ok v }
     ensures reads_well_formed { (v : types.base-json-Json) → result ≡ Ok v → json.WellFormed v }
@@ -263,10 +264,10 @@ fn code<'a>(text: &'a [u8], bytes: &mut Vec<u8>) -> Result<&'a [u8], Bad>
     if high < 0xd800 || high > 0xdbff {
         return character(high, rest, bytes);
     }
-    let rest = word(rest, b"\\u")?;
+    let Ok(rest) = word(rest, b"\\u") else { return Err(Bad::Utf8); };
     let (low, rest) = hex(rest)?;
     if low < 0xdc00 || low > 0xdfff {
-        return Err(Bad::Syntax);
+        return Err(Bad::Utf8);
     }
     character(0x10000 + (high - 0xd800) * 0x400 + (low - 0xdc00), rest, bytes)
 }
@@ -275,7 +276,7 @@ fn code<'a>(text: &'a [u8], bytes: &mut Vec<u8>) -> Result<&'a [u8], Bad>
 fn character<'a>(n: u32, rest: &'a [u8], bytes: &mut Vec<u8>) -> Result<&'a [u8], Bad>
     ensures { n < 128 → (result ≡ Ok rest) × (bytes.new ≡ bytes.old ++ [ n ]) }
 {
-    let Some(c) = char::from_u32(n) else { return Err(Bad::Syntax); };
+    let Some(c) = char::from_u32(n) else { return Err(Bad::Utf8); };
     let mut one = String::new();
     one.push(c);
     bytes.extend_from_slice(one.as_bytes());
@@ -454,7 +455,10 @@ fn whole(text: &[u8]) -> Option<i64>
 
 // ---- Writing
 
-/// Adds the text of a value, as `JSON.stringify` writes it: no space, and in a string only the escapes that it needs.
+/// Adds the text of a value, as `JSON.stringify` writes it: no space, and in a string only the escapes that it needs. But
+/// a `Raw` number keeps its text, and an object keeps every member in its order, also when a key comes twice.
+///
+/// `writes`, with `round_trip` of `read`, gives read(write(v)) = Ok(v) for each well-formed v.
 pub fn write(v: &Json, out: &mut Vec<u8>)
     ensures writes { out.new ≡ out.old ++ json.written v.now }
     ensures one_line { json.Values v.now → json.IsLine (json.written v.now) }

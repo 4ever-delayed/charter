@@ -18,7 +18,10 @@ from RattleGenerated.Prelude use
     ◌%◌, ◌&&◌, ◌++◌, ◌+◌, ◌-◌, ◌-ℤ◌, ◌/◌, ◌^◌, ◌||◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌≤ℤ◌
 from text.TextBytes use bytes
 
--- ---- How a value is written, as `JSON.stringify` does it
+-- ---- How a value is written
+--
+-- As `JSON.stringify` does it, but a `Raw` number keeps its text, and an object keeps every member in its order, also
+-- when a key comes twice.
 
 -- 0 to 9, then a to f.
 abbrev pub hex_digit : ℕ → ℕ

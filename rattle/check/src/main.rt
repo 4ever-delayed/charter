@@ -1,6 +1,12 @@
-//! base-check: reads one JSON value from its input and writes it back as `JSON.stringify` would. It answers only for
-//! rattle/base, which the tests ask through it. It exits with 1 when the input is refused, and 2 when it can't be read or
-//! written.
+//! base-check: answers questions about rattle/base, one after another, so that a test can compare it with JavaScript on
+//! the same bytes (src/rattle-base/check.ts). Nothing else uses it.
+//!
+//! A question is one byte that names an operation, a length as 4 bytes, the lowest first, and that many bytes. An answer
+//! is one byte, 0 for ok and 1 for refused, a length the same way, and the bytes: of a refusal they are its name. The
+//! operations are in `answer`, and any other is refused as `op`.
+//!
+//! It exits with 0 when its input ends after a question, and with 2 when a length is over `LONGEST`, when the input ends
+//! inside a question, or when it can't be read or written. No contract speaks of any of this.
 
 #![targets("x86_64-linux")]
 #![never_panics]
@@ -9,29 +15,53 @@ use std::io::{self, Errno};
 
 mod base;
 
-use base::json;
+use base::json::{self, Bad};
 
 const INPUT: u32 = 0;
 const OUTPUT: u32 = 1;
 
-/// The most bytes of input.
-const LONGEST: usize = 65536;
+/// The most bytes that one question may bring: 4 MiB.
+const LONGEST: usize = 4194304;
 
-/// The whole input, or None when it is longer than `LONGEST`.
-#[unconfined]
-fn take_all() -> Result<Option<Vec<u8>>, Errno> {
-    let mut buffer = [0; 4096];
-    let mut text: Vec<u8> = Vec::new();
-    loop {
-        let count = io::read(INPUT, &mut buffer)?;
-        if count == 0 {
-            return Ok(Some(text));
-        }
-        if text.len() + count > LONGEST {
-            return Ok(None);
-        }
-        text.extend_from_slice(buffer.split_at(count).0);
+/// What an operation makes of its bytes, or the name of its refusal.
+fn answer(operation: u8, bytes: &[u8]) -> Result<Vec<u8>, &'static str> {
+    match operation {
+        b'j' => rewrite(bytes),
+        _ => Err("op"),
     }
+}
+
+/// Reads JSON and writes it back.
+fn rewrite(text: &[u8]) -> Result<Vec<u8>, &'static str> {
+    match json::read(text) {
+        Ok(v) => {
+            let mut out: Vec<u8> = Vec::new();
+            json::write(&v, &mut out);
+            Ok(out)
+        }
+        Err(Bad::Syntax) => Err("Syntax"),
+        Err(Bad::Depth) => Err("Depth"),
+        Err(Bad::Utf8) => Err("Utf8"),
+        Err(Bad::Trailing) => Err("Trailing"),
+    }
+}
+
+/// The next `count` bytes of input, or fewer when it ends first. Memory is taken as they come.
+#[unconfined]
+fn take(count: usize) -> Result<Vec<u8>, Errno> {
+    let mut buffer = [0; 4096];
+    let mut bytes: Vec<u8> = Vec::new();
+    let mut left = count;
+    while left > 0 {
+        let most = if left < 4096 { left } else { 4096 };
+        let came = io::read(INPUT, buffer.split_at_mut(most).0)?;
+        if came == 0 {
+            return Ok(bytes);
+        }
+        bytes.extend_from_slice(buffer.split_at(came).0);
+        left -= came;
+    }
+    Ok(bytes)
 }
 
 /// A write may take only some of the bytes.
@@ -44,15 +74,39 @@ fn write_all(mut bytes: &[u8]) -> Result<(), Errno> {
     Ok(())
 }
 
+/// Writes one answer, in one piece, and says whether that could be done.
+#[unconfined]
+fn reply(status: u8, bytes: &[u8]) -> bool {
+    let Ok(length) = u32::try_from(bytes.len()) else { return false; };
+    let mut out: Vec<u8> = Vec::new();
+    out.push(status);
+    out.extend_from_slice(&length.to_le_bytes());
+    out.extend_from_slice(bytes);
+    write_all(out.as_slice()).is_ok()
+}
+
 #[unconfined]
 fn main() -> u8 {
-    let Ok(taken) = take_all() else { return 2; };
-    let Some(text) = taken else { return 1; };
-    let Ok(v) = json::read(text.as_slice()) else { return 1; };
-    let mut out: Vec<u8> = Vec::new();
-    json::write(&v, &mut out);
-    match write_all(out.as_slice()) {
-        Ok(()) => 0,
-        Err(_) => 2,
+    loop {
+        let Ok(head) = take(5) else { return 2; };
+        if head.len() == 0 {
+            return 0;
+        }
+        let &[operation, a, b, c, d] = head.as_slice() else { return 2; };
+        let length = u32::from_le_bytes([a, b, c, d]) as usize;
+        if length > LONGEST {
+            return 2;
+        }
+        let Ok(bytes) = take(length) else { return 2; };
+        if bytes.len() < length {
+            return 2;
+        }
+        let sent = match answer(operation, bytes.as_slice()) {
+            Ok(out) => reply(0, out.as_slice()),
+            Err(name) => reply(1, name.as_bytes()),
+        };
+        if !sent {
+            return 2;
+        }
     }
 }

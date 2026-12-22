@@ -106,6 +106,14 @@ integer_is_number (pos zero) = refl
 integer_is_number (pos (suc n)) = ap may_end (digits_are_whole Start tt (suc n) (suc n) omega omega)
 integer_is_number (negsuc n) = ap may_end (digits_are_whole Minus tt (suc n) (suc n) omega omega)
 
+-- Its text ends in its whole part, so it is not that of a number with a `.`.
+pub integer_has_no_point : (n : ℤ) → steps Start (of_integer n) ≢ Some Fraction
+integer_has_no_point (pos zero) is = absurd (cc only is)
+integer_has_no_point (pos (suc n)) is =
+    absurd (cc only (is, digits_are_whole Start tt (suc n) (suc n) omega omega))
+integer_has_no_point (negsuc n) is =
+    absurd (cc only (is, digits_are_whole Minus tt (suc n) (suc n) omega omega))
+
 pub numeric_is_number : (v : Json) → IsNumeric v → is_number (written v) ≡ true
 numeric_is_number Null never = absurd never
 numeric_is_number (Truth _) never = absurd never

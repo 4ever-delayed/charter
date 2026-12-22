@@ -28,7 +28,7 @@ from Rattle.job.crate.needs use
     base-json-read-returns-then-len-gt0-clause-round_trip-goal, base-json-read-returns-clause-round_trip-goal,
     base-json-word-returns-then-not-starts_with-goal, base-json-word-returns-goal,
     base-json-code-returns-in_err-high-goal, base-json-code-returns-then-high-gt56319-goal,
-    base-json-code-returns-in_err-rest-goal, base-json-code-returns-in_err-low-goal,
+    base-json-code-returns-else-word-goal, base-json-code-returns-in_err-low-goal,
     base-json-code-returns-then-low-gt57343-goal, base-json-code-returns-goal,
     base-json-character-returns-else-from_u32-goal, base-json-character-returns-goal,
     base-json-number-split_at-front-requires-goal, base-json-number-returns-then-not-is_number-clause-reads-goal,
@@ -628,8 +628,8 @@ base-json-code-returns-then-high-gt56319 known byte tail few is =
     let same : byte / 16 * 16 + byte % 16 ≡ byte = omega in
     grind only (few, same, read, known.in_ok-high.is, known.character.ensures.value)
 
-pub base-json-code-returns-in_err-rest {𝓁} : base-json-code-returns-in_err-rest-goal {𝓁}
-base-json-code-returns-in_err-rest known byte tail few is =
+pub base-json-code-returns-else-word {𝓁} : base-json-code-returns-else-word-goal {𝓁}
+base-json-code-returns-else-word known byte tail few is =
     let read = known.hex-high.ensures.reads 0 0 (byte / 16) (byte % 16) tail omega omega omega omega is in
     let same : byte / 16 * 16 + byte % 16 ≡ byte = omega in
     grind only (few, same, read, known.in_ok-high.is, known.if-high-lt55296.is)

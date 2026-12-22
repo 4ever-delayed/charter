@@ -1,13 +1,15 @@
 -- Worked examples, so that a slip in what specs/Json.antt says shows here.
 
-from Rattle.job.specs.Base.Json use WellFormed, written
+from Rattle.job.crate.proofs.Base.Numbers use integer_has_no_point
+from Rattle.job.specs.Base.Json use WellFormed, steps, written
 from Rattle.job.types use
-    Arr, Int, Null, Obj, Raw, Str, Bool as Truth, base-json-Json as Json,
+    Arr, Int, Null, Obj, Raw, Start, Str, Bool as Truth, base-json-Json as Json,
     base-json-Json-Obj-pair-list-cons as Members-cons,
     base-json-Json-Obj-pair-list-nil as Members-nil, base-json-Json-Obj-pair-make as Member-make,
     base-json-Json-list-cons as Items-cons, base-json-Json-list-nil as Items-nil
 from RattleGenerated.Prelude use [], inl, pos, refl, true, ◌∷◌, ◌≡◌
 from RattleIntegers.Integer use negsuc
+from std.Path use ap, sym
 from text.TextBytes use bytes
 
 -- A key that comes twice, an escape of each length, and a number that `Int` does not cover.
@@ -27,3 +29,11 @@ some_value = Arr (Items-cons (Int (pos 9007199254740991)) (Items-cons (Str (10 �
 
 it_is_well_formed : WellFormed some_value
 it_is_well_formed = (omega, ((omega, omega), ((10 ∷ [], (inl omega, tt), refl), tt)))
+
+-- And one with a number that keeps its text, inside an object.
+abbrev some_object : Json
+some_object = Obj (Members-cons (Member-make (bytes "a") (Raw (bytes "1.50"))) Members-nil)
+
+it_is_well_formed_too : WellFormed some_object
+it_is_well_formed_too =
+    (omega, (((97 ∷ [], (inl omega, tt), refl), (refl, λ n _ is. integer_has_no_point n (sym (ap (steps Start) is)))), tt))

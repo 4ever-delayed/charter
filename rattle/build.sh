@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Proves each program of this folder, and checks that broken versions of what they share are refused. Run it on the
-# Rattle server, from a copy of the repo:
+# Proves each program of this folder, checks that broken versions of what they share are refused, and writes bin/. Run it
+# on the Rattle server, from a copy of the repo (README.md):
 #
 #   rattle/build.sh
 #
@@ -17,8 +17,8 @@
 set -euo pipefail
 cd "$(dirname "$0")"
 
-# The compiler that is allowed to build this, from Rattle 3237c1496bb7566637d2bacf51c67d8c984d4e56. It is the one of
-# core/build.sh: move both together.
+# The compiler that is allowed to build this. It is the one of core/build.sh: move both together.
+RATTLE=3237c1496bb7566637d2bacf51c67d8c984d4e56
 COMPILER=f33002fbf311d44a0c1d4df229dbcbed5bdb06e401a992fb12f615fdc35747e0
 image=${CHARTER_RATTLE_IMAGE:-charter-job-rattle}
 
@@ -49,7 +49,8 @@ lay_out() {
 prove() {
   mkdir -p "$work/$1"
   chmod 777 "$work/$1"
-  docker run --rm --name "charter-rattle-$1" --network none --memory 4g --cpus 3 \
+  # Named after the work folder, so that two builds at once do not meet.
+  docker run --rm --name "charter-rattle-${work##*.}-$1" --network none --memory 4g --cpus 3 \
     -v "$2:/crate:ro" -v "$work/$1:/out" --entrypoint python3 "$image" \
     /opt/rattle/driver /crate prove /out >"$work/$1.log" 2>&1
 }
@@ -100,9 +101,11 @@ finish() { while [ "$running" -gt 0 ]; do wait -n; running=$((running - 1)); don
 
 goals() { echo "error: \`$1\` has goals that its tactic doesn't prove"; }
 
+programs=()
 for program in check serve; do
-  if [ -d "$program" ]; then as_many twice "$program"; fi
+  if [ -d "$program" ]; then programs+=("$program"); fi
 done
+for program in "${programs[@]}"; do as_many twice "$program"; done
 finish
 
 # An edit that changes nothing still proves, so the ones below are refused for what they change.
@@ -123,3 +126,22 @@ too_large='`positive_part n` = `9007199254740992`'
 as_many refused sixty-five-deep check "$empty_array" src/base/json.rt 'pub const DEPTH: usize = 64;' 'pub const DEPTH: usize = 65;'
 as_many refused two-to-the-53 check "$too_large" src/base/json.rt 'const LARGEST: i64 = 9007199254740991;' 'const LARGEST: i64 = 9007199254740992;'
 finish
+
+rm -rf bin
+mkdir bin
+hashes=
+for program in "${programs[@]}"; do
+  install -m 755 "$work/$program/program" "bin/base-$program"
+  hashes+="${hashes:+, }\"base-$program\": \"$(sha256sum "bin/base-$program" | cut -d' ' -f1)\""
+done
+# src/rattle-base/built.test.ts checks this file against the source and the programs. The fields are those of
+# core/bin/built.json, but `program` has a hash for each program, by its name.
+cat >bin/built.json <<JSON
+{
+  "rattle": "$RATTLE",
+  "compiler": "$compiler",
+  "source": "$(find . -type f -not -path './bin/*' -not -path ./README.md | LC_ALL=C sort | xargs sha256sum | sha256sum | cut -d' ' -f1)",
+  "program": { $hashes }
+}
+JSON
+cat bin/built.json
