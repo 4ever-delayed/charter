@@ -1320,7 +1320,8 @@ const UNFIT: Record<string, { program: string; args?: string[] }> = {
   dies: nodeProgram('process.exit(3)'),
   'dies when asked': nodeProgram("process.stdin.once('data', () => process.exit(3))"),
   silent: nodeProgram("process.stdin.on('data', () => {})"),
-  slow: nodeProgram(`const say = process.stdout.write.bind(process.stdout); process.stdout.write = (t) => setTimeout(() => say(t), 1500); ${FAKE_CORE}`),
+  // Far past `answerMs`: a right answer that came while the test itself was busy is read, not called late (CoreClient.put).
+  slow: nodeProgram(`const say = process.stdout.write.bind(process.stdout); process.stdout.write = (t) => setTimeout(() => say(t), 10_000); ${FAKE_CORE}`),
   nonsense: nodeProgram("process.stdin.on('data', () => process.stdout.write('hello\\n'))"),
   endless: nodeProgram("process.stdin.on('data', () => process.stdout.write('x'.repeat(100000)))"),
   'refuses everything': nodeProgram("process.stdin.on('data', (d) => { for (const l of String(d).trim().split('\\n')) process.stdout.write('1 ' + l.split(' ')[1] + ' no too_big\\n') })"),
