@@ -1190,8 +1190,9 @@ for such a home: check a claim like that by hand.
 ## charter-core in shadow
 
 `charter-core` (`core/README.md`) says what the door may sign for one tick. With `CHARTER_CORE=shadow` the door asks it before
-every voucher, does not wait, and uses its own answer.
-**On since 2026-12-21 11:00Z**; the seven days end 2026-12-28 11:00Z at the earliest. Rollback image: `charter-door:pre-20261221-precore`.
+every voucher, does not wait, and uses its own answer. No setting is in shadow today: all are on ("charter-core in charge", below).
+Shadow is there to step back to when a rule in charge misbehaves, and to compare a new rule with live traffic if that is wanted. It
+is not a step a rule must take: the owner's choice (2026-12-21) is to test offline and then turn it on.
 
 **Turning it on.** Deploy a door image that has `/app/core/bin/charter-core`, add `CHARTER_CORE=shadow` to `door.env`, recreate `charter-door`. The
 first line of `data/core-shadow.jsonl` says `"kind":"start"` with the program's sha256: compare it with `core/bin/built.json`.
@@ -1203,13 +1204,13 @@ first line of `data/core-shadow.jsonl` says `"kind":"start"` with the program's 
 jq -r 'if .kind == "answer" then "answer same=\(.same)" elif .kind == "no_answer" then "no_answer \(.why)" elif .kind == "summary" then "summary wrong=\(.different + .otherVoucher + .unanswered + .lost > 0)" else .kind end' data/core-shadow.jsonl | sort | uniq -c
 ```
 
-- `same=false`: the two disagree. `other_voucher`: the door signed a number other than its own rule gave. Stop the count of seven days
-  until each is explained.
+- `same=false`: the two disagree. `other_voucher`: the door signed a number other than its own rule gave. Explain each
+  before the setting goes on.
 - `summary wrong=true`: one of the hour's totals is not 0. `lost` counts lines that did not reach this file: look in the door's log.
 - `no_answer`: the program was down, late (250 ms) or unreadable. No payment changed, but once it is in charge each of these is a tick
   that is not signed.
 
-Seven days with only honest hosts show agreement on `sign`, not on refusals: those rest on the tests (`src/door/host-http.test.ts`).
+Any number of days with only honest hosts show agreement on `sign`, not on refusals: those rest on the tests (`src/door/host-http.test.ts`).
 
 **Off.** Remove the setting and recreate the door. Nothing else depends on it.
 
@@ -1225,10 +1226,29 @@ deposit: the host's limit moves on by as much. The checks of one call have 30 s 
 call: when the checks before its first voucher leave less than 5 s of it, nothing is sent and the renter gets 503 `retry_later`. Once
 a voucher has gone out in a call, a check that then fails is never the door's own wait: the tick is booked and the host answers for it.
 
-**Before turning it on.** Run the log again: `npx tsx scripts/core-replay.ts <a copy of data/core-shadow.jsonl>` on x86-64 Linux.
-Any difference, or any line of trouble, stops it.
+**What is on.** Every kind, in every service that Charter runs. The settings themselves are the truth: `grep CHARTER_CORE` in each file.
 
-**Turning it on.** Install `deploy/ops` first (`install-box.sh`: it adds `charter-core-watch.service`), then set `CHARTER_CORE=on` in
+| Kinds | Setting | Where | On since (UTC) |
+|---|---|---|---|
+| 1 | `CHARTER_CORE` | `/root/charter-door/door.env` | 2026-12-21 12:18 |
+| 2 | `CHARTER_CORE_RANGES` | the same | 2026-12-22 00:27 |
+| 3, 4, 8, 9 | `CHARTER_CORE_DEPOSIT`, `_TIMEOUT`, `_REFERRAL`, `_SWEEP` | the same | 2026-12-21 23:51 |
+| 5, 6 | `CHARTER_CORE_GRANT` | `/root/charter-fund/fund.env` | 2026-12-21 23:51 |
+| 7 | `CHARTER_CORE_PULL` | `/root/charter-allow/allow.env` | 2026-12-21 23:51 |
+| 10 | `CHARTER_CORE_PAID` | `~/.config/charter/env` of the host user | `charter-rattle-hel1` 2026-12-22 09:23, hel1 2026-12-22 11:01 |
+| 11 | `CHARTER_CORE_CAPITAL` | `/root/charter-door/door.env` | 2026-12-22 11:55 |
+| 12 | `CHARTER_CORE_REFUND` | `/root/charter-allow/allow.env` | 2026-12-22 11:55 |
+
+**What was not done first.** An earlier version of this file asked for 100,000 random runs of each of kinds 2 to 10, and a replay of
+live records, before `on`. The owner chose to turn them on without either. What each was tested with is under "Checked" in its section;
+for kinds 3 to 10 another 300,000 random questions each came before `on`, with no difference. The long runs are still worth having, and
+nothing waits for them.
+
+**Before turning a kind on.** Run its random questions and random runs against the real program on x86-64 Linux (the commands are in its
+section), and for kind 1 the log again: `npx tsx scripts/core-replay.ts <a copy of data/core-shadow.jsonl>`. Any difference, or any
+line of trouble, stops it. Then watch the first real payments (`"kind":"answer"` with that `rule` in `core-shadow.jsonl`).
+
+**Turning kind 1 on.** Install `deploy/ops` first (`install-box.sh`: it adds `charter-core-watch.service`), then set `CHARTER_CORE=on` in
 `door.env` and recreate `charter-door`. `charter-core-check.sh` must say `ok: charter-core answered`.
 
 **Off, or back to shadow.** Remove the setting, or set `shadow`, and recreate the door. That is the whole undo:
@@ -1260,7 +1280,7 @@ runs more random hostile hosts; run several ranges side by side.
 `ticks.json` beside each host's channel records says which tick each voucher was for. Never delete it: without it a host can be
 paid twice for a tick it failed. If it cannot be read, nothing is signed for that host.
 
-### At start, and a shadow period that counts
+### At start, and what shadow shows
 
 A setting that is `on` and ahead of the program stops its service at start, before anything is paid (a host is the exception, "Kind 10"
 below). A setting in `shadow` never stops a service: when the program does not answer that kind within about 3 s, or is older than the
@@ -1272,7 +1292,7 @@ The door, the fund, the biller and a host each log one line an hour, `charter-co
 same, <n> different, <n> unanswered, ...`, and record it as `"kind":"summary"`. In the fund, the biller and a host, a kind in shadow that
 was asked during the hour and got no answer at all is written to `core-differs.json` too, and alerts.
 
-**A shadow period counts only if "the same" is above 0**, for each kind (`jq` over `core-shadow.jsonl`: `"kind":"answer"` with that
+**Shadow has shown something only if "the same" is above 0**, for each kind (`jq` over `core-shadow.jsonl`: `"kind":"answer"` with that
 `rule`). No difference and no alert is not enough: a kind that was never asked has shown nothing.
 
 ### Kind 2: one price per tick (`CHARTER_CORE_RANGES`)
@@ -1295,13 +1315,10 @@ parts out of order (`no many`, `no order`).
 With `on`, a program without kind 2 stops the door at start with `CHARTER_CORE_RANGES needs a newer charter-core`, and one that does not start
 with `CHARTER_CORE_RANGES: charter-core did not start`. The undo is the setting: remove it, or set `shadow`, and recreate the door.
 
-**Checked so far (2026-12-21, x86-64 Linux, the real program).** 4,000 random hostile hosts with restarts (seeds 1 to 4000 of
+**Checked before it went on (2026-12-21, x86-64 Linux, the real program).** 4,000 random hostile hosts with restarts (seeds 1 to 4000 of
 `src/door/host-http.test.ts`'s generator, `CHARTER_HOSTILE_SEEDS=<from>-<to> node --import tsx --test --test-name-pattern='ranges, the real charter-core' src/door/host-http.test.ts`),
 each run three times: the door alone, both kinds in shadow, both kinds in charge. None failed: every payment and tick came out as
 with the door alone, and every one of 134,695 questions in shadow and 125,383 in charge was answered as the door answered it.
-
-The full 100,000 hostile runs and the replay of the live door's records (`ticks.json` history and `core-shadow.jsonl`) through both
-sides are still to do before `CHARTER_CORE_RANGES` may be set to `on`.
 
 ### Kind 3: how much the door deposits (`CHARTER_CORE_DEPOSIT`)
 
@@ -1329,14 +1346,11 @@ the same question as kind 3. An unknown or dropped host gets nothing and is not 
 With `on`, a program without kind 3 stops the door at start with `CHARTER_CORE_DEPOSIT needs a newer charter-core`. The undo is the
 setting: remove it, or set `shadow`, and recreate the door.
 
-**Checked so far (2026-12-21, x86-64 Linux, the real program).** 200,000 random questions of kind 3 answered as
+**Checked before it went on (2026-12-21, x86-64 Linux, the real program).** 200,000 random questions of kind 3 answered as
 `depositVerdict` answers them, and 2,000 random runs of the allocator (seeds 1 to 2000,
 `CHARTER_DEPOSIT_SEEDS=1-2000 node --import tsx --test --test-name-pattern='deposit runs' src/door/deposit-rule.test.ts`): hosts
 register, pass and fail probes, are funded, charged and withdrawn. With kind 3 in charge every one of 13,144 deposits asked was
 answered as the door answered it, and every run came out as with the door alone.
-
-The full 100,000 random runs and the replay of the live door's records (`core-shadow.jsonl` and the capital book) through both
-sides are still to do before `CHARTER_CORE_DEPOSIT` may be set to `on`.
 
 ### Kind 4: deposits lost to timeouts (`CHARTER_CORE_TIMEOUT`)
 
@@ -1364,14 +1378,11 @@ answer `ok`, `no cap` or `no too_big` for the day's total so far, this loss and 
 With `on`, a program without kind 4 stops the door at start with `CHARTER_CORE_TIMEOUT needs a newer charter-core`. The undo is the
 setting: remove it, or set `shadow`, and recreate the door.
 
-**Checked so far (2026-12-21, x86-64 Linux, the real program).** 200,000 random questions of kind 4 answered as `timeoutOk`
+**Checked before it went on (2026-12-21, x86-64 Linux, the real program).** 200,000 random questions of kind 4 answered as `timeoutOk`
 answers them, and 2,000 random days of deposit timeouts booked as the door books them, with lapses (seeds 1 to 2000,
 `CHARTER_TIMEOUT_SEEDS=1-2000 node --import tsx --test --test-name-pattern='timeout runs' src/door/deposit-rule.test.ts`): with
 kind 4 in charge every one of 22,825 questions was answered as the door answered it, and every run came out as with the door
 alone.
-
-The full 100,000 random runs and the replay of the live door's records (`core-shadow.jsonl` and the ledger's deposit timeouts)
-through both sides are still to do before `CHARTER_CORE_TIMEOUT` may be set to `on`.
 
 ### Kinds 5 and 6: the grant fund (`CHARTER_CORE_GRANT`)
 
@@ -1404,10 +1415,11 @@ With `on`, a program without kinds 5 and 6 stops the fund at start with `CHARTER
 does not start with `CHARTER_CORE_GRANT: charter-core did not start`. The undo is the setting: remove it from `fund.env`,
 or set `shadow`, and recreate `charter-fund`.
 
-**The watch (not installed).** `charter-core-check.sh` reads the fund's folder when told to:
+**The watch (`charter-fund-core-watch.service`, installed 2026-12-21).** `charter-core-check.sh` reads the fund's folder when told to:
 `CHARTER_CORE_KEY=fund-core charter-core-check.sh` (the folder defaults to `/root/charter-fund/data`; `CHARTER_CORE_DATA`
 names another). It alerts under `fund-core` (in charge, not answering), `fund-core-held` (something held back) and
-`fund-core-shadow` (a difference, or no answers, in shadow), never under the door's keys. Before `CHARTER_CORE_GRANT` is set to `shadow` on the box, install its unit by hand:
+`fund-core-shadow` (a difference, or no answers, in shadow), never under the door's keys. On a new box, install its unit by
+hand before `CHARTER_CORE_GRANT` is set to `shadow` or `on`:
 
 ```sh
 install -m 644 /opt/charter/deploy/ops/charter-fund-core-watch.service /etc/systemd/system/
@@ -1416,15 +1428,12 @@ systemctl daemon-reload && systemctl enable --now charter-fund-core-watch.servic
 
 `install-box.sh` does not install it. It needs the fund's data folder readable by root, which it is.
 
-**Checked so far (2026-12-21, x86-64 Linux, the real program).** 200,000 random questions of kind 5 answered as
+**Checked before it went on (2026-12-21, x86-64 Linux, the real program).** 200,000 random questions of kind 5 answered as
 `dayCapVerdict` answers them, and 200,000 of kind 6 as `commitmentVerdict` does (`src/fund/grant-rule.test.ts`); and 100
 random runs of the fund of 20 cycles each, 2,000 cycles in all (`CHARTER_GRANT_SEEDS=1-100 node --import tsx --test
 --test-name-pattern='grant runs' src/fund/paymaster.test.ts`): grants arrive and open, ticks come due, leases close and
 re-open, prices and the balance move and grants spend near their day cap. With both kinds in charge every one of 1,450
 questions was answered as the fund answered it, and every cycle came out as with the fund alone.
-
-The full 100,000 random runs and the replay of the fund's recorded questions (`core-shadow.jsonl` from a shadow period, and
-`state.json`'s day spends) through both sides are still to do before `CHARTER_CORE_GRANT` may be set to `on`.
 
 ### Kind 7: the allowance biller's pull (`CHARTER_CORE_PULL`)
 
@@ -1455,24 +1464,21 @@ With `on`, a program without kind 7 stops the biller at start with `CHARTER_CORE
 not start with `CHARTER_CORE_PULL: charter-core did not start`. The undo is the setting: remove it from `allow.env`, or set
 `shadow`, and recreate `charter-allow`.
 
-**The watch (not installed).** `CHARTER_CORE_KEY=allow-core charter-core-check.sh` reads `/root/charter-allow/data` and
-alerts under `allow-core`, `allow-core-held` and `allow-core-shadow`. Before `CHARTER_CORE_PULL` is set to `shadow` on the box, install its
-unit by hand:
+**The watch (`charter-allow-core-watch.service`, installed 2026-12-21).** `CHARTER_CORE_KEY=allow-core charter-core-check.sh` reads `/root/charter-allow/data` and
+alerts under `allow-core`, `allow-core-held` and `allow-core-shadow`. On a new box, install its
+unit by hand before `CHARTER_CORE_PULL` or `CHARTER_CORE_REFUND` is set to `shadow` or `on`:
 
 ```sh
 install -m 644 /opt/charter/deploy/ops/charter-allow-core-watch.service /etc/systemd/system/
 systemctl daemon-reload && systemctl enable --now charter-allow-core-watch.service
 ```
 
-**Checked so far (2026-12-21, x86-64 Linux, the real program).** 200,000 random questions of kind 7 answered as
+**Checked before it went on (2026-12-21, x86-64 Linux, the real program).** 200,000 random questions of kind 7 answered as
 `pullVerdict` answers them (`src/allow/pull-rule.test.ts`), and 100 random runs of the biller of 20 cycles each, 2,000
 cycles in all (`CHARTER_PULL_SEEDS=1-100 node --import tsx --test --test-name-pattern='pull runs' src/allow/biller.test.ts`):
 allowances arrive, ticks come due, prices, the permission's allowance and spend move, accounts are short and credit is
 held. With kind 7 in charge every one of 1,188 pulls asked was answered as the biller answered it, and every cycle came out
 as with the biller alone.
-
-The full 100,000 random runs and the replay of the biller's recorded questions (`core-shadow.jsonl` from a shadow period,
-and `state.json`'s pulls) through both sides are still to do before `CHARTER_CORE_PULL` may be set to `on`.
 
 ### Kind 8: a referral payout (`CHARTER_CORE_REFERRAL`)
 
@@ -1498,17 +1504,13 @@ as kind 8: `pay <amount>`, `no min` or `no short`. A cap lowered during the day 
 With `on`, a program without kind 8 stops the door at start with `CHARTER_CORE_REFERRAL needs a newer charter-core`. The undo is the
 setting: remove it, or set `shadow`, and recreate the door.
 
-**Checked so far (2026-12-21, x86-64 Linux, the real program).** 200,000 random questions of kind 8 answered as
+**Checked before it went on (2026-12-21, x86-64 Linux, the real program).** 200,000 random questions of kind 8 answered as
 `payoutVerdict` answers them, and 2,000 random payout runs (seeds 1 to 2000,
 `CHARTER_PAYOUT_SEEDS=1-2000 node --import tsx --test --test-name-pattern='payout runs' src/door/payout-rule.test.ts`):
 referrers earn, days pass, the balance falls between reads and is topped up, reads fail, sends are sent, revert, are not sent
 or are unknown, and the operator releases addresses and closes intents. Every payout was checked against what was owed, the
 day's cap and the float; with kind 8 off every run read, sent and alerted exactly as the old loop; with kind 8 in charge every
 one of 9,260 payouts asked was answered as the door answered it, and every run came out as with the door alone.
-
-The full 100,000 random runs and the replay of the live door's records (`core-shadow.jsonl` from a shadow period, and
-`referral-payouts.jsonl` with the referral store) through both sides are still to do before `CHARTER_CORE_REFERRAL` may be
-set to `on`. Payouts run once a day, so this is a rule that fires less than once a day: both are required.
 
 ### Kind 9: the daily sweep (`CHARTER_CORE_SWEEP`)
 
@@ -1534,17 +1536,13 @@ it sends nothing, and in both it logs `charter-door sweep: past 64 bits or below
 With `on`, a program without kind 9 stops the door at start with `CHARTER_CORE_SWEEP needs a newer charter-core`. The undo is the
 setting: remove it, or set `shadow`, and recreate the door.
 
-**Checked so far (2026-12-21, x86-64 Linux, the real program).** 200,000 random questions of kind 9 answered as
+**Checked before it went on (2026-12-21, x86-64 Linux, the real program).** 200,000 random questions of kind 9 answered as
 `sweepAmount` answers them, and 2,000 random runs of 20 days each (seeds 1 to 2000,
 `CHARTER_SWEEP_SEEDS=1-2000 node --import tsx --test --test-name-pattern='sweep runs' src/door/sweep-rule.test.ts`): money
 comes in and leaves for host deposits, what is owed moves, the payout run before the sweep sometimes fails, reads and
 transfers fail, and the float is sometimes set past 64 bits. Every transfer was checked to be the balance read less the float
 and what is owed; with kind 9 off every run read, sent and alerted exactly as the old `sweepOnce`; with kind 9 in charge
 every one of 5,659 sweeps asked was answered as the door answered it, and every run came out as with the door alone.
-
-The full 100,000 random runs and the replay of the live door's recorded questions (`core-shadow.jsonl` from a shadow period,
-and the `sweep:` lines of the door's log) through both sides are still to do before `CHARTER_CORE_SWEEP` may be set to
-`on`. The sweep runs once a day, so this is a rule that fires less than once a day: both are required.
 
 ### Kind 11: the door's capital at risk (`CHARTER_CORE_CAPITAL`)
 
@@ -1562,6 +1560,12 @@ One deposit asks one line for the host and one for every 11 hosts of its standin
 It checks deposits only. The other uses of the same total (which hosts are probed, `funding: 'waiting'`, whether a host may name
 another channel config) stay TypeScript. With `on`, a program without kind 11 stops the door at start with `CHARTER_CORE_CAPITAL
 needs a newer charter-core`. The undo is the setting: remove it, or set `shadow`, and recreate the door.
+
+**Checked before it went on (2026-12-22, x86-64 Linux, the real program).** 200,000 random questions of kind 11 answered as
+`riskVerdict` answers them, and 2,000 random runs of the allocator with kinds 3 and 11 in charge (`CHARTER_DEPOSIT_SEEDS=1-2000 node
+--import tsx --test --test-name-pattern='deposit runs with kinds 3 and 11' src/door/deposit-rule.test.ts`): every one of 39,432
+questions was answered as the door answered it, and every run came out as with the door alone. It also gave the door's own totals for
+a copy of the live records.
 
 ### Kind 12: an ended allowance's refund (`CHARTER_CORE_REFUND`)
 
@@ -1581,6 +1585,11 @@ It is the biller's own program, the one kind 7 uses.
 With `on`, a program without kind 12 stops the biller at start with `CHARTER_CORE_REFUND needs a newer charter-core`. The undo is the
 setting: remove it from `allow.env`, or set `shadow`, and recreate `charter-allow`. Refunds are rare, so a quiet
 `core-shadow.jsonl` shows nothing: look for `"rule":"refund"`.
+
+**Checked before it went on (2026-12-22, x86-64 Linux, the real program).** 200,000 random questions of kind 12 answered as
+`refundVerdict` answers them, and 3,000 random ends of an allowance of 12 cycles each (`CHARTER_REFUND_SEEDS=1-3000 node --import tsx
+--test --test-name-pattern='refund runs' src/allow/biller.test.ts`), with refunds that land, are not sent or lose their answer: every
+one of 3,891 refunds asked was answered as the biller answered it, and every run came out as with the biller alone.
 
 ### Kind 10: paid time, asked by a host (`CHARTER_CORE_PAID`)
 
@@ -1622,11 +1631,11 @@ as every service does. Any value but `off`, `shadow` or `on` stops the host.
 
 The undo is the setting: remove it from `~/.config/charter/env`, or set `shadow`, then `systemctl --user restart charter-host`.
 
-**The watch (not installed).** `CHARTER_CORE_KEY=host-core charter-core-check.sh` reads `$CHARTER_DATA_DIR` (or
-`~/.local/share/charter`) and alerts under `host-core`, `host-core-held` and `host-core-shadow`. Before `CHARTER_CORE_PAID` is set to `shadow`
-on a host, install `deploy/host/charter-host-core-watch.service` as the host user (its first lines say how).
+**The watch (`charter-host-core-watch`, a unit of the host user, installed on both of Charter's hosts).** `CHARTER_CORE_KEY=host-core charter-core-check.sh` reads `$CHARTER_DATA_DIR` (or
+`~/.local/share/charter`) and alerts under `host-core`, `host-core-held` and `host-core-shadow`. Before `CHARTER_CORE_PAID` is set to `shadow` or `on`
+on another host, install `deploy/host/charter-host-core-watch.service` as the host user (its first lines say how).
 
-**Checked so far (2026-12-21, x86-64 Linux, the real program).** 200,000 random questions of kind 10 answered as
+**Checked before it went on (2026-12-21, x86-64 Linux, the real program).** 200,000 random questions of kind 10 answered as
 `paidVerdict` answers them, and 2,000 random host runs of 16 steps each (seeds 1 to 2000,
 `CHARTER_PAID_SEEDS=1-2000 node --import tsx --test --test-name-pattern='the real charter-core in charge' src/host/paid-rule.test.ts`,
 run in chunks of at most 450 seeds, about 8 minutes each on 4 CPUs): a lease on a host with kind 10 in charge and the same
@@ -1634,10 +1643,6 @@ lease on a host with it off are sent the same ticks (in order, repeated, ahead),
 wakes, the program goes down and comes back, and the host in charge restarts. 21,267 ticks were sent; 4,468 were
 answered 500, and each of those changed nothing and was not settled; every other answer, the lease after it, and what was
 settled were exactly those of the host with kind 10 off.
-
-The full 100,000 random runs and a replay of a host's recorded questions (`core-shadow.jsonl` from a shadow period) are still
-to do before `CHARTER_CORE_PAID` may be set to `on`, and it goes on the Rattle server's host (`charter-rattle-hel1`) before
-any other.
 
 ## Publishing the /rattle page
 
