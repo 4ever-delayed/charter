@@ -146,6 +146,9 @@ charter offers
 CHARTER_KEY_FILE=~/.charter/payer.key charter rent --python job.py --max-intervals 1 --json
 charter status <leaseId>
 charter publish ./site --lease <leaseId>
+charter put <leaseId> ./job.sh job.sh                          # a file into the home, over your own ssh
+charter exec <leaseId> 'bash job.sh' --timeout 120             # exits as the command did; --background for long work
+charter get <leaseId> result.txt ./result.txt
 charter grant pitch --name <n> --keys keys.pub --pitch-file pitch.txt
 charter grant status <grantId> --token <grantToken>
 ```
