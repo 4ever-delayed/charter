@@ -137,6 +137,14 @@ chmod 750 many/7; ln -s many/7 link; echo wallet > .charter/x402.key; echo mine 
   assert.equal(r.code, 0, r.out);
   assert.equal(r.out.split('\n').filter((l) => /complete/.test(l)).length, 3, r.out);
 
+  // Tenant's schedule sleeps, and root can still work; hanging up does not end it; and what root wrote is no trouble to tenant.
+  sh('docker', ['exec', '-d', '-u', '10001', a.n, 'sh', '-c', 'cd; nohup node /opt/x402/x402-rent.mjs backup --every 1d > /tmp/loop.log 2>&1']);
+  for (const end = Date.now() + 60_000; !/next backup at/.test(a.root('cat /tmp/loop.log').out); pause(500)) assert.ok(Date.now() < end, a.root('cat /tmp/loop.log').out);
+  a.root('pkill -HUP -f "backup --every"');
+  assert.equal((r = a.x402('restore --list', 'root')).code, 0, r.out);
+  assert.equal(a.root('pgrep -f "x402-rent.mjs backup --every"').code, 0, 'the schedule ended at a hangup');
+  assert.equal(a.root('find /home/tenant/.charter/backup -maxdepth 1 -name "*.json*" ! -user 10001').out, '');
+
   // What lies in the storage says nothing.
   const grep = sh('docker', ['exec', `${p}-s3`, 'grep', '-rlaE', `PLAINTEXT-MARKER|root-notes|big\\.bin|${PASSWORD}|${SECRET}`, '/store']);
   assert.equal(grep.code, 1, grep.out);

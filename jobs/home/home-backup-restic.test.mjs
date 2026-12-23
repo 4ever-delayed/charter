@@ -32,10 +32,11 @@ async function setup(t, s3 = {}) {
   w.deps = ({ password = PASSWORD, url = `http://127.0.0.1:${port}/bucket/home`, env = {} } = {}) => {
     const settings = parseSettings(`CHARTER_BACKUP_URL=${url}\nCHARTER_BACKUP_KEY_ID=AKIDTESTVALUE\nCHARTER_BACKUP_KEY_SECRET=${SECRET}\nCHARTER_BACKUP_PASSWORD=${password}\n`);
     const stateDir = join(home, '.charter', 'backup');
-    mkdirSync(join(stateDir, 'tmp'), { recursive: true });
-    const childEnv = resticEnv(settings, { stateDir }, { PATH: process.env.PATH, HOME: home, ...env });
+    const work = join(stateDir, 'tenant');
+    mkdirSync(join(work, 'tmp'), { recursive: true });
+    const childEnv = resticEnv(settings, { work }, { PATH: process.env.PATH, HOME: home, ...env });
     return {
-      url: settings.url, folders: [home], stateDir, env: {}, now: Date.now, sleep: async () => {}, freeBytes: () => 1e12,
+      url: settings.url, folders: [home], stateDir, work, env: {}, now: Date.now, sleep: async () => {}, freeBytes: () => 1e12,
       hostname: hostname(), newId: () => randomBytes(8).toString('hex'), log: (l) => w.logs.push(hideSecrets(l, settings.secrets)),
       restic: (args) => {
         w.args.push(args);
@@ -145,7 +146,7 @@ test('a lock another run holds does not hold up a backup; a clean-up waits, unle
   writeFileSync(join(w.home, 'a'), 'x');
   assert.equal((await backupOnce({}, w.deps())).code, 0, w.said());
   // A running restic holds a lock that restic itself will not call stale. The state file says whose boxes are ours.
-  const env = resticEnv(parseSettings(`CHARTER_BACKUP_URL=${w.deps().url}\nCHARTER_BACKUP_KEY_ID=AKIDTESTVALUE\nCHARTER_BACKUP_KEY_SECRET=${SECRET}\nCHARTER_BACKUP_PASSWORD=${PASSWORD}`), { stateDir: join(w.home, '.charter/backup') }, { PATH: process.env.PATH, HOME: w.home });
+  const env = resticEnv(parseSettings(`CHARTER_BACKUP_URL=${w.deps().url}\nCHARTER_BACKUP_KEY_ID=AKIDTESTVALUE\nCHARTER_BACKUP_KEY_SECRET=${SECRET}\nCHARTER_BACKUP_PASSWORD=${PASSWORD}`), { work: join(w.home, '.charter/backup/tenant') }, { PATH: process.env.PATH, HOME: w.home });
   const holder = spawn(bin, ['backup', '--stdin', '--tag', 'x'], { env, stdio: ['pipe', 'ignore', 'ignore'] });
   t.after(() => holder.kill('SIGKILL'));
   const locks = () => [...w.server.seen.store.keys()].filter((k) => k.includes('/locks/')).length;
@@ -160,6 +161,27 @@ test('a lock another run holds does not hold up a backup; a clean-up waits, unle
   w.logs.length = 0;
   assert.equal((await backupOnce({ keep: 1 }, w.deps())).code, 0, w.said());
   assert.doesNotMatch(w.said(), /not removed/);
+});
+
+test('a folder renamed while a backup runs is in it all the same', opts, async (t) => {
+  let arm = true;
+  const w = await setup(t, {
+    hook: (req) => {
+      if (arm && req.method === 'PUT' && req.url.includes('/data/')) {
+        arm = false;
+        renameSync(join(w.home, 'zdir'), join(w.home, 'a_renamed'));
+      }
+      return false;
+    },
+  });
+  writeFileSync(join(w.home, 'big.bin'), randomBytes(45_000_000));
+  mkdirSync(join(w.home, 'zdir'));
+  writeFileSync(join(w.home, 'zdir', 'f'), 'moved');
+  assert.equal((await backupOnce({}, w.deps())).code, 0, w.said());
+  assert.equal(arm, false);
+  rmSync(join(w.home, 'a_renamed'), { recursive: true });
+  assert.equal(await restoreHome({}, w.deps()), 0, w.said());
+  assert.equal(readFileSync(join(w.home, 'a_renamed', 'f'), 'utf8'), 'moved');
 });
 
 test('an unreadable file makes a partial backup that restore passes over', { ...opts, skip: opts.skip || (process.getuid() === 0 ? 'root reads every file' : false) }, async (t) => {

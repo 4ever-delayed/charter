@@ -36,15 +36,17 @@ A bad line is named by its number, never shown. Plain `http` is taken for loopba
 
 **What is saved.** `/home/tenant`; run as root in a root home, `/root` too. Run as `tenant` in a root home, the tool says `/root` is
 not in the backup. Left out: the wallet keys (`x402.key`, `payer.key`, and the files `CHARTER_X402_KEY_FILE` and
-`CHARTER_KEY_FILE` name), `backup.env`, the tool's own folder `~/.charter/backup`, the SSH files Charter writes for each home
+`CHARTER_KEY_FILE` name) and `payer.address`, `backup.env`, the tool's own folder `~/.charter/backup`, the SSH files Charter writes for each home
 (`authorized_keys`, `environment`, `host/`), `.cache`, `.npm/_cacache`, `lost+found`.
 
 **Complete or partial.** After restic ends cleanly a second, one-word snapshot names the first (`mark:<id>`); only a marked backup is
 complete, and restore takes the newest one. Changing the first one's tags instead would need the storage to itself, and the lock a home
-leaves when its host dies in the middle of a backup would then stop the next home for half an hour. A file deleted while the backup ran is not a failure; a file that could not be read is.
+leaves when its host dies in the middle of a backup would then stop the next home for half an hour. When a file went while the backup
+ran it may have been moved, not deleted, so another pass runs, up to four in all; still going then is partial. So is a file that could not be
+read. A file moved from a folder not yet read to one already read leaves no trace and can be missed until the next backup.
 
 **A new, empty home.** Each disk gets a random id, kept in `~/.charter/backup/state.json`, which is never backed up. Charter's own home id will
-not do: the same keys on a fresh disk give the same id. When the newest complete backup came from another disk, `backup` refuses until
+not do: the same keys on a fresh disk give the same id. When the newest backup, complete or partial, came from another disk, `backup` refuses until
 `restore` has run here, or `--take-over` is given. Otherwise an empty home's backup would be the newest one.
 
 **Locks.** Two backups never lock each other out. Clean-up (`--keep`) needs the storage to itself. Each disk notes the names of the boxes it
@@ -52,14 +54,16 @@ ran in, and only when every lock is from one of those is it removed; another hom
 
 **Restore.** Files are unpacked in a `.charter-restore-*` folder on the same disk, checked, then renamed into place. An existing file that differs is
 kept and listed (exit 3); `--overwrite` replaces it. An existing folder is never replaced by a file. A restore cut short leaves no half
-file in place and can be run again. It says so when the backup holds a `boot.sh`: the same bot must not run in two homes.
+file in place; the next run goes on with what was already unpacked and checked, or clears it away. It says so when the backup holds a `boot.sh`: the same bot must not run in two homes.
 
 **Schedule.** `backup --every 6h` runs from `boot.sh`, as `renew` does. The next backup is counted from the last complete one, so a wake
 or restart neither skips nor repeats one. A failed one is tried again after 10 minutes, doubling to an hour. Settings errors, a wrong
-password and another home's storage end the loop.
+password and another home's storage end the loop. The box is held for each run, not while the loop sleeps, so a restore or a backup by root
+can run beside it. `boot.sh` runs as tenant, so a schedule there never saves `/root`.
 
-**Old backups.** All are kept unless `--keep <n>` is given, which removes complete backups past the newest n, and partial ones older
-than the newest complete one.
+**Old backups.** All are kept unless `--keep <n>` is given, which removes complete backups past the newest n, and this disk's own
+partial ones older than the newest complete one. Backups of different folders (with `/root` or without) are counted apart, so tenant's
+schedule never removes the one only root could make.
 
 **Fitting in 1 CPU and 1 GiB.** One restic process, Go's memory limit at 400 MiB, temporary files on the disk (`/tmp` is memory in a home).
 

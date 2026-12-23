@@ -24,6 +24,8 @@ const MIN_PASSWORD = 12;
 const STAGING = '.charter-restore-';
 const HOUR = 3_600_000;
 const RETRY_MS = 10 * 60_000;
+/** How often one backup goes over the home again because files went while it ran. */
+const PASSES = 4;
 const SHOWN = 50;
 const NAMES = ['CHARTER_BACKUP_URL', 'CHARTER_BACKUP_KEY_ID', 'CHARTER_BACKUP_KEY_SECRET', 'CHARTER_BACKUP_PASSWORD'];
 const REGION = 'CHARTER_BACKUP_REGION';
@@ -86,14 +88,14 @@ export function hideSecrets(text, secrets) {
 }
 
 /** What restic runs with: the way out, its settings, and room it can live in. Nothing else of the box's environment. */
-export function resticEnv(settings, { stateDir }, env) {
+export function resticEnv(settings, { work }, env) {
   const passed = ['PATH', 'HOME', 'HTTP_PROXY', 'HTTPS_PROXY', 'NO_PROXY', 'http_proxy', 'https_proxy', 'no_proxy', 'SSL_CERT_FILE', 'RESTIC_CACERT'];
   return {
     ...Object.fromEntries(passed.filter((k) => env[k] !== undefined).map((k) => [k, env[k]])),
     ...settings.env,
-    RESTIC_CACHE_DIR: join(stateDir, 'cache'),
+    RESTIC_CACHE_DIR: join(work, 'cache'),
     // A home's /tmp is memory and counts against its 1 GiB.
-    TMPDIR: join(stateDir, 'tmp'),
+    TMPDIR: join(work, 'tmp'),
     GOMEMLIMIT: '400MiB',
     GOMAXPROCS: '1',
   };
@@ -113,11 +115,11 @@ export function homeFolders(uid, env) {
 }
 
 /**
- * Left out of every backup: the wallets (two homes must not spend from one), the settings with the password in them,
+ * Left out of every backup: the wallets (two homes must not spend from one, and an old address must not be paid), the settings with the password in them,
  * the SSH files home-user.sh writes for this home alone, caches, and ext4's own lost+found, which tenant cannot read.
  */
 export function excludesFor(folders, env) {
-  const own = ['.charter/x402.key', '.charter/payer.key', '.charter/backup.env', '.charter/backup', '.ssh/authorized_keys', '.ssh/environment', '.ssh/host', '.cache', '.npm/_cacache', 'lost+found'];
+  const own = ['.charter/x402.key', '.charter/payer.key', '.charter/payer.address', '.charter/backup.env', '.charter/backup', '.ssh/authorized_keys', '.ssh/environment', '.ssh/host', '.cache', '.npm/_cacache', 'lost+found'];
   const keys = [env.CHARTER_X402_KEY_FILE, env.CHARTER_KEY_FILE].map((f) => f?.trim()).filter((f) => f?.startsWith('/'));
   return [
     ...folders.flatMap((d) => [...own.map((f) => join(d, f)), join(d, `${STAGING}*`)]),
@@ -296,7 +298,8 @@ const WRONG_PASSWORD = 'the password in backup.env does not open this storage. W
  * restic ended cleanly. Changing the first one's tags would need the storage to itself, which a home that died keeps
  * from the next one for half an hour. `marks` are those second snapshots. `missing`: nothing is stored there yet. `bad`: why it could not be read. */
 async function readStorage(deps) {
-  const r = await run(deps, ['snapshots']);
+  // No lock: this only looks, and may run while another run in this box works.
+  const r = await deps.restic(['snapshots', '--no-lock']);
   if (r.code === 10) return { missing: true, snaps: [], marks: [] };
   if (r.code === 12) return { bad: WRONG_PASSWORD, stop: true };
   if (r.code !== 0) return { bad: `the storage could not be read: ${why(r)}` };
@@ -310,20 +313,31 @@ async function readStorage(deps) {
 /** What this disk knows of itself. Charter's home id will not do: the same keys on a fresh disk give the same one. */
 function readState(deps) {
   const file = join(deps.stateDir, 'state.json');
-  mkdirSync(join(deps.stateDir, 'tmp'), { recursive: true, mode: 0o700 });
   if (existsSync(file)) return JSON.parse(readFileSync(file, 'utf8'));
   return saveState(deps, { disk: deps.newId() });
+}
+
+/** Root and tenant share the state. What root writes is tenant's from the start: a box can be removed at any moment. */
+function toTenant(path) {
+  if (process.getuid() === 0) lchownSync(path, TENANT_ID, TENANT_ID);
 }
 
 function saveState(deps, state) {
   const file = join(deps.stateDir, 'state.json');
   mkdirSync(deps.stateDir, { recursive: true, mode: 0o700 });
+  toTenant(deps.stateDir);
   writeFileSync(`${file}.tmp`, JSON.stringify(state), { mode: 0o600 });
+  toTenant(`${file}.tmp`);
   renameSync(`${file}.tmp`, file);
   return state;
 }
 
 const isGone = (m) => /no such file or directory$/.test(m.error?.message ?? '');
+
+/** The renter has said, or shown by restoring, that this home carries on from what is stored there now. */
+function adopt(deps, store) {
+  saveState(deps, { ...readState(deps), adopted: [...new Set(store.snaps.map(diskOf).filter(Boolean))] });
+}
 
 /** One backup. `stop`: trying again cannot help until the renter changes something. */
 export async function backupOnce({ takeOver = false, keep } = {}, deps) {
@@ -342,42 +356,53 @@ export async function backupOnce({ takeOver = false, keep } = {}, deps) {
     if (r.code !== 0) return failed(`the storage could not be set up: ${why(r)}`);
     log(`new backup storage made at ${deps.url}. Keep the password somewhere outside this home: without it the backups are lost.`);
   }
-  const owner = store.last && diskOf(store.last);
-  if (store.last && owner !== state.disk && owner !== state.adopted) {
+  const newest = store.snaps.at(-1);
+  if (newest && diskOf(newest) !== state.disk && !(state.adopted ?? []).includes(diskOf(newest))) {
     if (!takeOver) {
       return failed('the newest backup there is from another home, and this one has not restored it. Run charter-x402 restore first, use another folder in CHARTER_BACKUP_URL, or pass --take-over to back this home up there all the same.', true);
     }
-    saveState(deps, { ...state, adopted: owner });
+    adopt(deps, store);
   }
 
   const began = deps.now();
   const tags = `charter,disk:${state.disk}`;
-  const r = await run(deps, [
+  const save = () => run(deps, [
     'backup', '--host', 'charter-home', '--tag', tags, '--read-concurrency', '1',
     ...excludesFor(deps.folders, deps.env).flatMap((x) => ['--exclude', x]), '--', ...deps.folders,
   ]);
-  const sum = r.messages.find((m) => m.message_type === 'summary');
-  if ((r.code !== 0 && r.code !== 3) || !sum?.snapshot_id) return failed(why(r));
-  const errors = r.messages.filter((m) => m.message_type === 'error');
-  // A file deleted between being listed and being read is not a loss: it is not in the home either.
-  const lost = errors.filter((m) => !isGone(m));
-  if (r.code === 3 && (lost.length > 0 || errors.length === 0)) {
+  let r;
+  let sum;
+  let lost;
+  let sent = 0;
+  for (let pass = 1; ; pass++) {
+    r = await save();
+    sum = r.messages.find((m) => m.message_type === 'summary');
+    if ((r.code !== 0 && r.code !== 3) || !sum?.snapshot_id) return failed(why(r));
+    sent += sum.data_added_packed ?? 0;
+    lost = r.messages.filter((m) => m.message_type === 'error');
+    // A file that went between being listed and being read was deleted, or moved to a place already passed: go over it again.
+    if (r.code === 0 || lost.length === 0 || !lost.every(isGone) || pass === PASSES) break;
+  }
+  if (r.code === 3) {
     log(`backup PARTIAL: ${lost.length || 'some'} file(s) could not be read. It is kept as ${sum.snapshot_id.slice(0, 8)}, marked partial, and restore will not choose it.`);
     for (const m of lost.slice(0, SHOWN)) log(`  not saved: ${m.item ?? ''} (${m.error?.message ?? 'unknown'})`);
     if (store.last) log(`the last complete backup is still ${named(store.last)}`);
     return { code: 3 };
   }
-  const word = join(deps.stateDir, 'complete');
+  const word = join(deps.work, 'complete');
+  mkdirSync(deps.work, { recursive: true, mode: 0o700 });
   writeFileSync(word, 'complete\n', { mode: 0o600 });
   const marked = await run(deps, ['backup', '--host', 'charter-home', '--tag', `${tags},mark:${sum.snapshot_id}`, '--', word]);
   if (marked.code !== 0) return failed(`the files were sent, but the backup could not be marked complete: ${why(marked)}`);
-  log(`backup complete: ${sum.total_files_processed} files, ${size(sum.total_bytes_processed)}, ${size(sum.data_added_packed)} sent, ${Math.round((deps.now() - began) / 1000)} s`);
-  if (deps.missing) log(`${deps.missing} is not in this backup: log in as root and run it there to save both`);
+  log(`backup complete: ${sum.total_files_processed} files, ${size(sum.total_bytes_processed)}, ${size(sent)} sent, ${Math.round((deps.now() - began) / 1000)} s`);
+  if (deps.missing) log(`${deps.missing} is not in this backup: run charter-x402 backup as root to save both`);
 
   if (keep !== undefined) {
-    // This one is the newest; of those before it, the newest keep - 1 complete ones stay.
-    const before = store.snaps.filter((x) => x.complete);
-    const drop = new Set([...store.snaps.filter((x) => !x.complete), ...before.slice(0, Math.max(0, before.length - keep + 1))].map((x) => x.id));
+    // Of the same folders only: tenant's backups must not push out the one that has /root. This one is the newest; of those
+    // before it, the newest keep - 1 complete ones stay, and no partial one of this disk.
+    const like = store.snaps.filter((x) => x.paths.join() === deps.folders.join());
+    const before = like.filter((x) => x.complete);
+    const drop = new Set([...like.filter((x) => !x.complete && diskOf(x) === state.disk), ...before.slice(0, Math.max(0, before.length - keep + 1))].map((x) => x.id));
     const marks = store.marks.filter((m) => drop.has(tagged(m, 'mark'))).map((m) => m.id);
     for (const step of drop.size ? [['forget', ...drop, ...marks], ['prune']] : []) {
       const f = await run(deps, step);
@@ -400,7 +425,7 @@ export async function backupLoop({ every, keep, takeOver, rounds = Infinity }, m
     deps.log(`backup FAILED: ${store.bad}`);
     return 1;
   }
-  const own = store.last && diskOf(store.last) === readState(deps).disk;
+  const own = store.last && existsSync(join(deps.stateDir, 'state.json')) && diskOf(store.last) === readState(deps).disk;
   let due = own ? at(store.last) + every : deps.now();
   let failures = 0;
   for (let n = 0; n < rounds; n++) {
@@ -408,7 +433,9 @@ export async function backupLoop({ every, keep, takeOver, rounds = Infinity }, m
     while (deps.now() < due) await deps.sleep(Math.min(due - deps.now(), HOUR));
     deps = await make();
     const began = deps.now();
-    const r = await backupOnce({ keep, takeOver }, deps).catch((e) => {
+    // The box is held for the run alone: a restore, or root, can work while this sleeps.
+    const { locked = (fn) => fn() } = deps;
+    const r = await locked(() => backupOnce({ keep, takeOver }, deps)).catch((e) => {
       deps.log(`backup FAILED: ${e.message}`);
       return { code: 1 };
     });
@@ -449,36 +476,49 @@ export async function restoreHome({ list = false, from, overwrite = false } = {}
     const holder = store.snaps.filter((s) => s.complete && s.paths.includes(f)).at(-1);
     log(`${f} is not in this backup${holder ? `; ${named(holder)} has it (--from ${holder.id.slice(0, 8)})` : ''}`);
   }
-  const need = snap.summary?.total_bytes_processed ?? 0;
-  const free = deps.freeBytes(folders[0]);
-  if (free < need) return failed(`there is not enough room on this disk: the backup unpacks to ${size(need)} and ${size(free)} is free`);
-
-  log(`restoring ${named(snap)}, ${size(need)}`);
-  const stages = folders.map((f) => [f, join(f, `${STAGING}${randomBytes(4).toString('hex')}`)]);
+  // A folder of files unpacked and checked, but not all in place yet, is `-ready`: a restore that was cut short goes on from it.
+  const stage = (f) => join(f, `${STAGING}${snap.id.slice(0, 16)}`);
+  const ready = (f) => `${stage(f)}-ready`;
+  const resumed = folders.every((f) => existsSync(ready(f)));
+  try {
+    for (const f of folders) for (const name of readdirSync(f)) if (name.startsWith(STAGING) && !(resumed && join(f, name) === ready(f))) removeTree(join(f, name));
+  } catch (e) {
+    return failed(`an earlier restore left a folder that cannot be removed: ${e.message}. Run charter-x402 restore as root.`);
+  }
+  if (resumed) {
+    log(`going on with the restore of ${named(snap)} that was cut short`);
+  } else {
+    const need = snap.summary?.total_bytes_processed ?? 0;
+    const free = deps.freeBytes(folders[0]);
+    if (free < need) return failed(`there is not enough room on this disk: the backup unpacks to ${size(need)} and ${size(free)} is free`);
+    log(`restoring ${named(snap)}, ${size(need)}`);
+    // Everything is unpacked and checked before the first file is put in place.
+    for (const f of folders) {
+      mkdirSync(stage(f), { mode: 0o700 });
+      const r = await run(deps, ['restore', `${snap.id}:${f}`, '--target', stage(f), '--verify']);
+      if (r.code === 0) continue;
+      for (const x of folders) removeTree(stage(x));
+      return failed(`${why(r)}. No file of this home was changed.`);
+    }
+    for (const f of folders) renameSync(stage(f), ready(f));
+  }
   const total = { put: 0, same: 0, kept: [] };
   let boot = false;
   try {
-    for (const f of folders) for (const name of readdirSync(f)) if (name.startsWith(STAGING)) removeTree(join(f, name));
-    // Everything is unpacked and checked before the first file is put in place.
-    for (const [f, stage] of stages) {
-      mkdirSync(stage, { mode: 0o700 });
-      const r = await run(deps, ['restore', `${snap.id}:${f}`, '--target', stage, '--verify']);
-      if (r.code !== 0) return failed(`${why(r)}. No file of this home was changed.`);
-    }
-    for (const [f, stage] of stages) {
-      boot ||= existsSync(join(stage, '.charter', 'boot.sh'));
-      const m = mergeInto(stage, f, { overwrite });
+    for (const f of folders) {
+      boot ||= existsSync(join(ready(f), '.charter', 'boot.sh')) || (resumed && existsSync(join(f, '.charter', 'boot.sh')));
+      const m = mergeInto(ready(f), f, { overwrite });
       total.put += m.moved + m.replaced.length;
       total.same += m.same;
       total.kept.push(...m.kept.map((p) => join(f, p)));
     }
   } catch (e) {
     return failed(`${e.message}. What was put back is whole; run restore again for the rest.`);
-  } finally {
-    for (const [, stage] of stages) removeTree(stage);
   }
+  // Last, and only once every folder is in place: until then a rerun needs them all.
+  for (const f of folders) removeTree(ready(f));
   // Only now may this disk add to these backups.
-  if (store.last) saveState(deps, { ...readState(deps), adopted: diskOf(store.last) });
+  adopt(deps, store);
   log(`restore complete: ${total.put} put back, ${total.same} already the same`);
   if (boot) log('this backup has a ~/.charter/boot.sh, which runs when the home next starts. Stop the old home first: two homes must not run the same bot.');
   log('the wallet is not in a backup: charter-x402 address makes this home its own');
@@ -528,19 +568,33 @@ export async function main(cmd, flags, env, { log: say = console.log, bin = REST
 
   const lock = join(tmpdir(), 'charter-backup.lock');
   let child;
+  let held = false;
   let stopping = false;
   const onChild = (c) => {
     child = c;
     // Were this script killed, the restic it started would still hold the box.
-    writeFileSync(lock, [process.pid, c?.pid].filter(Boolean).join(' '));
+    if (held) writeFileSync(lock, [process.pid, c?.pid].filter(Boolean).join(' '));
+  };
+  // Root's cache and temporary files are apart from tenant's, who could not write to them.
+  const work = join(stateDir, uid === 0 ? 'root' : 'tenant');
+  const locked = async (fn) => {
+    const release = takeLock(lock);
+    held = true;
+    try {
+      return await fn();
+    } finally {
+      held = false;
+      release();
+    }
   };
   const make = () => {
     const settings = loadSettings(join(TENANT_HOME, '.charter', 'backup.env'));
     secrets = settings.secrets;
-    mkdirSync(join(stateDir, 'tmp'), { recursive: true, mode: 0o700 });
-    const childEnv = resticEnv(settings, { stateDir }, env);
+    mkdirSync(join(work, 'tmp'), { recursive: true, mode: 0o700 });
+    toTenant(stateDir);
+    const childEnv = resticEnv(settings, { work }, env);
     return {
-      url: settings.url, folders, missing, stateDir, env, log,
+      url: settings.url, folders, missing, stateDir, work, env, log, locked,
       now: Date.now,
       sleep: (ms) => new Promise((r) => setTimeout(r, ms)),
       hostname: hostname(),
@@ -554,32 +608,19 @@ export async function main(cmd, flags, env, { log: say = console.log, bin = REST
     };
   };
 
-  const release = takeLock(lock);
-  const finish = () => {
-    // Root shares tenant's folder for this, so a later run as tenant must be able to write there.
-    if (uid === 0) giveToTenant(stateDir);
-    release();
-  };
-  for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP']) {
+  // Not SIGHUP: a handler would undo nohup, and a first backup can outlast the session it was started in.
+  for (const signal of ['SIGINT', 'SIGTERM']) {
     process.on(signal, () => {
       stopping = true;
       if (child) return child.kill('SIGINT');
-      finish();
+      if (held) rmSync(lock, { force: true });
       process.exit(143);
     });
   }
-  try {
-    if (cmd === 'restore') return await restoreHome({ list: flags.list, from: flags.from, overwrite: flags.overwrite }, make());
-    const opts = { keep, takeOver: flags['take-over'] };
-    return every === undefined ? (await backupOnce(opts, make())).code : await backupLoop({ ...opts, every }, make);
-  } finally {
-    finish();
+  if (cmd === 'restore') {
+    const act = () => restoreHome({ list: flags.list, from: flags.from, overwrite: flags.overwrite }, make());
+    return flags.list ? act() : locked(act);
   }
-}
-
-function giveToTenant(path) {
-  const st = lstatOr(path);
-  if (!st) return;
-  lchownSync(path, TENANT_ID, TENANT_ID);
-  if (st.isDirectory()) for (const name of readdirSync(path)) giveToTenant(join(path, name));
+  const opts = { keep, takeOver: flags['take-over'] };
+  return every === undefined ? (await locked(() => backupOnce(opts, make()))).code : backupLoop({ ...opts, every }, make);
 }

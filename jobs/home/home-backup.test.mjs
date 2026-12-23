@@ -80,7 +80,7 @@ test('secrets are cut out of a line, as they are and as a URL would carry them',
 });
 
 test('restic is handed the proxy and its own settings, and nothing else of the environment', () => {
-  const env = resticEnv(parseSettings(GOOD), { stateDir: '/h/.charter/backup' }, {
+  const env = resticEnv(parseSettings(GOOD), { work: '/h/.charter/backup/tenant' }, {
     PATH: '/bin', HOME: '/h', HTTPS_PROXY: 'http://10.0.0.1:9080', HTTP_PROXY: 'http://10.0.0.1:9080', NO_PROXY: 'localhost',
     OPENAI_API_KEY: 'nope', AWS_PROFILE: 'nope', RESTIC_REPOSITORY: 'nope',
   });
@@ -88,7 +88,7 @@ test('restic is handed the proxy and its own settings, and nothing else of the e
   assert.equal(env.RESTIC_REPOSITORY, 's3:https://s3.example.com/bucket/home');
   assert.ok(!Object.values(env).includes('nope'));
   // /tmp is memory in a home: what restic writes on the way goes to the disk.
-  assert.equal(env.TMPDIR, '/h/.charter/backup/tmp');
+  assert.equal(env.TMPDIR, '/h/.charter/backup/tenant/tmp');
   assert.equal(env.GOMEMLIMIT, '400MiB');
 });
 
@@ -107,7 +107,7 @@ test('the folders saved are the home of tenant, and of root too when root runs i
 
 test('the wallet keys, the settings, and what Charter writes for each home are left out', () => {
   const ex = excludesFor(['/home/tenant', '/root'], { CHARTER_X402_KEY_FILE: '/home/tenant/keys/a[1].key' });
-  for (const f of ['.charter/x402.key', '.charter/payer.key', '.charter/backup.env', '.charter/backup', '.ssh/authorized_keys', '.ssh/environment', '.ssh/host', '.cache', 'lost+found']) {
+  for (const f of ['.charter/x402.key', '.charter/payer.key', '.charter/payer.address', '.charter/backup.env', '.charter/backup', '.ssh/authorized_keys', '.ssh/environment', '.ssh/host', '.cache', 'lost+found']) {
     assert.ok(ex.includes(`/home/tenant/${f}`), f);
     assert.ok(ex.includes(`/root/${f}`), f);
   }
@@ -178,9 +178,10 @@ function world(t, { files = { 'notes.txt': 'hello' }, id = 'disk-a', storage = {
   const home = join(d, 'home');
   mkdirSync(home);
   const w = { home, storage, logs: [], calls: [], slept: [], t: 1_800_000_000_000, answers: {}, n: 0 };
+  w.paths = [home];
   const lastTags = (args) => args[args.indexOf('--tag') + 1].split(',');
   const act = {
-    snapshots: () => (storage.made ? { code: 0, messages: storage.snaps.map((s) => ({ ...s, paths: [home] })) } : { code: 10, messages: [] }),
+    snapshots: () => (storage.made ? { code: 0, messages: storage.snaps.map((s) => ({ ...s, paths: s.paths.map((p) => p.replace(/^H/, home)) })) } : { code: 10, messages: [] }),
     init: () => ((storage.made = true), { code: 0, messages: [] }),
     // Without --remove-all restic clears only locks it can tell are stale: none of these.
     unlock: (args) => {
@@ -191,7 +192,7 @@ function world(t, { files = { 'notes.txt': 'hello' }, id = 'disk-a', storage = {
     cat: (args) => ({ code: 0, messages: [], out: JSON.stringify({ hostname: storage.locks[Number(args[2].at(-1))], pid: 7 }, null, 2) }),
     backup: (args) => {
       if (storage.exclusive) return { code: 11, messages: [] };
-      const s = { id: `${id}-${storage.snaps.length}-${w.n++}`.padEnd(64, '0'), time: new Date(w.t).toISOString(), tags: lastTags(args), paths: [home], summary: { total_bytes_processed: 5, total_files_processed: 1 } };
+      const s = { id: `${id}-${storage.snaps.length}-${w.n++}`.padEnd(64, '0'), time: new Date(w.t).toISOString(), tags: lastTags(args), paths: w.paths.map((p) => p.replace(home, 'H')), summary: { total_bytes_processed: 5, total_files_processed: 1 } };
       storage.snaps.push(s);
       return { code: 0, messages: [{ message_type: 'summary', snapshot_id: s.id, data_added_packed: 5, total_files_processed: 1, total_bytes_processed: 5 }] };
     },
@@ -207,7 +208,7 @@ function world(t, { files = { 'notes.txt': 'hello' }, id = 'disk-a', storage = {
     },
   };
   w.deps = {
-    url: 'https://s3.example.com/b', folders: [home], stateDir: join(home, '.charter', 'backup'), env: {},
+    url: 'https://s3.example.com/b', folders: [home], stateDir: join(home, '.charter', 'backup'), work: join(home, '.charter', 'backup', 'tenant'), env: {},
     now: () => w.t, sleep: async (ms) => { w.slept.push(ms); w.t += ms; }, log: (l) => w.logs.push(l), freeBytes: () => 1e12, newId: () => id, hostname: 'box-1',
     restic: async (args) => {
       w.calls.push(args);
@@ -243,11 +244,23 @@ test('a file that could not be read makes a partial backup: exit 3, the file is 
   assert.match(w.said(), /PARTIAL[^]*\/home\/tenant\/db/);
 });
 
-test('a file deleted while the backup ran is no fault: the backup is complete', async (t) => {
+const gone = (go) => ({ code: 3, messages: [itemError('/home/tenant/x', 'lstat /home/tenant/x: no such file or directory'), ...go().messages] });
+
+test('when a file went while the backup ran it may have been moved: another pass runs before the backup is called complete', async (t) => {
   const w = world(t);
-  w.answers.backup = [(go) => ({ code: 3, messages: [itemError('/home/tenant/x', 'lstat /home/tenant/x: no such file or directory'), ...go().messages] })];
+  w.answers.backup = [gone];
   assert.equal((await backupOnce({}, w.deps)).code, 0);
-  assert.equal(w.complete().length, 1);
+  assert.equal(w.data().length, 2);
+  assert.deepEqual(w.complete().map((s) => s.id), [w.data()[1].id]);
+});
+
+test('files that keep going, pass after pass, make it partial, and are named', async (t) => {
+  const w = world(t);
+  w.answers.backup = [gone, gone, gone, gone];
+  assert.equal((await backupOnce({}, w.deps)).code, 3);
+  assert.equal(w.data().length, 4);
+  assert.equal(w.complete().length, 0);
+  assert.match(w.said(), /PARTIAL[^]*\/home\/tenant\/x/);
 });
 
 test('exit 3 with no reason given is partial', async (t) => {
@@ -361,6 +374,31 @@ test('--keep removes complete backups past the newest n, and partial ones older 
   assert.ok(!w.calls.some((c) => c[0] === 'forget' || c[0] === 'prune'));
 });
 
+test('--keep counts backups with /root and without it apart: tenant\'s schedule never removes what only root saved', async (t) => {
+  const w = world(t);
+  w.paths = [w.home, '/root'];
+  await backupOnce({}, w.deps);
+  const roots = w.complete()[0].id;
+  w.paths = [w.home];
+  for (let i = 0; i < 3; i++) {
+    w.t += DAY;
+    assert.equal((await backupOnce({ keep: 1 }, w.deps)).code, 0);
+  }
+  assert.equal(w.complete().length, 2);
+  assert.equal(w.complete()[0].id, roots);
+});
+
+test('a home that has only partial backups is guarded too, and --keep never removes another disk\'s partial ones', async (t) => {
+  const a = world(t);
+  a.answers.backup = [(go) => ({ code: 3, messages: go().messages })];
+  await backupOnce({}, a.deps);
+  const b = world(t, { id: 'disk-b', storage: a.storage });
+  assert.deepEqual(await backupOnce({ keep: 1 }, b.deps), { code: 1, stop: true });
+  b.t += DAY;
+  assert.equal((await backupOnce({ keep: 1, takeOver: true }, b.deps)).code, 0);
+  assert.equal(b.data().length, 2);
+});
+
 test('a failed clean-up does not turn a good backup into a failed one, but is said', async (t) => {
   const w = world(t);
   await backupOnce({}, w.deps);
@@ -406,6 +444,28 @@ test('the loop outlives a full disk: it says so and tries again', async (t) => {
   assert.equal(w.complete().length, 1);
 });
 
+test('the box is held for each run and free while the loop sleeps', async (t) => {
+  const w = world(t);
+  const held = [];
+  let holding = false;
+  w.deps.locked = async (fn) => {
+    holding = true;
+    try {
+      return await fn();
+    } finally {
+      holding = false;
+    }
+  };
+  const { sleep, restic } = w.deps;
+  w.deps.sleep = (ms) => (held.push(holding), sleep(ms));
+  w.deps.restic = (args) => {
+    if (args[0] === 'backup') assert.ok(holding);
+    return restic(args);
+  };
+  await backupLoop({ every: DAY, rounds: 2 }, async () => w.deps);
+  assert.ok(held.length > 0 && held.every((x) => !x));
+});
+
 test('restore takes the newest complete backup, says a newer partial one exists, and warns of the boot script', async (t) => {
   const a = world(t);
   await backupOnce({}, a.deps);
@@ -444,6 +504,28 @@ test('a restore that broke off puts nothing in place and leaves nothing behind',
   assert.match(b.said(), /FAILED[^]*connection reset/);
   // It did not restore, so it still may not back up over them.
   assert.equal((await backupOnce({}, b.deps)).stop, true);
+});
+
+test('a restore killed while it unpacked does not eat the room the next one needs', async (t) => {
+  const a = world(t);
+  await backupOnce({}, a.deps);
+  const b = world(t, { id: 'disk-b', storage: a.storage });
+  put(join(b.home, '.charter-restore-dead'), { half: 'x' });
+  b.deps.freeBytes = () => (existsSync(join(b.home, '.charter-restore-dead')) ? 1 : 1e12);
+  assert.equal(await restoreHome({}, b.deps), 0, b.said());
+});
+
+test('a restore killed while it put files in place goes on from there, with no second download and no more room', async (t) => {
+  const a = world(t);
+  await backupOnce({}, a.deps);
+  const id = a.complete()[0].id;
+  const b = world(t, { id: 'disk-b', storage: a.storage });
+  put(join(b.home, `.charter-restore-${id.slice(0, 16)}-ready`), { 'rest.txt': 'left to do' });
+  b.deps.freeBytes = () => 1;
+  assert.equal(await restoreHome({}, b.deps), 0, b.said());
+  assert.equal(read(b.home, 'rest.txt'), 'left to do');
+  assert.ok(!b.calls.some((c) => c[0] === 'restore'));
+  assert.deepEqual(readdirSync(b.home).filter((n) => n.startsWith('.charter-restore')), []);
 });
 
 test('restore says plainly: wrong password, no storage there, no complete backup, unknown id, no room', async (t) => {
