@@ -1,0 +1,480 @@
+# Rattle programs on a shared base
+
+What Charter's services need when they are written in [Rattle](https://github.com/anthropics/rattle), a language like Rust
+whose compiler checks proofs. `base/` is that code, and each program beside it is built with a copy of it. No service uses
+any of this yet. `core/` is a program of its own and shares nothing with it.
+
+| Path | What it is |
+|---|---|
+| `base/src/` | The shared modules. `json.rt` reads and writes JSON, `http/` reads and writes the heads and bodies of HTTP/1.1, and has a server and a client, `sha256.rt` makes a digest, `door_message.rt` makes the text that the door signs, `lines.rt` splits a file of lines, and `store.rt` keeps files |
+| `base/specs/` | What the contracts mean. **To know what is promised, read these**, `Json.antt` for JSON, `Http.antt` for HTTP and `Lines.antt` for a file of lines. `Reading.antt`, and the last part of `Http.antt` and of `Lines.antt`, are what private functions promise one another, but for `Fits` in `Http.antt`, which is in the contracts of `Chunks::new` and `Chunks::add` |
+| `base/proofs/` | Why it holds. Rattle checks these, so you need not. `Examples.antt` has worked examples |
+| `check/` | `base-check`, which answers questions about `base/` for the tests (`src/rattle-base/check.ts`) |
+| `serve/` | `base-serve`, a small service on 127.0.0.1 and a caller, to test the server and the client of `base/` (`src/rattle-base/server.test.ts`, `client.test.ts`) |
+| `bin/` | The programs, and what they were built from: `built.json` has the fields of `core/bin/built.json`, but `program` has a hash for each program, by its name |
+| `build.sh` | Proves each program, checks that broken versions are refused, and writes `bin/` |
+
+## JSON
+
+**What Rattle checked** (the contracts of `read` and `write` in `base/src/json.rt`):
+
+- If a text is exactly what is written of a well-formed value, `read` gives that value back.
+- `write` adds exactly what is written of the value, and changes nothing before it. So reading what was written of a
+  well-formed value gives the value again.
+- Whatever bytes `read` is given, a value that it accepts is well formed: at most 64 arrays and objects one inside another,
+  each `Int` from -(2^53 - 1) to 2^53 - 1, each `Raw` a JSON number that `Int` does not cover, each string and key UTF-8.
+- What is written of such a value has no byte under 32 in it, so it is one line. The byte 127 is written as it is.
+- The code does not panic.
+
+**What is only tested** (`src/rattle-base/json.test.ts`, against `JSON.parse` and `JSON.stringify` on the same bytes):
+
+- That what is written is what `JSON.stringify` writes. `specs/Json.antt` says what is written, and that it says the same as
+  JavaScript is not proved.
+- How a text is read that `write` would not write: with space, or with other escapes, such as `\/` and `\u00e9`.
+- That what is not JSON is refused, and by which name.
+- Everything `base-check` itself does with its input and output. It has no contract.
+
+**The contracts do not say that a call ends.** Each holds of a call that returns. `read` goes at most 64 deep, but `write`
+goes as deep as the value it is given. Nor do they say how much memory a call takes: `read` has no limit on the length of
+its text, so its caller has to have one.
+
+### Where it differs from JavaScript
+
+Refused by `read`, though `JSON.parse` takes it:
+
+| Text | Refused as |
+|---|---|
+| Half of a surrogate pair alone in a `\u` escape: `"\ud800"` | `Utf8` |
+| A string with bytes that are not UTF-8, which JavaScript replaces with U+FFFD before `JSON.parse` sees them | `Utf8` |
+| More than 64 arrays and objects one inside another | `Depth` |
+
+Accepted, and written in another way than `JSON.stringify(JSON.parse(text))`:
+
+| Text | Here | JavaScript |
+|---|---|---|
+| A number that is not a whole one from -(2^53 - 1) to 2^53 - 1, or is written in another way: `1.50`, `1e3`, `-0`, `9007199254740993` | Keeps its text | `1.5`, `1000`, `0`, `9007199254740992`, and `null` for `1e400` |
+| A key that comes twice: `{"a":1,"b":2,"a":3}` | Every member is kept, in order | The last value, in the first place: `{"a":3,"b":2}` |
+| A key that is a whole number under 2^32 - 1: `{"b":1,"2":2}` | Keeps its place | Goes first: `{"2":2,"b":1}` |
+
+A test pins each of these. No other difference from `JSON.parse` is known. The host's `rawJson` takes more than `JSON.parse` does:
+see "Requests from the door", below.
+
+### What is left to the caller
+
+- **To choose among members with the same key.** An `Obj` is a list with every member, in order, and there is no `get` yet. JavaScript
+  has the last of them. So a caller takes the last, or refuses an object that has a key twice. `member` in `serve/src/main.rt` gives
+  the first, and may, since its callers refuse any object with a member too many. It is not one to copy.
+- To give `read` a text of a length that it has the memory for.
+
+## SHA-256 and the door's message
+
+`sha256` gives the digest of some bytes. `door_message` gives the text that the door signs for each request to a host, as
+`doorAuthMessage` in `src/door-auth.ts` does. It checks no signature.
+
+**What Rattle checked:** the code does not panic. Nothing else.
+
+**What is only tested** (`src/rattle-base/message.test.ts`):
+
+- That a digest is right, against the published examples and against `node:crypto` on 20,000 random inputs, of every length
+  from 0 to 300 bytes among them. No contract says it.
+- That the message is the one of `doorAuthMessage`, on 5,000 random requests. No contract says this either.
+
+### Where the message differs from JavaScript
+
+`door_message` leaves four things to its caller, and may give another text than `doorAuthMessage` when they are not seen to:
+
+- **The origin** has to be in the form that `new URL(x).origin` gives. `doorAuthMessage` puts it in that form itself.
+- **The method** has to be ASCII. `door_message` puts only the letters a to z in upper case, where `toUpperCase` also changes
+  others: `é` to `É`, `ß` to `SS`, `ı` to `I`. For ASCII the two do the same.
+- **The body** has to be UTF-8, so a service has to refuse one that is not. `door_message` hashes the bytes as they are. The host in
+  TypeScript decodes the body first (`rawJson` in `src/door-auth.ts`), so it hashes U+FFFD in place of bad bytes. And it unpacks one
+  that is compressed before it hashes it ("Requests from the door", below).
+- **The time** has to be at most 2^53 - 1. `door_message` writes any `u64` exactly, and a JavaScript number may not hold it.
+
+`base-check` refuses these, though `doorAuthMessage` takes them:
+
+| In `[origin, method, path, body, ts]` | Refused as |
+|---|---|
+| A method that is not ASCII, also one that `toUpperCase` leaves as it is | `method` |
+| A `ts` that is negative, over 2^53 - 1, or not written as a whole number: `-1`, `1.5`, `1e3`, `-0` | `ts` |
+| Half of a surrogate pair in a string, which JavaScript hashes as U+FFFD | `Utf8` |
+
+A test pins each of these, that the origin is taken as it is given, and that a body which is not UTF-8 is hashed as it is.
+`m` can't bring `door_message` such a body or a larger `ts`, so the body is pinned through `s`, and the time by its refusal.
+No other difference is known.
+
+## HTTP heads and bodies
+
+`http/head.rt` reads the head of a request or a response, and writes one. `http/body.rt` says how long a body is, and joins
+one that comes in chunks. These two open no socket: they are given bytes. Two readers of one connection who disagree where a
+message ends can be made to take a part of one for another, so what others read in more than one way is refused.
+
+**What Rattle checked** (the contracts, with `base/specs/Http.antt`):
+
+- `no_injection`: when `write_response` or `write_request` gives a head, its bytes are exactly these lines, each with CR LF
+  after it: the first, one for each header given, in order, `name: value`, then `Content-Length`, and the blank one. And a
+  reader that also ends a line at a carriage return or a line feed alone finds the same lines, and no more.
+- `one_length`: of the lines after its first, exactly one has the name `Content-Length` or `Transfer-Encoding`, in any case
+  and with any spaces or tabs in it or around it, and it is the `Content-Length` of the body's length that was given.
+- `length_is_one`: `length_of` gives a number only when there is one `Content-Length`, which is digits alone that write that
+  number, no `Transfer-Encoding`, and the number is within the limit. It gives `Chunked` only when there is one
+  `Transfer-Encoding`, which is `chunked` in any case and nothing else, and no `Content-Length`. It gives `None` only when
+  there is neither. Anything else is refused.
+- `within`: a body that `unchunk` gives is within the limit, and took no more bytes than there were. The same holds each time
+  that bytes are added to a body as it comes (`Chunks::add`): what was taken so far, with what is still to come of a chunk
+  that was let in, is within the limit, and what is left for extensions and trailers never grows past 8,192 bytes.
+- `short`: while the body has not ended, at most 8,201 of the bytes that were given are left untaken, for the caller to bring
+  again. Of what follows a body that has ended it says nothing.
+- The code does not panic.
+
+**What is only tested** (`src/rattle-base/http-parse.test.ts`): that the head of a request is read rightly, against the
+server of `node:http` on loopback with 50,000 random heads and 10,000 damaged ones; that of a response, against its client with
+10,000 damaged heads; that chunks are joined rightly, against the server with 10,000 random bodies and 10,000 damaged ones;
+that a message ends at the same byte as for Node; what is refused, and by which name. These were not compared with Caddy.
+**The contracts do not say that a call ends,** nor that what is well formed is taken.
+
+**Limits.** A head has at most 16,384 bytes, with its blank line, and 1,000 headers. A `Content-Length` has at most 19 digits,
+and the size of a chunk 8. All the extensions and trailers of one body have at most 8,192 bytes together, where each trailer
+counts with its CR LF. A chunk over the limit is refused when its size is read, before its bytes come.
+
+### Where it differs from node:http
+
+Refused here, though `node:http` takes it:
+
+| In the head of a request, and all but the second and third row in that of a response | Refused as |
+|---|---|
+| A byte over 0x7e in a value, which Node reads as latin1 | `Syntax` |
+| A target that does not start with `/`, such as `http://a.example/` or `*`, or that has a `#` | `Syntax` |
+| Two spaces in the first line, or a first line with no version | `Syntax` |
+| A blank line before the first | `Syntax` |
+| `HTTP/2.0` or `HTTP/0.9` | `Version` |
+| A `Transfer-Encoding` that is not `chunked` alone. Node gives the request to its handler, and may fail later | `Syntax` |
+| A `Transfer-Encoding` in HTTP/1.0 | `Syntax` |
+| A `Content-Length` of more than 19 digits, also when the first are zeros | `TooLong` |
+
+| In the head of a response | Refused as |
+|---|---|
+| Two lines `Transfer-Encoding: chunked`, which Node's client takes as one. Its server refuses them in a request | `Conflict` |
+| A status under 100 or over 599: `600`, `999`, `000`, and `099`, which Node reads as 99 | `Syntax` |
+| A phrase after the status with a byte over 0x7e, or with a control character that is not a tab | `Syntax` |
+
+| In a body in chunks | Refused as |
+|---|---|
+| A size of more than 8 digits, also when the first are zeros | `TooLong` |
+| An extension with quotes, with nothing after its `=`, or with nothing between two `;` | `Syntax` |
+| A byte over 0x7e in a trailer | `Syntax` |
+| More than 8,192 bytes of extensions and trailers | `TooLong` |
+
+Taken here, though `node:http` refuses it: a method that Node does not know, such as `BREW` or `get`, and `CONNECT` with a
+path. A method is any token, and the service has to refuse those that it does not have.
+
+A test pins each of these. The comparisons above, with Node 22, found no other. They changed one place in a valid message, so
+they do not say that there is none.
+
+### What is left to the caller
+
+`http/server.rt` sees to all of these that concern a request, and leaves unknown methods to its handler. `http/client.rt` sees
+to those that concern a response.
+
+- To find the end of the head, the first CR LF CR LF, and to stop at 16,384 bytes without one.
+- `Host`: none, or more than one, is not refused. Node answers 400 for none in HTTP/1.1.
+- No body follows the head of a response to `HEAD`, or one with status 1xx, 204 or 304, whatever `length_of` says.
+- A response whose length is not said ends with its connection. A request whose length is not said has no body.
+- To read a body that comes in pieces with `Chunks`, which takes each byte once. `unchunk` starts at the first byte. After
+  `add` has said that the body ended, or has refused it, it must not be called again.
+
+`write_response` gives nothing for a status under 200 or over 599, or for a 204 or 304 with a body. It writes
+`Content-Length: 0` for a 204, which RFC 9110 asks a server not to send.
+
+### Requests from the door
+
+The host in TypeScript reads these in another way than `base/` does, so a host in Rattle has to refuse them, or do as it does.
+`src/rattle-base/door.test.ts` shows both sides of each.
+
+| | `rawJson` and `requireDoor` | Here |
+|---|---|---|
+| `x-charter-door-sig` or `x-charter-door-ts` twice | Node joins the two with `, `, and the answer is 401, also when both are the same | `Request.headers` has each. **A caller has to refuse a request that names a header it relies on more than once** |
+| `Content-Type` twice | The first counts. If that is not JSON the body is not read, and the hash is that of the empty text | `Request.headers` has each, in order |
+| `Content-Encoding: gzip`, and the others that Express unpacks | The body is unpacked, and that is what is hashed and read | Hashed as it came. It is not JSON. **Refuse any `Content-Encoding`** |
+| A byte order mark before the JSON | Passed over when it is read, and hashed with the rest | Hashed the same. `read` refuses it |
+| `charset=utf-16le`, as an example of a `charset` that is not UTF-8 | Read in that form, and hashed as if it were UTF-8, with U+FFFD for what is not | Hashed as it came. `read` refuses it |
+| A body of no bytes, sent as JSON | Read as `{}`, and hashed as the empty text | Hashed the same. `read` refuses it |
+
+## The server
+
+`serve` in `http/server.rt` answers HTTP/1.1 on a listener, with a thread for each connection, and gives each request and its
+body to a handler. It stands behind Caddy: it has no TLS, and no defence against many clients but the limits below.
+
+**What Rattle checked:** the server is memory safe and does not panic, for any handler that never panics, and a handler that may
+panic is refused. The heads and bodies that it reads and writes go through the functions above, and their contracts hold here
+too. That is all: **no contract says when it answers, what, or that a limit is kept.**
+
+**What is only tested** (`src/rattle-base/server.test.ts`, with `base-serve`): its answers, against an Express app put together as
+the host's is; the limits and the closes below; that a client that leaves, 512 that stall, and random bytes stop nobody else;
+the same calls through Caddy 2.10.2, over HTTP/2 and HTTP/1.1, with a length and without.
+
+**What was only tried by hand:** that a thread which Linux refuses closes that one connection; that an `accept` which fails is
+tried again after 100 ms; and what becomes of a handler's headers, below. When memory runs out the process ends, and no
+contract says that it can't.
+
+| Limit | `Limits::usual()` | When it is met |
+|---|---|---|
+| `head_ms`: the whole head, from its first byte, or from the start of the connection | 10 s | Closed, with no answer |
+| `body_ms`: the whole body, from the end of the head. The same again for the whole answer | 30 s | Closed, with no answer |
+| `idle_ms`: from the end of an answer to the next first byte. Caddy waits 2 minutes, so this is more | 125 s | Closed |
+| `body`: bytes in a body | 163,840 | 413 `{"error":"bad_request"}`, from the length alone if it is said, and closed |
+| `connections` at once | 128 | 503 `{"error":"capacity"}`, and closed. 64 of these at once have a second to read it, and any more are closed at once |
+| `requests` on one connection | 1,000 | The last is answered as any other, with `Connection: close`, and closed. What came behind it gets no answer, and was not looked at |
+| A head of 16,384 bytes | | 400 `{"error":"bad_request"}`, and closed |
+
+- A head or a length that is refused gets that 400, and so does a request that does not name one `Host`. HTTP/1.0 may name none.
+- It closes after a refusal, after HTTP/1.0, after `Connection: close`, and after the last request of a connection. The last answer says `Connection: close`. Then it
+  reads on for at most a second and 1 MiB, since a close with bytes unread can destroy the answer. A client that sends more
+  after a 413 may not see it.
+- Linux keeps at most 128 new connections waiting for the server to take them, which is what Rattle's library asks for. Node asks for
+  511. When 512 clients came at the same moment and sent much at once, it was seen that Linux reset some of them, up to 102, before the server
+  had them. A Node server with 128 had the same.
+- `Expect: 100-continue` gets its 100 if the body is wanted and none of it came. Any other `Expect` is passed over, where Node
+  answers 417.
+- An answer to `HEAD` keeps its length and loses its body. Which paths answer `HEAD` is for the handler.
+- A handler's `Connection` header is left out. Any other header or status that `write_response` refuses makes the answer
+  500 `{"error":"internal"}`.
+- It sends no `Date`. Caddy adds one.
+- Chunks are taken as they come, and a wrong one is refused when its line or its data ends. Only a line that has not ended, of
+  at most about 8 KiB, is looked at again when more comes.
+- Nothing bounds the time of the handler. One that blocks holds its place among the connections, so to bound it is for the
+  handler.
+- Memory: 512 connections that each hold back the end of a body of 163,000 bytes took 261 MiB in all when it came in
+  chunks of one byte, and 220 MiB in one chunk. Whoever sets a limit adds to this what the handler and its answers take.
+- A connection keeps most of what its largest requests took until it ends, as each thread has a heap of its own. That is why it ends
+  after `requests`. This is the most that `base-serve` took while each connection echoed 999 bodies of random length, up to `body`:
+
+  | Bodies | 128 connections | 256 connections |
+  |---|---|---|
+  | One long string | 225 MiB | 444 MiB |
+  | The same, in chunks | 358 MiB | 710 MiB |
+  | `[1,1,..]`, the most values for its bytes | 450 MiB | 828 MiB |
+
+  So `usual()` has 128. These are the heaviest bodies we tried, and a handler that keeps more than this one does needs more: whoever
+  sets `connections` has to fit it to the memory there is. After the third kind 88 to 100 MiB stayed when all had left,
+  with no steady growth over three rounds.
+- Before there was a limit on `requests`, one hour under load failed its test: memory went from 118 MiB after 5 minutes to 146 MiB, and
+  10% more was allowed. With it, and ten times as many large bodies, the median of each minute stayed between 97 and 100 MiB for 20 minutes, where it
+  had gone from 111 to 152 MiB.
+- The hour again, with the limit (`docs/rattle-stage-2-report.md`), passed: 87.8 million calls from 50 clients, one in ten hostile, and no wrong
+  answer among those that could be checked. 62 MiB after 5 minutes and 60 at the end, never over 73, and 4 once the clients had left.
+
+`base-serve <port> [head_ms body_ms idle_ms connections requests]` writes its port to its output, and Linux chooses one for 0.
+`GET /v1/health` gives `{"ok":true}`, `POST /echo` the JSON it was sent, a body that is not JSON 400 `{"error":"bad_request"}`,
+and anything else 404 `{"error":"not_found"}`. Unlike Express it takes a path only as it is written here, reads JSON whatever
+its `Content-Type`, and takes a number, a string, `true`, `false` or `null` alone.
+
+`base-serve keep <folder> <port> [..]` has two routes more, for the soak (`scripts/rattle-base-soak.ts`): `POST /saved` replaces
+`<folder>/saved.json` with the JSON it was sent, and `POST /records` adds an object or an array to `<folder>/records.jsonl`. Each gives
+`{"ok":true}` once that is synced, 400 for what it does not take, and 500 `{"error":"internal"}` if the file failed, after which the
+record may be there all the same. One lock is around both, since `store.rt` has none.
+
+`base-serve call`, `sign` and `descriptors` read JSON from their input, make calls with the client below, and write one JSON
+object. `serve/src/main.rt` says what is in them.
+
+## The client
+
+`call` in `http/client.rt` sends one request on a connection of its own, to a loopback address (127.0.0.0/8 or `::1`) or a Unix socket, and gives the
+answer.
+`sign_with` sends one message to a signer on a Unix socket and gives its signature. Both have one limit of time, `ms`, for all of
+it, the connecting too. Neither ever tries again. There is no TLS: a call that leaves the machine goes through a proxy on it, below.
+
+**What an error says.** Code that moves money has to treat the first two and the last three differently:
+
+| Error | What happened | Can the other side have acted? |
+|---|---|---|
+| `Connect` | There was no connection. An address that is not loopback gives this too, and so does a name: nothing is looked up | No |
+| `NotSent` | No byte of the request was written: it can't be, as it was given, or the connection took none | No |
+| `NoAnswer` | All of the request was written, or a part, and the other side closed or was silent before the head was whole | **Yes** |
+| `Head` | What came is not the head of an answer, or has over 16,384 bytes with those passed over, or is a 101 | **Yes** |
+| `Body` | The body is cut short, late, malformed or over `limit`, or the head says its length in more than one way, or in none after a request that was written only in part | **Yes** |
+
+**What Rattle checked:** the client does not panic, and is memory safe. That holds with the two `unsafe` calls in `unix_socket`
+(`http/socket.rt`) too, which put a new socket in the place of another and close its first descriptor. What is not covered is which
+file or socket a descriptor reaches after them: that is read from the code, and tested. The head of the request is made by
+`write_request`, the length of the answer is judged by `length_of`, and chunks are joined by `Chunks::add`, so their contracts
+hold here too. That is all: **no contract says which error is given, that a limit of time is kept, or that nothing is sent twice.**
+
+**What is only tested** (`src/rattle-base/client.test.ts`, with `base-serve call` and `base-serve sign`): the bytes that are sent; the
+answers that are read, whole and a byte at a time; each error in the table, and that there was one connection; the limit of time;
+an answer that comes before the request was read, such as a 413; that a request signed through a signer passes `verifyDoorRequest`;
+Docker's `/version`; and the way out through Caddy 2.10.2.
+
+Also that 1,000 calls that worked and 2,000 that were refused, in one process, leave no descriptor open.
+
+**What is not tested:** a `NotSent` from a connection that was made and then took no byte. In the tests each comes from a request that
+can't be written.
+
+- It writes `Host`, `Connection: close` and `Content-Length` itself. With one of these or `Transfer-Encoding` among the headers it
+  gives `NotSent` and connects to nobody.
+- If the request can't be written to its end, it looks for an answer in the time that is left, since a server may refuse a
+  large body before it has read it. That answer has to say its length: without one, it can't be told from one that was cut by a
+  reset, and is `Body`. A signer that took only a part of the message gives `NoAnswer`, whatever it sent.
+- An answer from 100 to 199 is passed over, but for 101. After `HEAD`, 204 and 304 no body is read, whatever the head says.
+- The names of the answer's headers are in lower case, and the body is as it came. What follows the body is not looked at.
+- A signer's line has at most 1,024 bytes and one member, `signature`: `0x` and 130 hex digits in either case, given back as it
+  came. A signer that sent nothing is `NoAnswer`. Anything else, and anything that came with the line after its end, is `Body`.
+- Linux makes whoever connects to a Unix socket wait, without end, when too many wait already. Here that ends with `ms`.
+
+### What is left to the caller
+
+- **After `NoAnswer`, `Head` or `Body`, not to take it that nothing was done, and not to send it again** unless twice does no harm.
+  Find out first what became of it.
+- **Any status from 200 to 599 is an answer, also a 502 from a proxy, and that does not say that nothing was done.** Caddy gives the
+  same 502 when it could not connect and when the other side left after it had read the request.
+- An answer with no length ends where its connection does, so one that was cut short can look whole. Whether the answer says what
+  it has to say, such as whole JSON, is for the caller to see.
+- To follow a redirect, or not. To look at the status and at `Content-Type`.
+- To give a `limit` that it has the memory for, and an `ms`.
+- To check the signature if that matters: whose it is, and of what. After an error of `sign_with` but the first two there may be a
+  signature that the caller does not have.
+
+### The way out
+
+`deploy/egress/Caddyfile` is for a Caddy on the same machine that takes plain HTTP on three ports of 127.0.0.1 and passes it on over
+HTTPS: to the door, to the facilitator, and to the RPC. It says which variables it reads. Nothing runs it yet. What is tested: a
+certificate that the machine does not trust gives a 502 and the upstream is asked nothing; the upstream gets its own name as
+`Host`, and no `X-Forwarded-*` or `Via`; a proxy that the environment names is not used; an RPC path that is not set, or has a
+query or anything else but letters, digits and `. _ ~ / -`, gives a 502 and nothing is sent; the RPC gets the path that is set, whatever
+path and query the caller wrote; each call has a connection of its own and is made once; and when a call to the RPC fails,
+no part of its address or path is in what Caddy writes. The cost of that is that a 502 leaves no trace in its log.
+
+The tests bring their own authority in `SSL_CERT_FILE`, which Go reads in place of the machine's list. The file itself has no setting
+for it, and none that leaves the check out.
+
+## Files
+
+`store.rt` keeps what a service has to keep, in two kinds of file: one JSON value that is replaced whole (`replace`, `load`), as
+`LeaseStore` in `src/host/store.ts` has, and a JSON record on each line (`append`, `records`), as `GrantStore` in
+`src/door/grants.ts` has. `lines.rt` is the part of the second that opens no file: `records` reads with its `parse`, and that
+with `split`, and `append` writes what its `line` gives.
+
+**What Rattle checked** (the contracts in `base/src/lines.rt`, with `base/specs/Lines.antt`):
+
+- `split_joined`: lines with no line feed in them, each with one after it, are split into the same lines, the empty ones too, and
+  the end is not torn.
+- `whole`: of any text, the lines that `split` gives, each with its line feed, and then the torn end are the whole text. So no
+  byte is dropped, and an end is called torn exactly when something follows the last line feed.
+- `one_more`: a file whose end is torn or not, with what `line` gives after it, has the lines that it had, the torn end as a line
+  of its own if there was one, and the new record's line. `one_line`: a record with well-formed values has no line feed in it.
+- `reads_back`: from lines that were written of well-formed records, `parse` gives those records, in order, and none is lost.
+- The code of both modules does not panic.
+
+These speak of bytes in memory. **No contract says what is in a file, on a disk, or after a crash.**
+
+**What is only tested** (`src/rattle-base/store.test.ts`), of what `store.rt` does to a file: that `LeaseStore` and
+`GrantStore` read what it wrote, and it what they wrote; which errors it gives; the modes; a full disk; and that when it is killed
+at any moment of `replace`, 500 times, the file has the old value or the new one. How `parse` treats a line that was not written
+by `write` is tested too.
+
+**What is not tested:** that anything is synced, since no test fails when a sync is left out; what happens when one fails, that of
+the folder among them; the 64 MiB limit of `replace`; and a path with no folder in it, such as `f`.
+
+**Killing a process does not test a power cut.** What was written is still in the memory of Linux then, and reaches the disk
+later. That the calls which sync are made, and in which order, was looked at by hand, with `strace`. That the disk keeps what was
+synced is taken from Linux and from the disk. No test here cuts the power.
+
+| | What it does |
+|---|---|
+| `replace` | Removes a `<path>.tmp-rt` that was left, makes a new one with mode 0600, writes it, syncs it, renames it to `path`, and syncs the folder. After an error the old file is there, but for a failed sync of the folder, and the temporary one is removed if it can be |
+| `load` | None only when no file has that name. A file that is empty or not JSON is an error |
+| `append` | One write of the record and its line feed, and a line feed before them if the end is torn. Then it syncs the data. It makes a file with mode 0600 if there is none, and syncs the folder before the first record goes in. A write that took fewer bytes is the error `WriteZero`, and the next `append` ends what it left |
+| `records` | Reads the file, ends a torn last line in it, and syncs its data before it gives the records. If it can't end the line, as on a full disk, or can't sync, that is an error. A record that lacks only its line feed is kept. A line that can't be read is lost, and counted. A line with nothing in it but space is passed over and not counted |
+
+A file has at most 64 MiB (`LONGEST`). A longer one is refused before memory is taken for it, and `replace` and `append` refuse to
+make one, since it could not be read again. What is read takes more memory than its bytes: a file of nothing but short lines or
+short numbers takes many times its length. 64 MiB of the line `1` took 1,600 MiB in `base-check`, its answer included.
+
+### What is left to the caller
+
+- **One writer for each file.** Two calls that write one file must not overlap, in one process or in two. `records` is such a
+  call, since it may end a line. Nothing locks. `load` may run beside a `replace`.
+- **An `append` that gave an error may have put its record in the file all the same.** It is sure that nothing was written if the error
+  is `FileTooLarge`, or came from opening the file or from syncing its folder. A failed sync of the folder has no kind of its own, so
+  who can't tell it from one of the file takes it for that.
+- **`records` shows what can be read, and not what is on the disk.** After an `append` whose sync failed, Linux may show the
+  record and never write it, and no later success, of `records` or of another `append`, proves that it did. So give each record
+  an id, append it again under the same one, and drop repeats when reading. Or stop, and treat the file as suspect. A record that
+  a killed process wrote and did not sync is another case: `records` syncs it before it gives it.
+- If the sync of the folder fails, which is the last step of `replace`, the error is given though the new file is in place. A
+  power cut may then bring back the old one. The same holds after a process that was killed just before that sync, and `load`
+  syncs nothing.
+- To look at how many lines `records` lost. It is not an error.
+- A record has to be well formed, which is what `read` gives, or it may be lost when it is read. And it has to be an array or an
+  object: `12` is what is left of a `123` that was cut short.
+- To look at the shape of what comes back: any JSON is a record.
+- To make the folder, and to sync the one that it is in, or a power cut may take the new folder with all its files. The same goes
+  for the name of a file of records that something else made: `append` syncs the folder only while the file is empty.
+
+### Where it differs from the stores in TypeScript
+
+| | Here | `LeaseStore`, `GrantStore` |
+|---|---|---|
+| Sync | Before each call returns | None. Of the stores in `src/door`, only the two of the referrals sync, and not their folder |
+| A line that is not UTF-8 | Lost, and counted | Read, with U+FFFD in place of the bad bytes |
+| Lines that are lost | Counted | Passed over in silence |
+| A line of space that is not ASCII, such as U+00A0 | Lost, and counted | Passed over, as any space |
+| A record that is JSON and not a grant | Given to the caller | Passed over |
+| JSON that `JSON.parse` takes and `read` does not (above) | Lost, or an error of `load` | Read |
+| The folder is not there | `NotFound` when writing | It is made |
+| A file of records in a folder that may not be entered | An error | `GrantStore` takes it for no file |
+| A file over 64 MiB | An error | Read |
+| The temporary file | `<path>.tmp-rt`, and one that is left is removed by the next `replace` | `<path>.tmp-<pid>`, which stays |
+
+## base-check
+
+A question is one byte that names an operation, a length as 4 bytes with the lowest first, and that many bytes. An answer is
+one byte, 0 for ok or 1 for refused, a length the same way, and the bytes, which for a refusal are its name. A length over
+4 MiB ends the program with status 2, before memory is taken for it.
+
+| Operation | What it does | Refusals |
+|---|---|---|
+| `j` | Reads JSON and writes it back | `Syntax`, `Depth`, `Utf8`, `Trailing` |
+| `s` | The SHA-256 of the bytes, in hex | |
+| `m` | The door's message for a JSON array `[origin, method, path, body, ts]`: four strings and a whole number that is not negative | Those of `j`; `shape` for anything but five items of these types; `ts` for another number; `method` for one that is not ASCII |
+| `q` | The head of a request as JSON: `method`, `target`, `headers` as pairs, and `length`, which is a number up to 163,840, `"chunked"` or null | `Syntax`, `TooLong`, `Version`, `Conflict` |
+| `p` | The same for a response, with `status` in place of `method` and `target` | The same |
+| `w` | Writes a head: of a response for `[status, headers, length]`, of a request for `[method, target, headers, length]` | Those of `j`; `shape`; `None` for a head that it does not write |
+| `c` | Joins chunks. The limit comes first, as 4 bytes, and in the answer how many bytes the chunks took. The answer is empty if they have not all come | `Syntax`, `TooLong`, `Conflict`; `shape` with no limit |
+| `r` | Replaces a file: its path, a line feed, and the bytes. The answer is empty | `shape` with no line feed, and those of a file, below |
+| `l` | The JSON that a file holds. The path is all of the question, and the answer is empty if there is no file | Those of a file |
+| `a` | Adds a record: the path of the file, a line feed, and the record as JSON. The answer is empty | `shape`, those of `j` for the record, and those of a file |
+| `d` | The records of a file, as `[[record, ..], lost]` | Those of a file |
+| any other | | `op` |
+
+The last four work on files under the folder that is the program's only argument. They are refused as `folder` without one, and
+as `path` for a path that is empty, starts with `/`, or has a part `..`. A link in the folder is followed. An error of the file
+has the name of its `ErrorKind`: `NotFound` (the folder of the file is not there), `PermissionDenied`, `IsADirectory`,
+`InvalidData`, `FileTooLarge`, `StorageFull` or `WriteZero`, and `io` for any other.
+
+To add one, add a line to `answer` in `check/src/main.rt` and to this table. A test asks it with `ask()`.
+
+## Changing it
+
+The programs run on x86-64 Linux with AVX2 only, and are built on the Rattle server, in 2 minutes to 2 minutes and 20 seconds:
+
+```sh
+COPYFILE_DISABLE=1 tar --no-xattrs -cf - --exclude bin rattle | ssh root@<server> 'rm -rf /root/charter-rattle/rattle && mkdir -p /root/charter-rattle && tar xf - -C /root/charter-rattle && /root/charter-rattle/rattle/build.sh'
+scp 'root@<server>:/root/charter-rattle/rattle/bin/*' rattle/bin/
+```
+
+The tests in `src/rattle-base/` need four things there, or some of them skip: a user that is not root, since root may read
+everything; a tmpfs of 64 KiB, in `RATTLE_SMALL_DISK`; Caddy 2.10.2, in `CADDY`; and Docker's socket,
+which one test asks for `/version` and nothing else. From a copy of the repo with its
+`node_modules` for Linux, all of it readable by that user:
+
+```sh
+docker run --rm --init --user 1000:1000 --group-add "$(stat -c %g /var/run/docker.sock)" -v /var/run/docker.sock:/var/run/docker.sock --cpus 6 --memory 6g -v "$PWD:/w:ro" -w /w -v <folder>/caddy:/caddy:ro \
+  -e CADDY=/caddy -e HOME=/tmp -e RATTLE_SMALL_DISK=/small --tmpfs /small:size=64k,mode=1777 \
+  node:22 node --test --import tsx 'src/rattle-base/*.test.ts'
+```
+
+`src/rattle-base/built.test.ts` fails when anything here but this file changed and `bin/` did not.
+
+The programs also contain parts of Rattle's standard library, under Apache-2.0 (`core/LICENSE-APACHE`) and the licenses named
+in Rattle's `NOTICE` at the commit in `bin/built.json`.

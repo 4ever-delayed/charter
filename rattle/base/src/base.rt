@@ -1,0 +1,19 @@
+//! What Charter's Rattle programs share, a module each. rattle/build.sh copies this folder into each program as `base`.
+
+/// The text that the door signs for each request to a host.
+pub mod door_message;
+
+/// HTTP/1.1: the heads and bodies of its messages, a server, and a client.
+pub mod http;
+
+/// JSON: reading it, and writing it, nearly as `JSON.stringify` does.
+pub mod json;
+
+/// A file of lines, as bytes: one JSON value on each.
+pub mod lines;
+
+/// SHA-256, and bytes in hex.
+pub mod sha256;
+
+/// Files: one that is replaced whole, and one that records are added to.
+pub mod store;
