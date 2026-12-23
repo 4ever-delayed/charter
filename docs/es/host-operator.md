@@ -4,7 +4,7 @@ Guía breve para quien ejecuta un host de Charter por primera vez. Los nombres d
 
 ## Qué es un host
 
-Un host es una máquina siempre encendida que sirve su propia oferta y recibe arrendamientos pagados. Charter no lo vetala: el operador ve lo que corre en su máquina y puede leer el disco de un home.
+Un host es una máquina siempre encendida que sirve su propia oferta y recibe arrendamientos pagados. Charter no lo veta: el operador ve lo que corre en su máquina y puede leer el disco de un home.
 
 ## Requisitos
 
@@ -21,7 +21,7 @@ Un host es una máquina siempre encendida que sirve su propia oferta y recibe ar
 
 ## Intervalos de pago
 
-El arrendatario paga a la puerta por x402 en Base; la puerta paga al host un voucher por tick pagado, al tick price con el que abrió el arriendo. `tickPrice` en `/v1/offers` ya incluye la comisión de la puerta (`CHARTER_DOOR_FEE`). 30 días son 720 horas, o 60 dormido. Un home con `home.sleep` vive 12 veces más lento por hora pagada. La documentación de precios y estados vive en el README del repo y en https://charterhome.dev/llms.txt.
+El arrendatario paga a la puerta por x402 en Base; la puerta paga al host un voucher por tick pagado, al tick price con el que abrió el arriendo. `tickPrice` en `/v1/offers` ya incluye la comisión de la puerta (`CHARTER_DOOR_FEE`). 30 días son 720 horas, o 60 horas dormido. Un home con `home.sleep` vive 12 veces más lento por hora pagada. La documentación de precios y estados vive en el README del repo y en https://charterhome.dev/llms.txt.
 
 ## Antes de operar en serio
 
