@@ -181,7 +181,10 @@ test('a folder renamed while a backup runs is in it all the same', opts, async (
   assert.equal(arm, false);
   rmSync(join(w.home, 'a_renamed'), { recursive: true });
   assert.equal(await restoreHome({}, w.deps()), 0, w.said());
-  assert.equal(readFileSync(join(w.home, 'a_renamed', 'f'), 'utf8'), 'moved');
+  // Under its old name when restic read it before it moved, under the new one when it had to go over the home again.
+  const name = ['zdir', 'a_renamed'].find((n) => existsSync(join(w.home, n, 'f')));
+  assert.ok(name, w.said());
+  assert.equal(readFileSync(join(w.home, name, 'f'), 'utf8'), 'moved');
 });
 
 test('an unreadable file makes a partial backup that restore passes over', { ...opts, skip: opts.skip || (process.getuid() === 0 ? 'root reads every file' : false) }, async (t) => {
