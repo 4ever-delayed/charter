@@ -14,7 +14,7 @@ Rattle code that reads and writes JSON, answers and makes web requests, and save
 |---|---|
 | The first hour, 50 clients without a pause, one call in ten hostile, 2 CPUs and 1 GiB of memory | 89.6 million calls, 0 wrong. For one call in twenty, hostile ones with no single right answer, we could check little or nothing. Same process throughout. All 3,600 records and the saved file were right |
 | Memory in that hour | **Failed:** 118 MiB after the warm-up, 146 MiB at the end (1 MiB is about a million bytes). Threads and open files stayed level |
-| The second hour, the same load after the change | 87.8 million calls, 0 wrong, checked as in the first. Same process throughout. All 3,600 records and the saved file were right |
+| The second hour, the same load after the change | 87.8 million calls, 0 wrong, checked as in the first. The test has since been made stricter, and that version has run for one minute only. Same process throughout. All 3,600 records and the saved file were right |
 | Memory in the second hour | **Passed:** 62 MiB after the warm-up, 60 MiB at the end. Threads and open files stayed level |
 | Small requests, 50 at a time, against the host's current set-up (Express) | About 9 times as many a second: 105,000 against 11,600, and 82,000 against 8,800 with 1 KB |
 | Requests of 100 KB, 50 at a time | About twice as many: 4,400 against 2,200 |
@@ -26,7 +26,7 @@ Rattle code that reads and writes JSON, answers and makes web requests, and save
 
 **The memory.** Each connection keeps room for the largest requests it has had until it closes. In the first hour the 50 that carry
 the normal calls never closed. Now each closes after 1,000 requests, and the caller opens another. With ten times as many large requests, memory
-then stayed under 100 MiB for 20 minutes, where it had grown from 111 to 152 MiB before. We also cut the connections allowed at once from 512
+then stayed at about 100 MiB for 20 minutes, where it had grown from 111 to 152 MiB before. We also cut the connections allowed at once from 512
 to 128: with the heaviest requests we tried, 256 took 828 MiB, and 128 took 450 MiB. A service that keeps more for each request will need a lower limit still.
 
 **The speed** was measured before that change. It compares two test routes on one machine. Rattle used both CPUs and Express little more than one. Neither checked a signature,

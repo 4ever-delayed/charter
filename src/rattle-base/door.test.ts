@@ -1,5 +1,5 @@
 // Where a Rattle host could judge a request from the door in another way than the host in TypeScript, though both read the same bytes
-// (rattle/README.md, "What is left to the caller"). Each test shows what the TypeScript host does and what rattle/base gives.
+// (rattle/README.md, "Requests from the door"). Each test shows what the TypeScript host does and what rattle/base gives.
 import { test, type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';

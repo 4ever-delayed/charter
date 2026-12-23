@@ -183,6 +183,9 @@ to those that concern a response.
 - To read a body that comes in pieces with `Chunks`, which takes each byte once. `unchunk` starts at the first byte. After
   `add` has said that the body ended, or has refused it, it must not be called again.
 
+`write_response` gives nothing for a status under 200 or over 599, or for a 204 or 304 with a body. It writes
+`Content-Length: 0` for a 204, which RFC 9110 asks a server not to send.
+
 ### Requests from the door
 
 The host in TypeScript reads these in another way than `base/` does, so a host in Rattle has to refuse them, or do as it does.
@@ -196,9 +199,6 @@ The host in TypeScript reads these in another way than `base/` does, so a host i
 | A byte order mark before the JSON | Passed over when it is read, and hashed with the rest | Hashed the same. `read` refuses it |
 | `charset=utf-16le`, as an example of a `charset` that is not UTF-8 | Read in that form, and hashed as if it were UTF-8, with U+FFFD for what is not | Hashed as it came. `read` refuses it |
 | A body of no bytes, sent as JSON | Read as `{}`, and hashed as the empty text | Hashed the same. `read` refuses it |
-
-`write_response` gives nothing for a status under 200 or over 599, or for a 204 or 304 with a body. It writes
-`Content-Length: 0` for a 204, which RFC 9110 asks a server not to send.
 
 ## The server
 
@@ -259,7 +259,7 @@ contract says that it can't.
   sets `connections` has to fit it to the memory there is. After the third kind 88 to 100 MiB stayed when all had left,
   with no steady growth over three rounds.
 - Before there was a limit on `requests`, one hour under load failed its test: memory went from 118 MiB after 5 minutes to 146 MiB, and
-  10% more was allowed. With it, and ten times as many large bodies, it stayed between 97 and 100 MiB for 20 minutes, where it
+  10% more was allowed. With it, and ten times as many large bodies, the median of each minute stayed between 97 and 100 MiB for 20 minutes, where it
   had gone from 111 to 152 MiB.
 - The hour again, with the limit (`docs/rattle-stage-2-report.md`), passed: 87.8 million calls from 50 clients, one in ten hostile, and no wrong
   answer among those that could be checked. 62 MiB after 5 minutes and 60 at the end, never over 73, and 4 once the clients had left.
