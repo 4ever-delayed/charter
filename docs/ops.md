@@ -1249,6 +1249,7 @@ a voucher has gone out in a call, a check that then fails is never the door's ow
 | 10 | `CHARTER_CORE_PAID` | `~/.config/charter/env` of the host user | `charter-rattle-hel1` 2026-12-22 09:23, hel1 2026-12-22 11:01 |
 | 11 | `CHARTER_CORE_CAPITAL` | `/root/charter-door/door.env` | 2026-12-22 11:55 |
 | 12 | `CHARTER_CORE_REFUND` | `/root/charter-allow/allow.env` | 2026-12-22 11:55 |
+| 13 | `CHARTER_CORE_FLOOR` | `/root/charter-door/door.env` | 2026-12-23 09:31 |
 
 **What was not done first.** An earlier version of this file asked for 100,000 random runs of each of kinds 2 to 10, and a replay of
 live records, before `on`. The owner chose to turn them on without either. What each was tested with is under "Checked" in its section;
@@ -1606,9 +1607,10 @@ comes with it: kind 13's line has seven numbers more, so an older program fails 
 
 **What is left.** In the simulations (`src/door/floor-slept.test.ts`, the long run with `CHARTER_SLEPT_LONG=1`: every payer that can pay a sleeping
 home, against a host that lies about its paid time) a host is paid at most one hour more than an honest one. A home that was asleep before this door ran is counted
-only from the first read after it. Two answers of a host leave the hours that follow
-uncounted, so a dishonest one can give them to be paid at the awake rate as before: that a wake is due, to an empty sleep call after an
-earlier sleep (a call that names a wake time counts whatever it says), and no answer at all, which the renter sees as an error. After the first wake of a repeating
+only from the first read after it. A host that answers an
+empty sleep call after an earlier sleep with a wake that is due, or gives no answer at all, leaves the hours that follow uncounted, to be
+paid at the awake rate. Neither passes for a sleep: the renter is answered 409 `waking` or 502, as by a host that refuses. A call that
+names a wake time counts whatever the host says of it. After the first wake of a repeating
 schedule the hours asleep are counted, but whether the home is asleep at a given moment is the host's word. A host that wakes a home
 early, or never puts it to sleep, is not paid sooner for it. The host's too-late time is not limited here either.
 With `on`, a program without kind 13 stops the door at start with `CHARTER_CORE_FLOOR needs a newer charter-core`. The undo is the setting.

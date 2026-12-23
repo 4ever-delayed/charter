@@ -86,6 +86,9 @@ function named(s: Partial<SleepState>): SleepRequest {
   return isTime(s.everyMinutes) && isTime(s.awakeMinutes) ? { wakeAt: s.wakeAt, everyMinutes: s.everyMinutes, awakeMinutes: s.awakeMinutes } : { wakeAt: s.wakeAt };
 }
 
+/** Whether the host names a wake that is due, or will be within WAKE_SLACK_MS: the home may wake at any moment. */
+export const wakeIsDue = (said: Partial<SleepState> | null | undefined, now: number): boolean => isTime(said?.wakeAt) && said.wakeAt <= now + WAKE_SLACK_MS;
+
 /**
  * The host said yes to a sleep. `before` is the record before the call, `sent` when it went out, `ask` the call's schedule
  * and `said` the sleep the host answers with. The schedule is the one asked for. An empty call keeps the schedule the home
@@ -97,7 +100,7 @@ export function fellAsleep(before: SleepRecord | undefined, sent: number, now: n
   if (ask.wakeAt !== undefined) return count(slept, now, ask);
   if (before && before.unsure === undefined && surelyAsleep(before, now)) return before;
   // A home that never slept has no wake that could be due, whatever its host says.
-  if (before && isTime(said?.wakeAt) && said.wakeAt <= now + WAKE_SLACK_MS) return before.unsure === undefined ? before : { slept, unsure: before.unsure };
+  if (before && wakeIsDue(said, now)) return before.unsure === undefined ? before : { slept, unsure: before.unsure };
   if (before?.unsure !== undefined) return count(slept, now, named(said ?? {}));
   if (before?.since !== undefined && before.wake !== undefined && before.every !== undefined && before.awake !== undefined) {
     const at = nextWake({ wakeAt: before.wake, everyMinutes: before.every / MINUTE_MS, awakeMinutes: before.awake / MINUTE_MS }, now)!;
