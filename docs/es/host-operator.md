@@ -28,3 +28,10 @@ El arrendatario paga a la puerta por x402 en Base; la puerta paga al host un vou
 - Verifica que tu oferta responde y que el probe pasa de forma estable.
 - Revisa `/v1/offers` y el estado de tu host en `GET /v1/hosts` de la puerta (`probing`, `listed`, `hidden`, `dropped`).
 - Mantén respaldo de las claves y de la configuración del host.
+
+## Enlaces canónicos
+
+- Registro de oferta: `GET /v1/offer` y `POST /v1/hosts` (ver docs de registration).
+- Probe: puerto alcanzable publicado en el offer; límite 0.02 USDC por tick, una vez al día; tres fallos seguidos te sacan del door.
+- Pagos: intervalos 720 h / 30 d, casas dormidas cobran 60 horas; ver docs de payments.
+- Índice en español: esta guía vive en `docs/es/`, enlázala desde el README de docs.
