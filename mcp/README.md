@@ -85,7 +85,7 @@ A job tool waits up to 40 seconds by default, under most clients' tool timeout. 
 
 ## Using a home without a shell
 
-An agent that has these tools and no shell can use the home it rents. Needs a release after 0.14.0, and the OpenSSH client (`ssh` and `ssh-keygen`; macOS and most Linux systems have both) on the machine the server runs on. The connection goes straight from that machine to the home. **The host's operator, an independent party, can read everything you send and everything in the home: send no secrets.**
+An agent that has these tools and no shell can use the home it rents. Needs 0.15.0 or later, and the OpenSSH client (`ssh` and `ssh-keygen`; macOS and most Linux systems have both) on the machine the server runs on. The connection goes straight from that machine to the home. **The host's operator, an independent party, can read everything you send and everything in the home: send no secrets.**
 
 1. `charter_rent_home` with no `sshKeys`. It makes a key at `~/.charter/home_ed25519` when there is none and says so. The private key never leaves the machine. **Losing that file loses the home and everything on it, so keep a copy.** The same key always opens the same home; for a second one give other `sshKeys`.
 2. `charter_lease` until it shows `ssh`.

@@ -229,7 +229,7 @@ test('put takes text, replaces the file whole, and keeps an old one when it cann
   assert.equal((await putFile(u, at(), { path: join(home.root, 'empty'), content: '' })).bytes, 0);
   assert.equal((await getFile(u, at(), { path: join(home.root, 'empty') })).text, '');
   await assert.rejects(putFile(u, at(), { path: home.root, content: 'x' }), /is a folder/);
-  await assert.rejects(putFile(u, at(), { path: `${path}/x`, content: 'x' }), /ot a directory|File exists/);
+  await assert.rejects(putFile(u, at(), { path: `${path}/x`, content: 'x' }), /ot a directory|(File|Already) exists/);
   await assert.rejects(putFile(u, at(), { path: 'a\nb', content: 'x' }), /control character/);
   await assert.rejects(putFile(u, at(), { path: '', content: 'x' }), /empty/);
   await assert.rejects(putFile(u, at(), { path }), /one of the two/);
