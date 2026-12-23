@@ -18,7 +18,8 @@ import { socialView, type SocialOptin } from './optin-codes.js';
 import { offerOfSnapshot, snapshotOffer, type DoorLedger, type LeaseOutcome, type LossKind } from './ledger.js';
 import { CapitalCapError, DepositPendingError, DepositTimeoutError, MAX_OUTPUT_PARTS, NotCheckedError } from './host-http.js';
 import type { FloorCore, TimeoutCore } from './core-shadow.js';
-import { askAbout, floorFields, floorOf, floorQuestion, floorVerdict, paidTimeShown, shownLease, type FloorQuestion } from './floor-rule.js';
+import { askAbout, floorFields, floorOf, floorQuestion, floorVerdict, paidTimeShown, showsAsleep, shownLease, type FloorQuestion } from './floor-rule.js';
+import { readAsleep } from './sleep-record.js';
 import { timeoutOk } from './deposit-rule.js';
 import { publicRecord, rankOffers, type HostRecord, type HostRegistry } from './hosts.js';
 import { hostRoutes } from './hosts-routes.js';
@@ -29,7 +30,7 @@ import { mountSleep } from './sleep-routes.js';
 import { CAMPAIGN_PATH, CAMPAIGN_TARGET } from './campaign.js';
 import { logRequests, type RequestSink } from './reqlog.js';
 import { MAX_TIMEOUT_SECONDS, MIN_WINDOW_SECONDS, SETTLE_MARGIN_SECONDS, isPayerFault, microToUsdc, paymentIdOf, settleReasonOf, settleTxOf, type Gate, type PaymentId, type Schemes, type TestHooks, type X402Config } from '../x402/seller.js';
-import { asleep } from '../sleep.js';
+import { asleep, SLEEP_HOURS_PER_PAID_HOUR } from '../sleep.js';
 import { MAX_INTERVAL_SECONDS } from '../offer.js';
 import { realGate, stubGate } from './x402.js';
 import { openApiDoc } from './openapi.js';
@@ -538,6 +539,11 @@ export function doorApp(deps: DoorDeps): express.Express {
   const seen = (id: string, lease: Lease): void => {
     statuses.set(id, { lease, at: now() });
     const rec = ledger.get(id);
+    // A home the door is not sure of, and whose host says it is asleep: its sleep counts from here.
+    if (rec?.slept && lease.state === 'running' && asleep(lease)) {
+      const sleeping = readAsleep(rec.sleeping, now(), lease.sleep!);
+      if (sleeping !== rec.sleeping) ledger.setSleeping(id, sleeping);
+    }
     // Only a lease the door paid a tick on can have run to completion; an unpaid open never credits a finish.
     if ((rec?.ticksPaidToHost ?? 0) > 0 && (lease.state === 'done' || (lease.state === 'closed' && lease.closedReason === 'max_intervals'))) outcome(id, 'finished');
     else if (lease.state === 'closed' && lease.closedReason === 'boot_failed') outcome(id, 'host_failed');
@@ -608,7 +614,7 @@ export function doorApp(deps: DoorDeps): express.Express {
   /** A host's lease as payers are shown it, by the door's record as it stands now (src/door/floor-rule.ts). */
   const shown = (id: string, lease: Lease): Lease => {
     const rec = ledger.get(id);
-    return rec ? shownLease(lease, rec) : lease;
+    return rec ? shownLease(lease, rec, now()) : lease;
   };
 
   /** The host's lease, as payers are shown it. */
@@ -1233,12 +1239,15 @@ export function doorApp(deps: DoorDeps): express.Express {
       }
       const unpaidRec = ledger.get(id)!;
       const counted = { ...unpaidRec, ticksPaidToHost: unpaidRec.ticksPaidToHost + 1 };
-      const paidThrough = paidTimeShown(counted, t.paidThrough);
+      const last = statuses.get(id)?.lease;
+      const at = now();
+      const resting = last !== undefined && showsAsleep(last, counted, at);
+      const paidThrough = paidTimeShown(counted, t.paidThrough, at, resting);
       ledger.hostTick(id, now(), paidThrough);
       // A home's disk is on the host its first paid tick reached: renewals and re-opens go there.
       const rec = ledger.get(id)!;
       // The money has moved, so the renter is answered whatever charter-core says; the next read of the lease waits for its yes.
-      void timeChecked(id, askAbout(counted, t.paidThrough));
+      void timeChecked(id, askAbout(counted, t.paidThrough, at, resting));
       if (rec.homeId && rec.ticksPaidToHost === 1 && registry.homeHost(rec.homeId) !== offer.hostId) registry.setHomeHost(rec.homeId, offer.hostId);
       res.locals.hostPaid = { leaseId: id, price: offer.tickPrice };
       res.status(200).json(answer({ ...t, paidThrough }));
@@ -1490,7 +1499,7 @@ export function doorApp(deps: DoorDeps): express.Express {
       const said = await hostLease(id);
       const lease = shown(id, said);
       const rec = ledger.get(id);
-      const asked = rec && floorQuestion(said, rec);
+      const asked = rec && floorQuestion(said, rec, now());
       if (!(await timeChecked(id, asked))) return void res.status(503).json({ error: 'retry_later' });
       const offer = rec && offerOfSnapshot(rec.offer);
       const by = paidBy(id);
@@ -1498,7 +1507,7 @@ export function doorApp(deps: DoorDeps): express.Express {
         lease,
         stopped: rec?.stopped ?? false,
         // The paid time ends no earlier than this, by the door's own record and not the host's word.
-        ...(asked ? { paidAtLeast: floorOf(rec!) } : {}),
+        ...(asked ? { paidAtLeast: floorOf(rec!, now()) } : {}),
         // Who pays this lease's ticks besides its renter: the home's own renew loop stands aside for it.
         ...(by ? { paidBy: by } : {}),
         ...(offer ? { offer: publicOffer(offer, registry.get(offer.hostId), leaseFee(id), false, shareFor(offer, leaseFee(id)), deps.sleep) } : {}),
@@ -1510,7 +1519,9 @@ export function doorApp(deps: DoorDeps): express.Express {
     }
   });
 
-  if (deps.sleep) mountSleep(app, { now, known, paidBy, seen, shown, api: (id) => deps.api(leaseOffer(id)), slept: (id) => ledger.markSlept(id), notSlept: (id) => ledger.unmarkSlept(id) });
+  if (deps.sleep) mountSleep(app, { now, known, paidBy, seen, shown, api: (id) => deps.api(leaseOffer(id)), slept: (id) => ledger.markSlept(id), notSlept: (id) => ledger.unmarkSlept(id),
+    rateKnown: (id) => (ledger.get(id)?.offer.home?.sleep?.hoursPerPaidHour ?? SLEEP_HOURS_PER_PAID_HOUR) === SLEEP_HOURS_PER_PAID_HOUR,
+    record: (id) => ledger.get(id)?.sleeping, setRecord: (id, r) => ledger.setSleeping(id, r) });
 
   /** A valid part kept on disk, or undefined when it is not there (or is damaged). */
   const storedPart = (id: string, part: number): OutputPart | undefined => {

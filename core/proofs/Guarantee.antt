@@ -334,25 +334,41 @@ no_credit = refl
 a_refund_field_missing : answer (bytes "12 46 161000 1") ≡ bytes "1 0 no unreadable\n"
 a_refund_field_missing = refl
 
--- ---- Kind 13: `13 <id> <opened> <interval> <ticks> <said>`
+-- ---- Kind 13: `13 <id> <opened> <interval> <ticks> <slept> <since> <wake> <every> <awake> <now> <resting> <said>`
 
 -- Two hours paid, and the host says that the time ran out long ago.
-an_early_time : answer (bytes "13 47 1000 3600000 2 1") ≡ bytes "13 47 show 7201000\n"
+an_early_time : answer (bytes "13 47 1000 3600000 2 0 0 0 0 0 0 0 1") ≡ bytes "13 47 show 7201000\n"
 an_early_time = refl
 
 -- It names no time at all.
-no_time_named : answer (bytes "13 48 1000 3600000 2 0") ≡ bytes "13 48 show 7201000\n"
+no_time_named : answer (bytes "13 48 1000 3600000 2 0 0 0 0 0 0 0 0") ≡ bytes "13 48 show 7201000\n"
 no_time_named = refl
 
--- A later time, as a home that has slept has: the host's own.
-a_later_time : answer (bytes "13 49 1000 3600000 2 9000000") ≡ bytes "13 49 show 9000000\n"
+-- A later time: the host's own.
+a_later_time : answer (bytes "13 49 1000 3600000 2 0 0 0 0 0 0 0 9000000") ≡ bytes "13 49 show 9000000\n"
 a_later_time = refl
 
-a_floor_too_big : answer (bytes "13 50 18446744073709551615 1 1 0") ≡ bytes "13 50 no too_big\n"
+a_floor_too_big : answer (bytes "13 50 18446744073709551615 1 1 0 0 0 0 0 0 0 0") ≡ bytes "13 50 no too_big\n"
 a_floor_too_big = refl
 
-ticks_too_many : answer (bytes "13 51 0 18446744073709551615 2 0") ≡ bytes "13 51 no too_big\n"
+ticks_too_many : answer (bytes "13 51 0 18446744073709551615 2 0 0 0 0 0 0 0 0") ≡ bytes "13 51 no too_big\n"
 ticks_too_many = refl
 
-a_floor_field_missing : answer (bytes "13 52 1000 3600000 2") ≡ bytes "1 0 no unreadable\n"
+a_floor_field_missing : answer (bytes "13 52 1000 3600000 2 0 0 0 0 0 0 0") ≡ bytes "1 0 no unreadable\n"
 a_floor_field_missing = refl
+
+-- Twelve hours asleep before this, awake now: they used one of the three paid hours.
+a_night_asleep : answer (bytes "13 53 1000 3600000 3 43200000 0 0 0 0 0 0 1") ≡ bytes "13 53 show 50401000\n"
+a_night_asleep = refl
+
+-- Asleep for twelve hours so far. Two hours are left, and they last a day.
+still_asleep : answer (bytes "13 54 1000 3600000 3 0 1000 0 0 0 43201000 1 1") ≡ bytes "13 54 show 129601000\n"
+still_asleep = refl
+
+-- The wake was due twelve hours in, and it is twenty hours on: the eight hours since then count as awake.
+after_the_wake : answer (bytes "13 55 1000 3600000 30 0 1000 43201000 0 0 72001000 0 1") ≡ bytes "13 55 show 147601000\n"
+after_the_wake = refl
+
+-- Awake for one hour of every thirteen from then on: of the next twenty-six, twenty-four asleep.
+on_a_schedule : answer (bytes "13 56 1000 3600000 30 0 1000 43201000 46800000 3600000 136801000 0 1") ≡ bytes "13 56 show 226801000\n"
+on_a_schedule = refl
