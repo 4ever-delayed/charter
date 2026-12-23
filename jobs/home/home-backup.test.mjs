@@ -1,5 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { spawn, spawnSync } from 'node:child_process';
 import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, readdirSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -565,17 +566,68 @@ test('--list shows each backup, whether it is complete, and changes nothing', as
   assert.deepEqual(w.calls.map((c) => c[0]), ['snapshots']);
 });
 
-test('a second run is refused while one is going, and a lock left by a dead one is taken over', (t) => {
+test('one run at a time in a box: a claim of a dead run is passed over, one whose restic still works is not', async (t) => {
   const file = join(tmp(t), 'lock');
-  const release = takeLock(file);
+  const dead = spawnSync(process.execPath, ['-e', '']).pid;
+  const first = takeLock(file);
   assert.throws(() => takeLock(file), /already running/);
-  release();
-  assert.equal(existsSync(file), false);
-  writeFileSync(file, '999999999');
-  takeLock(file)();
-  // The script was killed but the restic it started still runs.
-  writeFileSync(file, `999999999 ${process.pid}`);
+  first.release();
+  writeFileSync(`${file}.old`, String(dead));
+  const second = takeLock(file);
+  assert.ok(!existsSync(`${file}.old`));
+  second.hold(process.ppid);
+  assert.throws(() => takeLock(file), new RegExp(`already running.*${process.ppid}`));
+  second.release();
+  // The script was killed, and the restic it started was not.
+  writeFileSync(`${file}.old`, `${dead} ${process.ppid}`);
   assert.throws(() => takeLock(file), /already running/);
+  assert.deepEqual(readdirSync(join(file, '..')), ['lock.old']);
+});
+
+test('many runs that start at once after one was killed: never two of them go on', async (t) => {
+  const file = join(tmp(t), 'lock');
+  const dead = spawnSync(process.execPath, ['-e', '']).pid;
+  const code = `import { takeLock } from ${JSON.stringify(new URL('./home-backup.mjs', import.meta.url).href)};
+    process.stdout.write('ready');
+    process.stdin.once('data', () => {
+      try { takeLock(${JSON.stringify(file)}); process.stdout.write(' got'); } catch (e) { process.stdout.write(/already running/.test(e.message) ? ' refused' : e.stack); }
+    });`;
+  const runs = Array.from({ length: 6 }, () => spawn(process.execPath, ['--input-type=module', '-e', code], { stdio: ['pipe', 'pipe', 'inherit'] }));
+  t.after(() => runs.forEach((r) => r.kill('SIGKILL')));
+  const said = runs.map(() => '');
+  runs.forEach((r, i) => r.stdout.on('data', (c) => (said[i] += c)));
+  const until = (re) => Promise.all(runs.map((r, i) => new Promise((done) => {
+    const look = () => re.test(said[i]) && done();
+    r.stdout.on('data', look);
+    look();
+  })));
+  await until(/ready/);
+  writeFileSync(`${file}.old`, String(dead));
+  const all = until(/ready ./);
+  for (const r of runs) r.stdin.write('go');
+  await all;
+  assert.ok(said.every((x) => /^ready (got|refused)$/.test(x)), said.join('\n'));
+  assert.ok(said.filter((x) => x === 'ready got').length <= 1, said.join('\n'));
+});
+
+test('clearing away an earlier restore removes a link itself, and leaves what it points to alone', async (t) => {
+  const a = world(t);
+  await backupOnce({}, a.deps);
+  const id = a.complete()[0].id;
+  const b = world(t, { id: 'disk-b', storage: a.storage });
+  const other = tmp(t);
+  put(other, { 'sub/keep': 'mine' });
+  chmodSync(join(other, 'sub'), 0o755);
+  chmodSync(other, 0o755);
+  // One as a half-unpacked restore would be named, and one as a finished one.
+  symlinkSync(other, join(b.home, '.charter-restore-dead'));
+  symlinkSync(other, join(b.home, `.charter-restore-${id.slice(0, 16)}-ready`));
+  assert.equal(await restoreHome({}, b.deps), 0, b.said());
+  assert.equal(statSync(other).mode & 0o777, 0o755);
+  assert.equal(statSync(join(other, 'sub')).mode & 0o777, 0o755);
+  assert.equal(read(other, 'sub/keep'), 'mine');
+  assert.ok(b.calls.some((c) => c[0] === 'restore'));
+  assert.deepEqual(readdirSync(b.home).filter((n) => n.startsWith('.charter-restore')), []);
 });
 
 test('the command outside a home says it runs in one, before it reads any settings', async (t) => {

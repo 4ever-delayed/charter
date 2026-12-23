@@ -14,7 +14,7 @@ import {
   renameSync, rmSync, statfsSync, statSync, unlinkSync, writeFileSync,
 } from 'node:fs';
 import { hostname, tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 import { createInterface } from 'node:readline';
 
 const TENANT_HOME = '/home/tenant';
@@ -205,14 +205,13 @@ export function mergeInto(from, to, { overwrite = false } = {}) {
   return r;
 }
 
-/** Removes a tree that may hold read-only folders. */
+/** Removes a tree that may hold read-only folders. A link is removed itself, never followed. */
 function removeTree(dir) {
   const open = (p) => {
     chmodSync(p, 0o700);
     for (const e of readdirSync(p, { withFileTypes: true })) if (e.isDirectory()) open(join(p, e.name));
   };
-  if (!lstatOr(dir)) return;
-  open(dir);
+  if (lstatOr(dir)?.isDirectory()) open(dir);
   rmSync(dir, { recursive: true, force: true });
 }
 
@@ -479,7 +478,7 @@ export async function restoreHome({ list = false, from, overwrite = false } = {}
   // A folder of files unpacked and checked, but not all in place yet, is `-ready`: a restore that was cut short goes on from it.
   const stage = (f) => join(f, `${STAGING}${snap.id.slice(0, 16)}`);
   const ready = (f) => `${stage(f)}-ready`;
-  const resumed = folders.every((f) => existsSync(ready(f)));
+  const resumed = folders.every((f) => lstatOr(ready(f))?.isDirectory());
   try {
     for (const f of folders) for (const name of readdirSync(f)) if (name.startsWith(STAGING) && !(resumed && join(f, name) === ready(f))) removeTree(join(f, name));
   } catch (e) {
@@ -529,7 +528,12 @@ export async function restoreHome({ list = false, from, overwrite = false } = {}
   return 3;
 }
 
-/** One run at a time in a box. /tmp is empty at each start of the box, so no lock outlives one. */
+/**
+ * One run at a time in a box. Each run writes a claim of its own, `<file>.<random>`, and only then looks for others, so of two
+ * that start together at least one sees the other; both may give way, never may both go on. No name is used twice, so clearing
+ * a dead run's claim cannot remove a live one. /tmp is empty at each start of the box, so no claim outlives one.
+ * `hold` adds the restic at work to the claim: were this script killed, it would still hold the box.
+ */
 export function takeLock(file) {
   const alive = (pid) => {
     try {
@@ -539,17 +543,40 @@ export function takeLock(file) {
       return e.code === 'EPERM';
     }
   };
-  for (;;) {
-    try {
-      writeFileSync(file, String(process.pid), { flag: 'wx', mode: 0o644 });
-      return () => rmSync(file, { force: true });
-    } catch (e) {
-      if (e.code !== 'EEXIST') throw e;
+  const id = randomBytes(8).toString('hex');
+  const mine = `${file}.${id}`;
+  const release = () => rmSync(mine, { force: true });
+  // Renamed into place, so nobody reads half a claim.
+  const hold = (pid) => {
+    const draft = join(dirname(file), `.${id}.tmp`);
+    writeFileSync(draft, [process.pid, pid].filter(Boolean).join(' '), { mode: 0o644 });
+    renameSync(draft, mine);
+  };
+  hold();
+  try {
+    for (const name of readdirSync(dirname(file))) {
+      const other = join(dirname(file), name);
+      if (!name.startsWith(`${basename(file)}.`) || other === mine) continue;
+      let pids;
+      try {
+        pids = readFileSync(other, 'utf8').split(' ').map(Number);
+      } catch (e) {
+        if (e.code === 'ENOENT') continue;
+        throw e;
+      }
+      if (pids.some((pid) => !pid || alive(pid))) throw new Error(`a backup or restore is already running in this home (process ${pids.join(', ')})`);
+      try {
+        rmSync(other, { force: true });
+      } catch (e) {
+        // Root's, in /tmp: tenant cannot remove it, and it holds nothing.
+        if (e.code !== 'EPERM' && e.code !== 'EACCES') throw e;
+      }
     }
-    const pids = readFileSync(file, 'utf8').split(' ').map(Number);
-    if (pids.some((pid) => !pid || alive(pid))) throw new Error(`a backup or restore is already running in this home (process ${pids.join(', ')})`);
-    rmSync(file, { force: true });
+  } catch (e) {
+    release();
+    throw e;
   }
+  return { hold, release };
 }
 
 export async function main(cmd, flags, env, { log: say = console.log, bin = RESTIC } = {}) {
@@ -568,23 +595,21 @@ export async function main(cmd, flags, env, { log: say = console.log, bin = REST
 
   const lock = join(tmpdir(), 'charter-backup.lock');
   let child;
-  let held = false;
+  let claim;
   let stopping = false;
   const onChild = (c) => {
     child = c;
-    // Were this script killed, the restic it started would still hold the box.
-    if (held) writeFileSync(lock, [process.pid, c?.pid].filter(Boolean).join(' '));
+    claim?.hold(c?.pid);
   };
   // Root's cache and temporary files are apart from tenant's, who could not write to them.
   const work = join(stateDir, uid === 0 ? 'root' : 'tenant');
   const locked = async (fn) => {
-    const release = takeLock(lock);
-    held = true;
+    claim = takeLock(lock);
     try {
       return await fn();
     } finally {
-      held = false;
-      release();
+      claim.release();
+      claim = undefined;
     }
   };
   const make = () => {
@@ -613,7 +638,7 @@ export async function main(cmd, flags, env, { log: say = console.log, bin = REST
     process.on(signal, () => {
       stopping = true;
       if (child) return child.kill('SIGINT');
-      if (held) rmSync(lock, { force: true });
+      claim?.release();
       process.exit(143);
     });
   }
