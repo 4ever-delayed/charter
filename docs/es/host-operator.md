@@ -4,26 +4,27 @@ Guía breve para quien ejecuta un host de Charter por primera vez. Los nombres d
 
 ## Qué es un host
 
-Un host es una máquina que ejecuta el software de Charter y participa en la red. Cualquier persona puede operar un host en hardware y red comunes, según el objetivo declarado del proyecto.
+Un host es una máquina siempre encendida que sirve su propia oferta y recibe arrendamientos pagados. Charter no lo vetala: el operador ve lo que corre en su máquina y puede leer el disco de un home.
 
-## Requisitos de hardware y red (alto nivel)
+## Requisitos
 
-- Una máquina siempre encendida con arquitectura común (x86-64 o equivalente).
-- Conexión estable a internet y un puerto alcanzable para los probes.
-- Espacio en disco para registros y estado local.
+- Máquina siempre encendida con HTTPS público (el host sirve su oferta por su propia dirección HTTPS).
+- USDC en Base para el cobro; la puerta paga al host por su propio canal x402 `batch-settlement`.
+- Para un home: SSH público (`ssh -p <port> tenant@<host>`) y salida de red solo por el cliente Anyone del host, como hace `deploy/host/`.
 
-## Flujo de registro, probe y listing
+## Registro, probe y listing
 
-1. Registra tu host en el flujo de registro del proyecto.
-2. Espera o ejecuta el probe: la red comprueba que tu host responde.
-3. Cuando el probe pasa, tu host aparece en el listing y puede recibir trabajo.
+1. **Oferta.** El host sirve `GET /v1/offer` (gratis) en su dirección HTTPS pública: tamaño, intervalo, tick price, imágenes, slots de home y su `payTo` en Base. Su URL es su identidad: `hostId` es el sha256 de la URL normalizada.
+2. **Registro.** En el boot el host manda su URL a la puerta con `POST /v1/hosts`.
+3. **Probe.** La puerta encola un probe: un arriendo pagado de `charter-job-python` que hashea un nonce elegido por la puerta. Los probes corren como máximo una vez al día por host; un probe paga como máximo 0.02 USDC por su tick, así que un host con precio mayor lo falla.
+4. **Listing.** El host queda listado cuando el probe pasa. Tres probes fallidos seguidos lo descartan y debe registrarse de nuevo; dos arrendamientos fallidos seguidos lo ocultan hasta que un probe pase.
 
 ## Intervalos de pago
 
-Los pagos se acumulan y se liberan en intervalos definidos por el proyecto; el calendario y el monto exacto los publica la documentación de pagos. Conserva tus credenciales de cobro actualizadas antes del primer intervalo.
+El arrendatario paga a la puerta por x402 en Base; la puerta paga al host un voucher por tick pagado, al tick price con el que abrió el arriendo. `tickPrice` en `/v1/offers` ya incluye la comisión de la puerta (`CHARTER_DOOR_FEE`). 30 días son 720 horas, o 60 dormido. Un home con `home.sleep` vive 12 veces más lento por hora pagada. La documentación de precios y estados vive en el README del repo y en https://charterhome.dev/llms.txt.
 
 ## Antes de operar en serio
 
-- Verifica que el probe pasa de forma estable.
-- Revisa la documentación de pagos y sus intervalos.
-- Mantén respaldo de las credenciales y de la configuración del host.
+- Verifica que tu oferta responde y que el probe pasa de forma estable.
+- Revisa `/v1/offers` y el estado de tu host en `GET /v1/hosts` de la puerta (`probing`, `listed`, `hidden`, `dropped`).
+- Mantén respaldo de las claves y de la configuración del host.
