@@ -46,7 +46,10 @@ Decided earlier and not reopened: all in on Rattle (2026-12-20); the wording rul
 - Rattle is a research preview, published 2026-12-17, not maintained, x86-64 Linux with AVX2 only. Its authors say not to
   deploy it or to verify untrusted code with it. Charter pins one compiler commit (`core/bin/built.json`) and in practice
   owns that compiler: an upstream change is taken on purpose, never by accident.
-- Its standard library has no HTTP, TLS, JSON, Keccak or secp256k1. Charter writes them.
+- Its standard library has no HTTP, TLS, JSON, Keccak or secp256k1. Charter writes them, but for TLS, which stays with Caddy.
+- It can't start a process. The host runs `losetup`, `mkfs.ext4` and `truncate` for the disks of homes, so something outside
+  Rattle has to do that. A small helper with a fixed list of actions would be a "not Rattle" row on the public list, and goal 1
+  would have to allow it. Drew has not decided this yet, and stage 3 needs it. Docker needs no process: it has a socket.
 - Proving needs the Rattle server (`charter-rattle-hel1`). Builds happen there; binaries are committed with what they were
   built from, and a test fails when source changed and the binary did not.
 - A proof covers the contract as written, and nothing about speed, timing or the runtime's own system calls.
@@ -181,7 +184,9 @@ description; X bio; LinkedIn tagline and About; both bots' fact files; one annou
 - **Being first.** Silence until the finish gives up the early claim. The public list is the answer to that; whether an
   earlier, smaller announcement is wanted is Drew's to say later.
 - **The language.** Unmaintained upstream means Charter fixes compiler bugs itself or works around them.
-- **Speed.** Nothing is known yet about a Rattle HTTP server under the door's load. Stage 2 measures it.
+- **Speed.** Stage 2 measured the server (`docs/rattle-stage-2-report.md`): on the same two CPUs it answered small requests about
+  nine times as often as the host's Express set-up, and requests of 100 KB twice as often. That was on one machine with two test routes. It says
+  nothing of the door's real traffic, or of a route that checks a signature, so each service is measured again as it moves.
 - **Two copies.** While both exist, every change is made twice. The 30-day rule keeps that window open on purpose.
 
 ## Left to the builder

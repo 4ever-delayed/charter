@@ -314,8 +314,8 @@ let keeping = Promise.resolve();
 for (let second = 1; second <= seconds; second++) {
   const failed = (error: unknown): void => wrong(`beside the clients: ${String(error)}`, '', '');
   keeping = keeping.then(() => keep(second)).catch(failed);
-  // One that could not end before the run does is not begun.
-  if (seconds - second > (BODY_MS + SLACK) / 1_000) beside.push(stall(second % 2 === 0).catch(failed));
+  // They go on to the end, so that the last minute has as many as the others, and are waited for after it.
+  beside.push(stall(second % 2 === 0).catch(failed));
   await sleep(Math.max(0, start + second * 1_000 - performance.now()));
   try {
     const now = find();

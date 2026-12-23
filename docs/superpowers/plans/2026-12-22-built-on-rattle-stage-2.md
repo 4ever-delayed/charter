@@ -4,7 +4,7 @@
 
 **Goal:** Rattle code that reads and writes JSON, serves and calls HTTP/1.1, and keeps files the way Charter's TypeScript does, tested against that TypeScript, so that stage 3 can build a host on it.
 
-**Architecture:** One folder of shared Rattle source, `rattle/base/`, with the parsing and writing in pure functions that never panic, and a thin layer around them that touches sockets and files. A test program, `base-check`, answers framed questions so that TypeScript tests compare both sides on the same bytes. A second one, `base-serve`, is a small server used for hostile clients, load and a 24-hour run. Nothing in this stage serves a renter, holds a key or moves money.
+**Architecture:** One folder of shared Rattle source, `rattle/base/`, with the parsing and writing in pure functions that never panic, and a thin layer around them that touches sockets and files. A test program, `base-check`, answers framed questions so that TypeScript tests compare both sides on the same bytes. A second one, `base-serve`, is a small server used for hostile clients, load and a one-hour run. Nothing in this stage serves a renter, holds a key or moves money.
 
 **Tech Stack:** Rattle at commit `3237c149…` (pinned in `core/build.sh`), built on `charter-rattle-hel1`; TypeScript tests on Node (`node --test --import tsx`); Caddy for outgoing TLS; no new npm dependency.
 
@@ -260,7 +260,9 @@ TypeScript's stores do not sync to disk today, except referral payouts. Rattle's
 - [ ] **Step 3: Implement.** The Caddyfile has one site per address, bound to 127.0.0.1, each `reverse_proxy https://…` with the upstream's own `Host`. An address that holds a secret (the RPC) comes from the environment, never the file. No access log: paths can hold secrets.
 - [ ] **Step 4: Run, commit.** Expected: PASS.
 
-### Task 8: A day of running, and the report
+### Task 8: An hour under load, and the report
+
+Drew dropped the 24-hour run on 2026-12-22. Step 3 is one hour under heavy load, and the report says that no 24-hour run was done.
 
 **Files:**
 - Create: `scripts/rattle-base-soak.ts`, `docs/rattle-stage-2-report.md`
@@ -268,7 +270,7 @@ TypeScript's stores do not sync to disk today, except referral payouts. Rattle's
 
 - [ ] **Step 1: Write the soak script.** It drives `base-serve` on loopback with 50 clients: 90% valid calls, 10% hostile ones from Task 5, one saved file and one appended record a second. Each minute it writes calls, failures, p99, memory, threads and open files.
 - [ ] **Step 2: Run it for one minute.** Expected: no wrong answer.
-- [ ] **Step 3: Run it for 24 hours** on the Rattle server with 2 CPUs and 1 GB. It passes when no answer was wrong, the process id never changed, and memory and open files at the end are within 10% of the first hour's.
+- [ ] **Step 3: Run it for one hour** under heavy load on the Rattle server with 2 CPUs and 1 GB. It passes when no answer was wrong, the process id never changed, and memory, threads and open files at the end are within 10% of the values after a 5-minute warm-up.
 - [ ] **Step 4: Measure for the report:** `base-serve` against the host's Express app with the same calls; proof time and memory at 1, 2 and 4 times this code (the compiler's docs warn of a step limit on very large crates, and the door is about 10,000 lines); an append with and without its sync.
 - [ ] **Step 5: Write the report** for Drew, one page: what works, what each contract says, what is only tested, what the compiler could not do, and what that means for stages 3 to 6.
 - [ ] **Step 6: Run the full suite** as stage 1 did, and the `rattle/build.sh` log at the final commit. Commit.

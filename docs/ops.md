@@ -1670,6 +1670,39 @@ Publish only with the owner's yes, and only after the spec links resolve on GitH
 
 **Taking it down.** Remove the setting and recreate the door (404 at once), then take the link and the line out again.
 
+## The shared Rattle base (`rattle/`)
+
+**Nothing runs it yet.** `rattle/` is what Charter's services will need once they are written in Rattle: JSON, SHA-256, an HTTP/1.1
+server and client, and files (`rattle/base/`). `base-check` and `base-serve`, built from it, exist for its tests only. No image and
+no unit has them. `deploy/egress/Caddyfile`, the way out over HTTPS, is not installed anywhere either. `core/` (`charter-core`, above) is
+another program and is in charge. `rattle/README.md` says what Rattle checked, what is only tested, and what a caller has to see to.
+
+**To build**, on the Rattle host only, in about two and a half minutes and at most 9 CPUs: the two commands under "Changing it" in
+`rattle/README.md`. The first copies `rattle/` there and runs `build.sh`, which has to end with the content of `built.json`. The second brings
+`bin/` back, to be committed with the source. `src/rattle-base/built.test.ts` fails when one was changed without the other.
+
+**To test**, `node --test --import tsx 'src/rattle-base/*.test.ts'`. What runs depends on where:
+
+| Where | Runs | Skips |
+|---|---|---|
+| The Rattle host, with the `docker run` under "Changing it" | All 87 | None |
+| GitHub CI (`npm test`) | 80, the one that asks Docker among them. Counted in a container set up as CI is | 7: the six through Caddy, as CI's image has no Caddy, and the one on a full disk, which needs a small tmpfs |
+| A Mac | 1, that the programs were built from the source | 86, as the programs run on x86-64 Linux only |
+
+So a change to the server, the client, the files or the egress Caddyfile is tested whole only by a run on the Rattle host.
+
+**A long run**, with `base-serve` and the clients on CPUs of their own (`scripts/rattle-base-soak.ts` says what it checks). From a copy of the
+repo there with its Linux `node_modules`, and `<folder>` empty and writable by user 1000:
+
+```sh
+docker run -d --name soak --user 1000:1000 --network none --cpuset-cpus 2,3 -v "$PWD:/w:ro" -v <folder>:/keep -w /w node:22 \
+  sh -c 'until grep -qx base-serve /proc/[0-9]*/comm; do sleep 1; done; sleep 1; exec node --import tsx scripts/rattle-base-soak.ts /keep 3790 3600'
+docker run -d --name soak-serve --user 1000:1000 --network container:soak --pid container:soak --cpuset-cpus 0,1 --memory 1g --memory-swap 1g \
+  -v "$PWD/rattle/bin:/bin-rt:ro" -v <folder>:/keep node:22 /bin-rt/base-serve keep /keep 3790
+docker logs -f soak     # a line a minute, then one with "passed"
+docker rm -f soak-serve soak
+```
+
 ## The Rattle host
 
 `charter-rattle-hel1`, 2.30.148.119: 12 shared CPUs, 24 GB of memory, 40 GB of swap, 451 GB of disk, Ubuntu 24.04. Log in

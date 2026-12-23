@@ -218,6 +218,10 @@ contract says that it can't.
   handler.
 - Memory: 512 connections that each hold back the end of a body of 163,000 bytes took 263 MB in all when it came in
   chunks of one byte, and 226 MB in one chunk. Whoever sets a limit adds to this what the handler and its answers take.
+- A connection keeps most of what its largest requests took until it ends, as each thread has a heap of its own. 50 connections that
+  lasted, and echoed bodies of up to 160 KB, held 96 MB, and 512 held 864 MB. So `connections` has to fit the memory there is.
+- One hour under load (`docs/rattle-stage-2-report.md`): 89.6 million calls from 50 clients, one in ten hostile, and no wrong answer.
+  Memory went from 120 MB after 5 minutes to 149 MB, which is more than the 10% that the run allowed, and was 4 MB once they had left.
 
 `base-serve <port> [head_ms body_ms idle_ms connections]` writes its port to its output, and Linux chooses one for 0.
 `GET /v1/health` gives `{"ok":true}`, `POST /echo` the JSON it was sent, a body that is not JSON 400 `{"error":"bad_request"}`,
