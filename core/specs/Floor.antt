@@ -1,0 +1,25 @@
+-- Kind 13: the paid time a payer is shown.
+--
+-- Everyone who pays a lease pays the next tick when its paid time is about to run out, and that time comes from the host, a
+-- stranger. A host that names an earlier one is paid early, again and again. The door knows better: it opened the lease and
+-- paid each tick, and each tick bought at least one interval (asleep it buys more, never less). It asks this before it shows
+-- a host's paid time (src/door/floor-rule.ts), with when it opened the lease, the offer's interval, the ticks it has paid
+-- and the time the host names, or 0 for none.
+
+from RattleGenerated.Prelude use cond, ltb, ℕ, ◌*◌, ◌+◌, ◌^◌, ◌≡◌, ◌≤◌
+from Rattle.job.types use Show, ShowBig, Shown
+
+-- The later of what the host says and what the paid ticks bought at the least. The product and the sum must be under 2^64,
+-- or the answer is ShowBig.
+abbrev pub decide_floor : (opened interval ticks said : ℕ) → Shown
+decide_floor opened interval ticks said =
+    cond (ltb (interval * ticks) (2 ^ 64))
+      (cond (ltb (opened + interval * ticks) (2 ^ 64))
+        (cond (ltb (opened + interval * ticks) said) (Show said) (Show (opened + interval * ticks)))
+        ShowBig)
+      ShowBig
+
+-- The rule itself: the time shown is never before the last interval that was paid for ends, counted from the opening, and
+-- never before what the host says.
+abbrev pub Shows : (opened interval ticks said until : ℕ) → Type 0
+Shows opened interval ticks said until = (opened + interval * ticks ≤ until) × (said ≤ until)

@@ -119,6 +119,10 @@ as_many refused forgets-the-hosts-before "$(goals rules-risk-total_of)" src/rule
 as_many refused refunds-while-open "$(goals rules-refund-decide)" src/rules/refund.rt 'if closed != 1 {' 'if closed != 1 && false {'
 as_many refused refunds-twice "$(goals rules-refund-decide)" src/rules/refund.rt 'if sent != 0 {' 'if sent != 0 && false {'
 as_many refused refunds-too-little "$(goals rules-refund-decide)" src/rules/refund.rt 'Refunded::Refund(credit)' 'Refunded::Refund(credit - 1)'
+# Kind 13: a host's early time shown as it is; one interval less than was paid for; a host's later time hidden.
+as_many refused shows-an-early-time "$(goals rules-floor-decide)" src/rules/floor.rt 'if said > floor {' 'if said > 0 {'
+as_many refused forgets-a-tick "$(goals rules-floor-decide)" src/rules/floor.rt 'Shown::Show(floor)' 'Shown::Show(floor - interval)'
+as_many refused hides-a-later-time "$(goals rules-floor-decide)" src/rules/floor.rt 'return Shown::Show(said);' 'return Shown::Show(floor);'
 # The worked examples and the written-out claim are checked too.
 as_many refused a-false-example proofs/Guarantee.antt proofs/Guarantee.antt 'bytes "1 7 sign 55000\n"' 'bytes "1 7 sign 55001\n"'
 

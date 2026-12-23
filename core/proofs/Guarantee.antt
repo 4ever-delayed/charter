@@ -70,7 +70,7 @@ another_version : answer (bytes "2 7 5000 5000 50000 50000 0") ≡ bytes "1 0 no
 another_version = refl
 
 -- A kind that has no rule yet, and a kind with a leading zero.
-an_unknown_kind : answer (bytes "13 7 5000 5000 50000 50000 0") ≡ bytes "1 0 no unreadable\n"
+an_unknown_kind : answer (bytes "14 7 5000 5000 50000 50000 0") ≡ bytes "1 0 no unreadable\n"
 an_unknown_kind = refl
 
 kind_01 : answer (bytes "01 7 5000 5000 50000 50000 0") ≡ bytes "1 0 no unreadable\n"
@@ -333,3 +333,26 @@ no_credit = refl
 
 a_refund_field_missing : answer (bytes "12 46 161000 1") ≡ bytes "1 0 no unreadable\n"
 a_refund_field_missing = refl
+
+-- ---- Kind 13: `13 <id> <opened> <interval> <ticks> <said>`
+
+-- Two hours paid, and the host says that the time ran out long ago.
+an_early_time : answer (bytes "13 47 1000 3600000 2 1") ≡ bytes "13 47 show 7201000\n"
+an_early_time = refl
+
+-- It names no time at all.
+no_time_named : answer (bytes "13 48 1000 3600000 2 0") ≡ bytes "13 48 show 7201000\n"
+no_time_named = refl
+
+-- A later time, as a home that has slept has: the host's own.
+a_later_time : answer (bytes "13 49 1000 3600000 2 9000000") ≡ bytes "13 49 show 9000000\n"
+a_later_time = refl
+
+a_floor_too_big : answer (bytes "13 50 18446744073709551615 1 1 0") ≡ bytes "13 50 no too_big\n"
+a_floor_too_big = refl
+
+ticks_too_many : answer (bytes "13 51 0 18446744073709551615 2 0") ≡ bytes "13 51 no too_big\n"
+ticks_too_many = refl
+
+a_floor_field_missing : answer (bytes "13 52 1000 3600000 2") ≡ bytes "1 0 no unreadable\n"
+a_floor_field_missing = refl

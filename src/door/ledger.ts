@@ -76,7 +76,7 @@ export interface DoorLease {
   referral?: string;
   /** Epoch ms of the newest tick the host accepted. */
   lastTickAt?: number;
-  /** Epoch ms the paid time runs out, as the host answered the newest accepted tick. Absent until a tick after the ledger kept it. */
+  /** Epoch ms the paid time runs out, as the renter was shown it after the newest accepted tick (src/door/floor-rule.ts). Absent until a tick after the ledger kept it. */
   paidThrough?: number;
   /** The lease was asked to sleep: its host may have rescaled the paid time since, so `paidThrough` here is no guide to when it ends. */
   slept?: boolean;

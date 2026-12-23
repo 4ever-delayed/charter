@@ -239,7 +239,9 @@ export async function renewLoop({ leaseId, maxIntervals = 720, once = false }, d
     const resting = typeof lease.sleep === 'object' && lease.sleep !== null && lease.sleep.phase !== 'awake';
     const file = paidThroughFile();
     const through = resting && file !== undefined ? file : Math.max(lease.paidThrough ?? 0, file ?? 0);
-    const due = through - (resting && file === undefined ? interval * 12 : interval / 2);
+    // The file and a sleeping home's time are the host's word. `paidAtLeast` is the door's: what the paid ticks bought at
+    // the least, so nothing is due before half an interval ahead of it.
+    const due = Math.max(through - (resting && file === undefined ? interval * 12 : interval / 2), (st.body.paidAtLeast ?? 0) - interval / 2);
     if (lease.state === 'running' && now() < due) {
       await sleep(Math.min(due - now(), NAP_MS));
       continue;

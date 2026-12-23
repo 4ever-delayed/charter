@@ -196,6 +196,17 @@
     "doesNotSay": "It does not say that the numbers it is sent are true: the deposits come from the door's own capital book and the charges from its channel records, tested and not proved. Nor that every host of a standing is in the list: which hosts are sent, and that a long list's pieces are put together in order, is TypeScript. Nor does it say that the door obeys the answer, that the program is fast or answers at all, or that Rattle, a research preview, has no bugs. The rule decides only with CHARTER_CORE_CAPITAL on; off or in shadow the door's own rule decides as before, and in shadow a difference is only recorded."
   },
   {
+    "id": "paid-time-shown",
+    "rule": "For the numbers the program is sent, the paid time shown to a payer is never before what the paid ticks bought, counted from the opening.",
+    "state": "proved",
+    "kind": 13,
+    "setting": "CHARTER_CORE_FLOOR",
+    "spec": "core/specs/Floor.antt",
+    "source": "src/door/floor-rule.ts",
+    "says": "Rattle checked this rule: given the numbers it is sent (when the door opened the lease, the interval, the ticks the door has paid the host on it, and the paid time the host names, or 0 for none), the time it answers is never before the opening plus one interval for each tick, and never before what the host names. So for those numbers a host that names an earlier time, or none, does not make the next payment due sooner.",
+    "doesNotSay": "It does not say that the numbers it is sent are true: the opening time and the count of ticks come from the door's own ledger, tested and not proved. Nor that every payer goes by the time shown: that is each payer's own code, in TypeScript and JavaScript. That a paid lease is shown as running, and as asleep only when it was put to sleep through the door, is TypeScript too. It does not limit a host that names a time too far ahead. A home that was put to sleep is paid hours ahead by some payers, so there a dishonest host can still draw some hours early. Nor does it say that the door obeys the answer, that the program is fast or answers at all, or that Rattle, a research preview, has no bugs. The rule decides only with CHARTER_CORE_FLOOR on; off or in shadow the door's own rule decides, and in shadow a difference is only recorded."
+  },
+  {
     "id": "host-tick-gate",
     "rule": "A host accepts a paid tick only from the door and settles only an answer that succeeded.",
     "state": "typescript",
