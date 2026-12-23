@@ -1238,6 +1238,7 @@ a voucher has gone out in a call, a check that then fails is never the door's ow
 | 10 | `CHARTER_CORE_PAID` | `~/.config/charter/env` of the host user | `charter-rattle-hel1` 2026-12-22 09:23, hel1 2026-12-22 11:01 |
 | 11 | `CHARTER_CORE_CAPITAL` | `/root/charter-door/door.env` | 2026-12-22 11:55 |
 | 12 | `CHARTER_CORE_REFUND` | `/root/charter-allow/allow.env` | 2026-12-22 11:55 |
+| 13 | `CHARTER_CORE_FLOOR` | `/root/charter-door/door.env` | 2026-12-23 09:31 |
 
 **What was not done first.** An earlier version of this file asked for 100,000 random runs of each of kinds 2 to 10, and a replay of
 live records, before `on`. The owner chose to turn them on without either. What each was tested with is under "Checked" in its section;
