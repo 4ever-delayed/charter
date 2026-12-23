@@ -3,8 +3,8 @@
 For Drew, 2026-12-22. Nothing here is live. No Charter service uses this code yet, and it holds no key and moves no money.
 
 **In short.** The building blocks work. The web server was faster than the host's, and gave no wrong answer in an hour under heavy load.
-That first hour still failed its test: memory grew by 24%, and we had allowed 10%. We found the cause, changed the code and ran the hour again:
-HOUR2. Stage 3 needs two decisions from you.
+That first hour still failed its test: memory grew by 24%, and we had allowed 10%. We found the cause, changed the code and ran the hour again.
+The second hour passed. Stage 3 needs two decisions from you.
 
 ## What works
 
@@ -14,20 +14,20 @@ Rattle code that reads and writes JSON, answers and makes web requests, and save
 |---|---|
 | The first hour, 50 clients without a pause, one call in ten hostile, 2 CPUs and 1 GiB of memory | 89.6 million calls, 0 wrong. For one call in twenty, hostile ones with no single right answer, we could check little or nothing. Same process throughout. All 3,600 records and the saved file were right |
 | Memory in that hour | **Failed:** 118 MiB after the warm-up, 146 MiB at the end (1 MiB is about a million bytes). Threads and open files stayed level |
-| The second hour, the same load after the change | HOUR2 |
-| Memory in the second hour | HOUR2 |
+| The second hour, the same load after the change | 87.8 million calls, 0 wrong, checked as in the first. Same process throughout. All 3,600 records and the saved file were right |
+| Memory in the second hour | **Passed:** 62 MiB after the warm-up, 60 MiB at the end. Threads and open files stayed level |
 | Small requests, 50 at a time, against the host's current set-up (Express) | About 9 times as many a second: 105,000 against 11,600, and 82,000 against 8,800 with 1 KB |
 | Requests of 100 KB, 50 at a time | About twice as many: 4,400 against 2,200 |
 | One at a time | 2.6 and 3.2 times as many small ones, and about the same for 100 KB |
 | Adding a record and waiting until the disk has it | 0.4 ms, against 0.05 ms without waiting. Node, which our stores use today and which does not wait, takes about 0.01 ms |
-| Checking the proofs of this code, then 2 and 4 times as much | 18, 25 and 41 seconds, and 1.5, 1.8 and 2.5 GB |
+| Checking the proofs of this code, then 2 and 4 times as much | 18, 25 and 39 seconds, and 1.5, 1.8 and 2.4 GiB of memory (a GiB is 1,024 MiB) |
 
 **No 24-hour run was done,** as you decided. A fault that needs many hours to show would not have been seen.
 
 **The memory.** Each connection keeps room for the largest requests it has had until it closes. In the first hour the 50 that carry
 the normal calls never closed. Now each closes after 1,000 requests, and the caller opens another. With ten times as many large requests, memory
-then stayed under 100 MiB for 20 minutes, where it had grown from 111 to 152 MiB before. We also cut the connections allowed at once from 512 to 128: with the heaviest requests
-we tried, 256 took 828 MiB, and 128 took 450 MiB. A service that keeps more for each request will need a lower limit still.
+then stayed under 100 MiB for 20 minutes, where it had grown from 111 to 152 MiB before. We also cut the connections allowed at once from 512
+to 128: with the heaviest requests we tried, 256 took 828 MiB, and 128 took 450 MiB. A service that keeps more for each request will need a lower limit still.
 
 **The speed** was measured before that change. It compares two test routes on one machine. Rattle used both CPUs and Express little more than one. Neither checked a signature,
 and it was not the door's real traffic.
@@ -53,7 +53,7 @@ We counted that in a copy of its set-up, as this branch has not been there. A Ma
 
 - It can't start another program, and it has no encryption for web traffic, so Caddy does that.
 - It can't state what is on a disk or a network, so that part can only be tested.
-- It hit no size limit, even at 8 times this code (23,000 lines, 84 seconds, 3.6 GB). The door is about 10,000 lines. These were copies, so
+- It hit no size limit, even at 8 times this code (23,000 lines, 73 seconds, 3.5 GiB). The door is about 10,000 lines. These were copies, so
   larger functions could still meet one.
 
 ## What it means for the next stages

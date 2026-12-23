@@ -261,7 +261,8 @@ contract says that it can't.
 - Before there was a limit on `requests`, one hour under load failed its test: memory went from 118 MiB after 5 minutes to 146 MiB, and
   10% more was allowed. With it, and ten times as many large bodies, it stayed between 97 and 100 MiB for 20 minutes, where it
   had gone from 111 to 152 MiB.
-- The hour again, with the limit (`docs/rattle-stage-2-report.md`): HOUR2.
+- The hour again, with the limit (`docs/rattle-stage-2-report.md`), passed: 87.8 million calls from 50 clients, one in ten hostile, and no wrong
+  answer among those that could be checked. 62 MiB after 5 minutes and 60 at the end, never over 73, and 4 once the clients had left.
 
 `base-serve <port> [head_ms body_ms idle_ms connections requests]` writes its port to its output, and Linux chooses one for 0.
 `GET /v1/health` gives `{"ok":true}`, `POST /echo` the JSON it was sent, a body that is not JSON 400 `{"error":"bad_request"}`,
