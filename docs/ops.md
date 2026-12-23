@@ -651,6 +651,17 @@ losetup -a                             # one line per attached home disk
 
 The box's `/etc/resolv.conf` is the host's file (`<homesDir>/<homeId>/charter/resolv.conf`) pointing at anon's DNS port, because gVisor cannot use docker's embedded resolver.
 
+**Backup, `charter-x402 backup` and `restore`.** A renter's encrypted copy of a home, in S3-compatible storage of their own. Source
+`jobs/home/home-backup.mjs`; design `docs/superpowers/specs/2026-12-23-home-backup-design.md`. It runs restic 0.20.0 (BSD-2-Clause, pinned by
+version and SHA-256 in `jobs/home/Dockerfile`), 36 MB in `/opt/x402`. It is built into `charter-home`, so rebuild `charter-hermes` and
+`charter-rattle-home` after it. All of it is in `/opt`, so an existing home, root or not, gets it the next time its box is made: at a wake or a
+re-open, not at a restart of the container. Nothing on the host or the door takes part, and Charter holds no files, storage keys or password. The
+operator can still read a live home's disk, `~/.charter/backup.env` with the password included.
+
+To try it without a storage account: `RESTIC_BIN=<restic> node --test jobs/home/home-backup-restic.test.mjs` runs the real restic against a small S3
+server in the repo, and `CHARTER_IMAGE_TESTS=1 node --test jobs/home/home-backup-box.test.mjs` saves one home container and restores it into a
+second, each with 1 CPU, 1 GiB and a proxy as its only way out. `npm test` skips both.
+
 **Testing the proxies.** They answer only from the home bridge, not from the VM shell, so test from
 a container on it: `docker run --rm --network charter-home --dns 172.19.0.1 curlimages/curl -sS -m 10
 https://example.com` must fail, and the same with `-x http://172.19.0.1:9080` must print the page.
