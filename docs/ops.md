@@ -1677,7 +1677,7 @@ server and client, and files (`rattle/base/`). `base-check` and `base-serve`, bu
 no unit has them. `deploy/egress/Caddyfile`, the way out over HTTPS, is not installed anywhere either. `core/` (`charter-core`, above) is
 another program and is in charge. `rattle/README.md` says what Rattle checked, what is only tested, and what a caller has to see to.
 
-**To build**, on the Rattle host only, in about two and a half minutes and at most 9 CPUs: the two commands under "Changing it" in
+**To build**, on the Rattle host only, in 2 minutes to 2 minutes and 20 seconds and at most 9 CPUs: the two commands under "Changing it" in
 `rattle/README.md`. The first copies `rattle/` there and runs `build.sh`, which has to end with the content of `built.json`. The second brings
 `bin/` back, to be committed with the source. `src/rattle-base/built.test.ts` fails when one was changed without the other.
 
@@ -1685,9 +1685,9 @@ another program and is in charge. `rattle/README.md` says what Rattle checked, w
 
 | Where | Runs | Skips |
 |---|---|---|
-| The Rattle host, with the `docker run` under "Changing it" | All 89 | None |
-| GitHub CI (`npm test`) | 82, the one that asks Docker among them. Counted in a container set up as CI is | 7: the six through Caddy, as CI's image has no Caddy, and the one on a full disk, which needs a small tmpfs |
-| A Mac | 1, that the programs were built from the source | 88, as the programs run on x86-64 Linux only |
+| The Rattle host, with the `docker run` under "Changing it" | All 91 | None |
+| GitHub CI (`npm test`) | 84, the one that asks Docker among them. Counted in a container set up as CI is | 7: the six through Caddy, as CI's image has no Caddy, and the one on a full disk, which needs a small tmpfs |
+| A Mac | 1, that the programs were built from the source | 90, as the programs run on x86-64 Linux only |
 
 So a change to the server, the client, the files or the egress Caddyfile is tested whole only by a run on the Rattle host.
 

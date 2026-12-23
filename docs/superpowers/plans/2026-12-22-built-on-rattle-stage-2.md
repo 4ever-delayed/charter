@@ -54,7 +54,7 @@ Each line's test is in the task named.
 
 - **Numbers.** `Int(i64)` for whole numbers within ±(2^53 - 1), written with no leading zero, fraction or exponent. Every other valid JSON number is `Raw`, its text kept as it came. No floating point, so no rounding. Charter's money is already decimal strings.
 - **Text is UTF-8.** Bytes that are not UTF-8, and a lone surrogate escape (`\ud800`), are refused. Node accepts both by replacing or keeping them. This is a listed difference.
-- **Repeated keys.** All are kept in order; `get` gives the last, as JavaScript does.
+- **Repeated keys.** All are kept in order. The `get` that gives the last, as JavaScript does, was not written in this stage: see "Handed to stage 3".
 - **A thread per connection,** at most 128 (512 until Task 8), the next one answered 503 and closed. No async: Rattle's library has no reactor, and the door has far fewer callers than this.
 - **Idle connections close after 125 s,** longer than Caddy keeps them (120 s), so Caddy is always the side that closes and never sends a request into a closing connection.
 - **Outgoing HTTPS goes through Caddy on loopback, one listener for each fixed address** (the door, the facilitator, the RPC). It cannot serve addresses that are not known when it starts. See "Handed to stage 3".
@@ -64,7 +64,7 @@ Each line's test is in the task named.
 
 | File | Responsibility |
 |---|---|
-| `rattle/base/src/json.rt` | `Json`, reading, writing, `get`. Pure. |
+| `rattle/base/src/json.rt` | `Json`, reading, writing. Pure. (`get` was planned here and not written.) |
 | `rattle/base/src/http/head.rt` | Request and response heads: parse and write. Pure. |
 | `rattle/base/src/http/body.rt` | Which length a message has; chunked decoding. Pure. |
 | `rattle/base/src/http/server.rt` | Listener, threads, deadlines, limits. |
@@ -284,6 +284,17 @@ Found while planning. None blocks this stage; each needs an answer in stage 3's 
 1. **The host cannot start programs.** Docker has its API over a socket, and Task 7's client reaches it. For `losetup`, `mkfs.ext4` and `truncate` the likely answer is a small root helper with a fixed list of actions, outside Rattle. That is a "not Rattle" row on the public list, and the finish line would have to allow it. Drew's call, when stage 3 is designed.
 2. **The host must check the door's signature,** which needs Keccak-256 and secp256k1 public-key recovery. The design puts those in stage 6. Checking a signature handles no secret, so the suggestion is to bring only that half forward to the start of stage 3 and leave signing where it is.
 3. **The door calls hosts at addresses it learns while running.** Caddy's fixed listeners cannot do that, and `src/door/safe-fetch.ts` also pins the address it checked. Stage 4 needs its own answer. Stage 3 does not: the host calls only fixed addresses.
+
+Found in the reviews. The first is stage 3's first step, and the second comes before any lease route:
+
+4. **`get` for JSON objects,** in `rattle/base/src/json.rt`: the last member with a key, as JavaScript has it. With it a test that asks for each key of random objects, many
+   with a key twice or more, and compares with `JSON.parse`. `member` in `rattle/serve` gives the first, and is not one to copy.
+5. **An early test of who is let in:** the same raw signed requests to `hostHttpApp` and to the Rattle host, and both accept or both refuse, or the difference is
+   listed. Among them repeated headers, `Content-Encoding` and `charset`, empty bodies, a byte order mark, and repeated keys. `src/rattle-base/door.test.ts` has the cases that are known.
+6. **The server's own 503 `capacity`.** The host already has answers of its own for being full. Whether this one needs another name, so that the door can tell the two apart, is to be decided.
+7. **Caddy in CI,** or a run on the Rattle server as a required step, before anything uses `deploy/egress/Caddyfile`. CI skips its tests today.
+8. **The queue of new connections is 128 long,** where Node's is 511 (rattle/README.md, "The server"). See whether what stands before the host can open more at one moment.
+9. The comment on `IsLine` in `rattle/base/specs/Json.antt` says "no control character", and means no byte under 32: 127 passes. To be corrected with the next change there.
 
 ## Not in this plan
 

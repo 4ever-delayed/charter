@@ -1,14 +1,22 @@
 // A long run of base-serve (rattle/serve) under load. Fifty clients call it without a pause: nine calls in ten are right, and the
 // tenth is one that a hostile client could make. Beside them, each second one file is replaced, one record is added to another,
-// and one client stalls. Every answer is compared byte for byte. base-serve has to run already, and nothing else of that name:
+// and one client stalls. base-serve has to run already, and nothing else of that name:
 //
 //   base-serve keep <folder> <port>
 //   node --import tsx scripts/rattle-base-soak.ts <folder> <port> <seconds> [seed]
 //
+// What is compared byte for byte: the answer to each right call, to each save and record, and to those hostile calls that have one
+// right answer, which are the refusals, the large body and the body with a byte in each chunk. Half of the hostile calls have none:
+//   - a damaged call (35 in 100) may be right all the same. Each of its answers has to be whole and one that base-serve can give,
+//     nothing may follow a refusal, and the connection has to close. Whether it is the answer to what was sent is not looked at.
+//   - a client that leaves while it is answered (5 in 200) has to have got the start of the right answers.
+//   - a client that leaves in the middle of a request (25 in 200) gets no answer, and nothing is looked at.
+//
 // It writes a line of JSON for each minute, and a last one that says whether the run passed and why not. For that, no answer was
 // wrong, the process is the one it was, each record whose call was answered is in the file once, the saved file is the last one
-// sent, and memory, threads and open files in the last minute are within 10% of the sixth. A run of less than seven minutes has no
-// last minute after the sixth, so it does not look at these three, and says so. It ends with 1 if it did not pass.
+// sent, memory, threads and open files in the last minute are within 10% of the sixth, and no minute had less than half of the right
+// calls of the sixth. A run of less than seven minutes has no last minute after the sixth, so it does not look at these four, and
+// says so. It takes whole minutes only. It ends with 1 if it did not pass.
 import { once } from 'node:events';
 import { readFileSync, readdirSync } from 'node:fs';
 import { connect, type Socket } from 'node:net';
@@ -26,7 +34,7 @@ const BODY = 163_840;
 const REQUESTS = 1_000;
 
 const [folder, port, seconds, seed = Date.now() % 1_000_000] = [process.argv[2]!, ...process.argv.slice(3).map(Number)] as [string, number, number, number?];
-if (!folder || !port || !seconds) throw new Error('rattle-base-soak <folder> <port> <seconds> [seed]');
+if (!folder || !port || !(seconds > 0) || seconds % 60 !== 0) throw new Error('rattle-base-soak <folder> <port> <seconds, in whole minutes> [seed]');
 const below = seeded(seed);
 const pick = <T>(from: T[]): T => from[below(from.length)]!;
 const x = (n: number): string => 'x'.repeat(n);
@@ -79,6 +87,7 @@ const REFUSED: Array<[sent: string, status: number]> = [
 ];
 /** So long that some of it is not read when the answer is sent. */
 const LARGE = post('/echo', x(900_000));
+const CONTINUE = 'HTTP/1.1 100 Continue\r\n\r\n';
 const PARTS = ['\r\n', '\r\n\r\n', '\n', '\r', '\0', ' ', ':', ',', '0', 'fffffff', 'HTTP/1.0', 'Host: a\r\n', 'Content-Length: 5\r\n', 'Transfer-Encoding: chunked\r\n', 'Connection: close\r\n', 'Expect: 100-continue\r\n'];
 const noise = (length: number): string => Array.from({ length }, () => String.fromCharCode(below(256))).join('');
 /** Some right calls with a few bytes changed, or nothing but noise. */
@@ -141,9 +150,12 @@ async function hostile(): Promise<void> {
   const kind = below(40);
   if (kind === 0) {
     // It leaves while it is being answered.
-    client.send(post('/echo', `["${x(150_000)}"]`).repeat(5));
+    const body = `["${x(150_000)}"]`;
+    const sent = post('/echo', body).repeat(5);
+    client.send(sent);
     await client.until(1, SLACK);
     client.socket.resetAndDestroy();
+    if (client.text === '' || !answer(200, body).repeat(5).startsWith(client.text)) wrong('a client that left while it was answered', sent, client.text);
   } else if (kind < 6) {
     // It leaves in the middle of a request.
     const [sent] = right();
@@ -154,9 +166,7 @@ async function hostile(): Promise<void> {
     const sent = damaged();
     client.socket.end(Buffer.from(sent, 'latin1'));
     if (!(await closed(client))) return wrong('a damaged call was not closed', sent, client.text);
-    // A `HEAD` or a 100 has no body, so the bodies are cut out by what they are, and not by the length.
-    const bodies = client.text.replaceAll(/HTTP\/1\.1 (?:200|400|404|413|100) (?:Continue)?\r\n(?:[A-Za-z-]+: [^\r\n]*\r\n)*\r\n/g, '\n').split('\n').filter((it) => it !== '');
-    if (!bodies.every(isJson)) wrong('a damaged call', sent, client.text);
+    if (!areAnswers(client.text)) wrong('a damaged call', sent, client.text);
   } else if (kind === 20) {
     client.send(LARGE);
     if (!(await closed(client)) || client.text !== refusal(413)) wrong('a large body', LARGE, client.text);
@@ -177,6 +187,19 @@ async function hostile(): Promise<void> {
     client.send(sent.slice(cut));
     if (!(await closed(client)) || client.text !== answer(200, '{"ok":true}') + refusal(status)) wrong(`a refusal, ${status}`, sent, client.text);
   }
+}
+/** Whether this is nothing but answers that base-serve gives to calls that are no `HEAD`, each whole, and none after one that closes. */
+function areAnswers(text: string): boolean {
+  while (text !== '') {
+    if (text.startsWith(CONTINUE)) { text = text.slice(CONTINUE.length); continue; }
+    const [first, status, closes, length] = /^HTTP\/1\.1 (200|400|404|413) \r\nContent-Type: application\/json; charset=utf-8\r\n(Connection: close\r\n)?Content-Length: (\d+)\r\n\r\n/.exec(text) ?? [];
+    if (first === undefined) return false;
+    const body = text.slice(first.length, first.length + Number(length));
+    if (body.length !== Number(length) || (status === '200' ? !isJson(body) : body !== (status === '404' ? '{"error":"not_found"}' : '{"error":"bad_request"}'))) return false;
+    text = text.slice(first.length + body.length);
+    if (closes ? text !== '' : status === '413') return false;
+  }
+  return true;
 }
 async function closed(client: Client): Promise<boolean> {
   await client.until(Infinity, SLACK);
@@ -312,7 +335,7 @@ console.log(JSON.stringify({ started: new Date().toISOString(), seed, seconds, c
 
 const clients = Array.from({ length: CLIENTS }, () => client());
 const beside: Array<Promise<void>> = [];
-const minutes: Array<{ median: Use }> = [];
+const minutes: Array<{ calls: number; median: Use }> = [];
 let samples: Use[] = [];
 let last = { ...total, cpu: cpu(server.pid), at: performance.now() };
 let isSame = true;
@@ -335,7 +358,7 @@ for (let second = 1; second <= seconds; second++) {
     isSame = false;
     break;
   }
-  if (second % 60 && second !== seconds) continue;
+  if (second % 60) continue;
   const count = times.reduce((sum, it) => sum + it, 0);
   let [left, p99] = [Math.floor(count / 100), times.length - 1];
   while (p99 > 0 && (left -= times[p99]!) >= 0) p99--;
@@ -345,7 +368,7 @@ for (let second = 1; second <= seconds; second++) {
     second, calls: total.calls - last.calls, hostile: total.hostile - last.hostile, wrong: total.wrong - last.wrong, records: total.records - last.records,
     p99ms: p99 / 100, longestMs: Math.round(longest * 100) / 100, cpus: Math.round(((cpu(server.pid) - last.cpu) / took) * 100) / 100, ...minute,
   }));
-  minutes.push(minute);
+  minutes.push({ calls: total.calls - last.calls, ...minute });
   samples = [];
   times.fill(0);
   longest = 0;
@@ -363,10 +386,12 @@ if (isSame) {
   const after = use(server.pid);
   if (after.threads !== before.threads || after.files !== before.files) reasons.push('threads or files are left when nobody is connected');
   const [then, end] = [minutes[WARM_UP], minutes.at(-1)!];
-  if (then && minutes.length > WARM_UP + 1 && seconds % 60 === 0) {
+  if (then && minutes.length > WARM_UP + 1) {
     const ratio = Object.fromEntries(KEYS.map((key) => [key, Math.round((end.median[key] / then.median[key]) * 1_000) / 1_000]));
     flat = { sixthMinute: then.median, lastMinute: end.median, ratio };
     for (const [key, it] of Object.entries(ratio)) if (it < 0.9 || it > 1.1) reasons.push(`${key} is ${it} times what it was in the sixth minute`);
+    const slow = minutes.flatMap((it, i) => (it.calls < then.calls / 2 ? [i + 1] : []));
+    if (slow.length) reasons.push(`fewer than half of the sixth minute's right calls were made in minute ${slow.slice(0, 20).join()}`);
   }
   console.log(JSON.stringify({ nobodyConnected: after, before }));
 }

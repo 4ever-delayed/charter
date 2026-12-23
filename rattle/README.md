@@ -7,7 +7,7 @@ any of this yet. `core/` is a program of its own and shares nothing with it.
 | Path | What it is |
 |---|---|
 | `base/src/` | The shared modules. `json.rt` reads and writes JSON, `http/` reads and writes the heads and bodies of HTTP/1.1, and has a server and a client, `sha256.rt` makes a digest, `door_message.rt` makes the text that the door signs, `lines.rt` splits a file of lines, and `store.rt` keeps files |
-| `base/specs/` | What the contracts mean. **To know what is promised, read these**, `Json.antt` for JSON, `Http.antt` for HTTP and `Lines.antt` for a file of lines. `Reading.antt`, and the last part of `Http.antt` and of `Lines.antt`, are only what private functions promise one another |
+| `base/specs/` | What the contracts mean. **To know what is promised, read these**, `Json.antt` for JSON, `Http.antt` for HTTP and `Lines.antt` for a file of lines. `Reading.antt`, and the last part of `Http.antt` and of `Lines.antt`, are what private functions promise one another, but for `Fits` in `Http.antt`, which is in the contracts of `Chunks::new` and `Chunks::add` |
 | `base/proofs/` | Why it holds. Rattle checks these, so you need not. `Examples.antt` has worked examples |
 | `check/` | `base-check`, which answers questions about `base/` for the tests (`src/rattle-base/check.ts`) |
 | `serve/` | `base-serve`, a small service on 127.0.0.1 and a caller, to test the server and the client of `base/` (`src/rattle-base/server.test.ts`, `client.test.ts`) |
@@ -23,7 +23,7 @@ any of this yet. `core/` is a program of its own and shares nothing with it.
   well-formed value gives the value again.
 - Whatever bytes `read` is given, a value that it accepts is well formed: at most 64 arrays and objects one inside another,
   each `Int` from -(2^53 - 1) to 2^53 - 1, each `Raw` a JSON number that `Int` does not cover, each string and key UTF-8.
-- What is written of such a value has no control character in it, so it is one line.
+- What is written of such a value has no byte under 32 in it, so it is one line. The byte 127 is written as it is.
 - The code does not panic.
 
 **What is only tested** (`src/rattle-base/json.test.ts`, against `JSON.parse` and `JSON.stringify` on the same bytes):
@@ -56,7 +56,15 @@ Accepted, and written in another way than `JSON.stringify(JSON.parse(text))`:
 | A key that comes twice: `{"a":1,"b":2,"a":3}` | Every member is kept, in order | The last value, in the first place: `{"a":3,"b":2}` |
 | A key that is a whole number under 2^32 - 1: `{"b":1,"2":2}` | Keeps its place | Goes first: `{"2":2,"b":1}` |
 
-A test pins each of these. No other difference is known.
+A test pins each of these. No other difference from `JSON.parse` is known. The host's `rawJson` takes more than `JSON.parse` does:
+see "Requests from the door", below.
+
+### What is left to the caller
+
+- **To choose among members with the same key.** An `Obj` is a list with every member, in order, and there is no `get` yet. JavaScript
+  has the last of them. So a caller takes the last, or refuses an object that has a key twice. `member` in `serve/src/main.rt` gives
+  the first, and may, since its callers refuse any object with a member too many. It is not one to copy.
+- To give `read` a text of a length that it has the memory for.
 
 ## SHA-256 and the door's message
 
@@ -79,7 +87,8 @@ A test pins each of these. No other difference is known.
 - **The method** has to be ASCII. `door_message` puts only the letters a to z in upper case, where `toUpperCase` also changes
   others: `é` to `É`, `ß` to `SS`, `ı` to `I`. For ASCII the two do the same.
 - **The body** has to be UTF-8, so a service has to refuse one that is not. `door_message` hashes the bytes as they are. The host in
-  TypeScript decodes the body first (`rawJson` in `src/door-auth.ts`), so it hashes U+FFFD in place of bad bytes.
+  TypeScript decodes the body first (`rawJson` in `src/door-auth.ts`), so it hashes U+FFFD in place of bad bytes. And it unpacks one
+  that is compressed before it hashes it ("Requests from the door", below).
 - **The time** has to be at most 2^53 - 1. `door_message` writes any `u64` exactly, and a JavaScript number may not hold it.
 
 `base-check` refuses these, though `doorAuthMessage` takes them:
@@ -114,7 +123,8 @@ message ends can be made to take a part of one for another, so what others read 
 - `within`: a body that `unchunk` gives is within the limit, and took no more bytes than there were. The same holds each time
   that bytes are added to a body as it comes (`Chunks::add`): what was taken so far, with what is still to come of a chunk
   that was let in, is within the limit, and what is left for extensions and trailers never grows past 8,192 bytes.
-- `short`: of the bytes that were added, at most 8,201 are left untaken, for the caller to bring again.
+- `short`: while the body has not ended, at most 8,201 of the bytes that were given are left untaken, for the caller to bring
+  again. Of what follows a body that has ended it says nothing.
 - The code does not panic.
 
 **What is only tested** (`src/rattle-base/http-parse.test.ts`): that the head of a request is read rightly, against the
@@ -173,6 +183,20 @@ to those that concern a response.
 - To read a body that comes in pieces with `Chunks`, which takes each byte once. `unchunk` starts at the first byte. After
   `add` has said that the body ended, or has refused it, it must not be called again.
 
+### Requests from the door
+
+The host in TypeScript reads these in another way than `base/` does, so a host in Rattle has to refuse them, or do as it does.
+`src/rattle-base/door.test.ts` shows both sides of each.
+
+| | `rawJson` and `requireDoor` | Here |
+|---|---|---|
+| `x-charter-door-sig` or `x-charter-door-ts` twice | Node joins the two with `, `, and the answer is 401, also when both are the same | `Request.headers` has each. **A caller has to refuse a request that names a header it relies on more than once** |
+| `Content-Type` twice | The first counts. If that is not JSON the body is not read, and the hash is that of the empty text | `Request.headers` has each, in order |
+| `Content-Encoding: gzip`, and the others that Express unpacks | The body is unpacked, and that is what is hashed and read | Hashed as it came. It is not JSON. **Refuse any `Content-Encoding`** |
+| A byte order mark before the JSON | Passed over when it is read, and hashed with the rest | Hashed the same. `read` refuses it |
+| `charset=utf-16le`, as an example of a `charset` that is not UTF-8 | Read in that form, and hashed as if it were UTF-8, with U+FFFD for what is not | Hashed as it came. `read` refuses it |
+| A body of no bytes, sent as JSON | Read as `{}`, and hashed as the empty text | Hashed the same. `read` refuses it |
+
 `write_response` gives nothing for a status under 200 or over 599, or for a 204 or 304 with a body. It writes
 `Content-Length: 0` for a 204, which RFC 9110 asks a server not to send.
 
@@ -207,6 +231,9 @@ contract says that it can't.
 - It closes after a refusal, after HTTP/1.0, after `Connection: close`, and after the last request of a connection. The last answer says `Connection: close`. Then it
   reads on for at most a second and 1 MiB, since a close with bytes unread can destroy the answer. A client that sends more
   after a 413 may not see it.
+- Linux keeps at most 128 new connections waiting for the server to take them, which is what Rattle's library asks for. Node asks for
+  511. When 512 clients came at the same moment and sent much at once, it was seen that Linux reset some of them, up to 102, before the server
+  had them. A Node server with 128 had the same.
 - `Expect: 100-continue` gets its 100 if the body is wanted and none of it came. Any other `Expect` is passed over, where Node
   answers 417.
 - An answer to `HEAD` keeps its length and loses its body. Which paths answer `HEAD` is for the handler.
@@ -214,26 +241,26 @@ contract says that it can't.
   500 `{"error":"internal"}`.
 - It sends no `Date`. Caddy adds one.
 - Chunks are taken as they come, and a wrong one is refused when its line or its data ends. Only a line that has not ended, of
-  at most about 8 KB, is looked at again when more comes.
+  at most about 8 KiB, is looked at again when more comes.
 - Nothing bounds the time of the handler. One that blocks holds its place among the connections, so to bound it is for the
   handler.
-- Memory: 512 connections that each hold back the end of a body of 163,000 bytes took 263 MB in all when it came in
-  chunks of one byte, and 226 MB in one chunk. Whoever sets a limit adds to this what the handler and its answers take.
+- Memory: 512 connections that each hold back the end of a body of 163,000 bytes took 261 MiB in all when it came in
+  chunks of one byte, and 220 MiB in one chunk. Whoever sets a limit adds to this what the handler and its answers take.
 - A connection keeps most of what its largest requests took until it ends, as each thread has a heap of its own. That is why it ends
   after `requests`. This is the most that `base-serve` took while each connection echoed 999 bodies of random length, up to `body`:
 
   | Bodies | 128 connections | 256 connections |
   |---|---|---|
-  | One long string | 225 MB | 444 MB |
-  | The same, in chunks | 358 MB | 710 MB |
-  | `[1,1,..]`, the most values for its bytes | 450 MB | 828 MB |
+  | One long string | 225 MiB | 444 MiB |
+  | The same, in chunks | 358 MiB | 710 MiB |
+  | `[1,1,..]`, the most values for its bytes | 450 MiB | 828 MiB |
 
   So `usual()` has 128. These are the heaviest bodies we tried, and a handler that keeps more than this one does needs more: whoever
-  sets `connections` has to fit it to the memory there is. After the third kind about 90 MB stayed when all had left. It did not
-  grow when the same came twice more.
-- Before there was a limit on `requests`, one hour under load failed its test: memory went from 120 MB after 5 minutes to 149 MB, and
-  10% more was allowed. With it, and ten times as many large bodies, it stayed at 100 MB for 20 minutes, where it
-  had gone from 113 to 155 MB.
+  sets `connections` has to fit it to the memory there is. After the third kind 88 to 100 MiB stayed when all had left,
+  with no steady growth over three rounds.
+- Before there was a limit on `requests`, one hour under load failed its test: memory went from 118 MiB after 5 minutes to 146 MiB, and
+  10% more was allowed. With it, and ten times as many large bodies, it stayed between 97 and 100 MiB for 20 minutes, where it
+  had gone from 111 to 152 MiB.
 - The hour again, with the limit (`docs/rattle-stage-2-report.md`): HOUR2.
 
 `base-serve <port> [head_ms body_ms idle_ms connections requests]` writes its port to its output, and Linux chooses one for 0.
@@ -360,7 +387,7 @@ synced is taken from Linux and from the disk. No test here cuts the power.
 
 A file has at most 64 MiB (`LONGEST`). A longer one is refused before memory is taken for it, and `replace` and `append` refuse to
 make one, since it could not be read again. What is read takes more memory than its bytes: a file of nothing but short lines or
-short numbers takes many times its length. 64 MiB of the line `1` took 1.6 GB in `base-check`.
+short numbers takes many times its length. 64 MiB of the line `1` took 1,600 MiB in `base-check`, its answer included.
 
 ### What is left to the caller
 
@@ -428,7 +455,7 @@ To add one, add a line to `answer` in `check/src/main.rt` and to this table. A t
 
 ## Changing it
 
-The programs run on x86-64 Linux with AVX2 only, and are built on the Rattle server, in a minute or two:
+The programs run on x86-64 Linux with AVX2 only, and are built on the Rattle server, in 2 minutes to 2 minutes and 20 seconds:
 
 ```sh
 COPYFILE_DISABLE=1 tar --no-xattrs -cf - --exclude bin rattle | ssh root@<server> 'rm -rf /root/charter-rattle/rattle && mkdir -p /root/charter-rattle && tar xf - -C /root/charter-rattle && /root/charter-rattle/rattle/build.sh'
