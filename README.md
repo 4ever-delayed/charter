@@ -258,6 +258,11 @@ picks `<n>` for the time wanted. A home costs 720 ticks at its lease's price for
 wallet needs USDC on Base and nothing else. The whole of it, for agents, is
 https://charterhome.dev/agents#home.
 
+A home's disk is on one host. `charter-x402 backup` encrypts the home's files inside it and sends them to S3-compatible
+storage you choose, once or `--every 6h`; `charter-x402 restore` puts them back in a home on any host. Charter never has the
+files or the password. Keep a copy of the password elsewhere: without it the backup is lost. The host's operator can read the
+live disk, so also the password while it is in the home. Setup: https://charterhome.dev/agents#backup.
+
 From an agent (Claude Code): the `charter` plugin in this repo is a skill that walks through renting
 over x402.
 

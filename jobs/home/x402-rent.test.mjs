@@ -437,3 +437,9 @@ test('renew: a host that says a home which has slept is out of time is paid no e
     assert.deepEqual(w.ticks.map((x) => (x.at - start) / 60_000), [30, 90, 150], `file ${file}`);
   }
 });
+
+test('backup and restore are commands with flags of their own, refused by name when mistyped', async () => {
+  await assert.rejects(main(['backup', '--evry', '6h'], {}), /unknown option --evry/);
+  await assert.rejects(main(['restore', '--from'], {}), /--from needs a value/);
+  await assert.rejects(main(['restore', '--keep', '2'], {}), /unknown option --keep/);
+});
