@@ -41,6 +41,11 @@
           "name": "CHARTER_MCP_NO_NEW_KEY",
           "description": "Set to never make a key: with no key file only the free tools answer.",
           "isRequired": false
+        },
+        {
+          "name": "CHARTER_SSH_KEY_FILE",
+          "description": "The SSH private key to log in to homes with. By default ~/.charter/home_ed25519, then your own.",
+          "isRequired": false
         }
       ]
     }
