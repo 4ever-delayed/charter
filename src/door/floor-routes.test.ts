@@ -98,8 +98,11 @@ test('sleep and wake answer with no earlier time either', async () => {
   try {
     const { id } = await d.rent();
     const floor = d.ledger.get(id)!.createdAt + HOUR;
-    assert.equal((await d.req('POST', `/v1/leases/${id}/sleep`, {})).body.lease.paidThrough, floor);
-    assert.equal((await d.req('POST', `/v1/leases/${id}/wake`, {})).body.lease.paidThrough, floor);
+    const now = d.host.clock.t;
+    assert.equal((await d.req('POST', `/v1/leases/${id}/sleep`, {})).body.lease.paidThrough, now + 12 * (floor - now), 'what is left lasts twelve times as long');
+    const woken = (await d.req('POST', `/v1/leases/${id}/wake`, {})).body.lease;
+    assert.notEqual(woken.sleep.phase, 'awake');
+    assert.equal(woken.paidThrough, now + 12 * (floor - now), 'the sleep rate holds until its box is up');
   } finally {
     d.close();
   }

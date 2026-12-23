@@ -683,6 +683,24 @@ fn answer_refund(line: &[u8], out: &mut Vec<u8>)
     out.push(b'\n');
 }
 
+/// One number of a line.
+#[total]
+fn field(numbers: &[u64], i: usize) -> u64
+    requires inside { i < length numbers.now }
+    ensures { result ≡ specs.field numbers.now i }
+{
+    numbers[i]
+}
+
+/// Kind 13's rule, asked with the numbers of its line.
+#[total]
+fn floor_of(numbers: &[u64]) -> Shown
+    requires many { length numbers.now ≡ 13 }
+    ensures { result ≡ specs.floor_of numbers.now }
+{
+    floor::decide(field(numbers, 2), field(numbers, 3), field(numbers, 4), field(numbers, 5), field(numbers, 6), field(numbers, 7), field(numbers, 8), field(numbers, 9), field(numbers, 10), field(numbers, 11), field(numbers, 12))
+}
+
 /// Adds the answer to a line of kind 13.
 #[total]
 fn answer_floor(line: &[u8], out: &mut Vec<u8>)
@@ -692,15 +710,15 @@ fn answer_floor(line: &[u8], out: &mut Vec<u8>)
         unreadable(out);
         return;
     };
-    if nums.len() != 6 || nums[0] != 13 {
+    if nums.len() != 13 || nums[0] != 13 {
         unreadable(out);
         return;
     }
-    let (head, _) = nums.as_slice().split_at(6);
+    let (head, _) = nums.as_slice().split_at(2);
     out.extend_from_slice(b"13 ");
     put_number(out, head[1]);
     out.push(b' ');
-    match floor::decide(head[2], head[3], head[4], head[5]) {
+    match floor_of(nums.as_slice()) {
         Shown::Show(until) => {
             out.extend_from_slice(b"show ");
             put_number(out, until);

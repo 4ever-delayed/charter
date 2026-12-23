@@ -13,7 +13,7 @@ from Rattle.job.specs.Sweep use decide_sweep
 from Rattle.job.specs.Paid use decide_paid
 from Rattle.job.specs.Risk use decide_risk
 from Rattle.job.specs.Refund use decide_refund
-from Rattle.job.specs.Floor use decide_floor
+from Rattle.job.specs.Floor use asleep_for, decide_floor
 from Rattle.job.specs.Tick use decide
 from Rattle.job.types use
     AllKept, AlreadySent, Amount, Ask, Big, Charged, Credited, DepositBig, Deposited, Give, GrantBig, GrantCap, GrantInput, GrantOk, Granted, Holds,
@@ -313,21 +313,28 @@ reply_refund (Some numbers) =
         ∷ refunded_text (decide_refund (field numbers 2) (field numbers 3) (field numbers 4)) ++ [ 10 ])
       unread
 
--- ---- Kind 13: `13 <id> <opened> <interval> <ticks> <said>`
+-- ---- Kind 13: `13 <id> <opened> <interval> <ticks> <slept> <since> <wake> <every> <awake> <now> <resting> <said>`
 
 abbrev pub shown_text : Shown → List ℕ
 shown_text (Show until) = bytes "show " ++ of_natural until
 shown_text ShowBig = bytes "no too_big"
 
 abbrev pub is_floor : List ℕ → Bool
-is_floor numbers = eqb (length numbers) 6 && eqb (field numbers 0) 13
+is_floor numbers = eqb (length numbers) 13 && eqb (field numbers 0) 13
+
+-- The rule, asked with the line's own numbers.
+abbrev pub floor_of : List ℕ → Shown
+floor_of numbers =
+    decide_floor (field numbers 2) (field numbers 3) (field numbers 4)
+      (asleep_for (field numbers 5) (field numbers 6) (field numbers 7) (field numbers 8) (field numbers 9) (field numbers 10))
+      (field numbers 10) (field numbers 11) (field numbers 12)
 
 abbrev pub reply_floor : Option (List ℕ) → List ℕ
 reply_floor None = unread
 reply_floor (Some numbers) =
     cond (is_floor numbers)
       (bytes "13 " ++ of_natural (field numbers 1) ++ 32
-        ∷ shown_text (decide_floor (field numbers 2) (field numbers 3) (field numbers 4) (field numbers 5)) ++ [ 10 ])
+        ∷ shown_text (floor_of numbers) ++ [ 10 ])
       unread
 
 -- ---- Which kind of question a line is

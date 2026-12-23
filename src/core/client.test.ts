@@ -57,7 +57,7 @@ test('RULES: kind 1 is the tick rule under CHARTER_CORE, with the first example 
   assert.deepEqual(PAID, { kind: 10, name: 'paid', setting: 'CHARTER_CORE_PAID', check: { fields: [1000n, 3_600_000n, 12n], answer: 'until 43201000' } });
   assert.deepEqual(RULES[10], { kind: 11, name: 'capital', setting: 'CHARTER_CORE_CAPITAL', check: { fields: [0n, 500_000n, 13_000n, 5000n, 9000n], answer: 'risk 487000' } });
   assert.deepEqual(RULES[11], { kind: 12, name: 'refund', setting: 'CHARTER_CORE_REFUND', check: { fields: [161_000n, 1n, 0n], answer: 'refund 161000' } });
-  assert.deepEqual(RULES[12], { kind: 13, name: 'floor', setting: 'CHARTER_CORE_FLOOR', check: { fields: [1000n, 3_600_000n, 2n, 1n], answer: 'show 7201000' } });
+  assert.deepEqual(RULES[12], { kind: 13, name: 'floor', setting: 'CHARTER_CORE_FLOOR', check: { fields: [1000n, 3_600_000n, 2n, 3_600_000n, 1000n, 0n, 0n, 0n, 43_201_000n, 1n, 1n], answer: 'show 126001000' } });
   assert.deepEqual(RULES.map((r) => r.kind), RULES.map((_, i) => i + 1), 'kinds count up from 1');
 });
 

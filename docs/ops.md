@@ -1572,8 +1572,16 @@ a copy of the live records.
 Every payer (the home's own `charter-x402 renew`, `charter renew`, the lease page, the grant fund, the allowance biller) pays the next
 tick when `paidThrough` is about to run out, and that time comes from the host. A host that named an earlier one, or none, was paid tick
 after tick at once. So the door shows a lease with a paid tick by its own record too (`src/door/floor-rule.ts`): never an earlier paid
-time than the opening plus one interval for each tick it paid, always `running` until the host says it is over, and asleep only when it
-was put to sleep through the door. The read also carries `paidAtLeast`, that earliest time. This holds with the setting off.
+time than the opening plus one interval for each tick it paid and eleven twelfths of the time the home surely slept, always `running`
+until the host says it is over, and asleep only when it was put to sleep through the door. The read also carries `paidAtLeast`, the
+earliest time if the home is awake from now on. This holds with the setting off.
+
+**The time asleep** is the door's own record (`src/door/sleep-record.ts`, `sleeping` in `ledger.json`), kept from the sleep and wake calls
+that pass through it. It counts from the host's yes until a minute before the wake time asked for, or until a wake call is sent; on a
+repeating schedule, all but the awake minutes of each period. A host never wakes a home early, and bills a late or failed wake at the
+sleep rate, so an honest host has always given at least that. Until the first wake is due the home is shown asleep whatever the host
+says, and what is left of its paid time lasts twelve times as long. A call whose answer was lost counts nothing until the host says, two
+minutes on, that the home is asleep. A host whose offer gives another number of hours than 12 for a paid hour gets no sleep call.
 `charter-core` answers the time as kind 13: `show <time>` or `no too_big`.
 
 - **Off (unset) or `shadow`:** the door shows its own time. In `shadow` it also asks `charter-core` and writes both answers to
@@ -1581,8 +1589,17 @@ was put to sleep through the door. The read also carries `paidAtLeast`, that ear
 - **`on`:** `GET /v1/leases/:id` answers 503 `retry_later` with no yes to the door's own time, and payers read again before they pay.
   `core-state.json` says "a paid time was not checked". A paid tick is answered at once, since its money has moved, and so are sleep and wake.
 
-**What is left.** Payers keep a sleeping home 12 to 18 paid hours ahead. For a home that has been put to sleep, a host can still say it
-is asleep and short of time, and draw about that many hours early, once. The host's too-late time is not limited here either.
+**Updating.** Update every host before the door. A host from before this change that was down when an awake window ended bills the home as
+awake until it is back, which the door's record does not know of: it would show more time than the host keeps. The door's `charter-core`
+comes with it: kind 13's line has seven numbers more, so an older program fails the check at start.
+
+**What is left.** In the simulations (`src/door/floor-slept.test.ts`, the long run with `CHARTER_SLEPT_LONG=1`: every payer that can pay a sleeping
+home, against a host that lies about its paid time) a host is paid at most one hour more than an honest one. A home that was asleep before this door ran is counted
+only from the first read after it. Two answers of a host leave the hours that follow
+uncounted, so a dishonest one can give them to be paid at the awake rate as before: that a wake is due, to an empty sleep call after an
+earlier sleep (a call that names a wake time counts whatever it says), and no answer at all, which the renter sees as an error. After the first wake of a repeating
+schedule the hours asleep are counted, but whether the home is asleep at a given moment is the host's word. A host that wakes a home
+early, or never puts it to sleep, is not paid sooner for it. The host's too-late time is not limited here either.
 With `on`, a program without kind 13 stops the door at start with `CHARTER_CORE_FLOOR needs a newer charter-core`. The undo is the setting.
 
 ### Kind 12: an ended allowance's refund (`CHARTER_CORE_REFUND`)
