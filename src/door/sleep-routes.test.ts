@@ -239,7 +239,7 @@ test('an empty sleep call while a wake is about to come counts nothing new, and 
     await d.req('POST', `/v1/leases/${id}/sleep`, { wakeAt: once.wake });
     for (const at of [once.wake - 30_000, once.wake + 30_000]) {
       c.t = at;
-      assert.equal((await d.req('POST', `/v1/leases/${id}/sleep`, {})).status, 200);
+      assert.deepEqual(await d.req('POST', `/v1/leases/${id}/sleep`, {}), { status: 409, body: { error: 'waking' } });
       assert.deepEqual(sleeping(), once);
     }
     // Told to wake by a host whose clock is ahead: its wake is still to come when the next call arrives.
@@ -253,6 +253,32 @@ test('an empty sleep call while a wake is about to come counts nothing new, and 
     d.ledger.setSleeping(id, undefined);
     await d.req('POST', `/v1/leases/${id}/sleep`, {});
     assert.deepEqual(sleeping(), { slept: 0, since: c.t, wake: c.t + 5 * HOUR });
+  } finally {
+    d.close();
+  }
+});
+
+test('a host that answers an empty sleep call with a wake that is due leaves nobody thinking the home sleeps', async () => {
+  let due = false;
+  const d = await rig({ api: (real) => ({ ...real, sleep: async (id, ask) => {
+    const lease = await real.sleep!(id, ask);
+    return due ? { ...lease, sleep: { ...lease.sleep!, wakeAt: d.host.clock.t } } : lease;
+  } }) as HostApi });
+  try {
+    const id = await d.rent(5);
+    const sleep = () => d.req('POST', `/v1/leases/${id}/sleep`, {});
+    assert.equal((await sleep()).status, 200);
+    await d.req('POST', `/v1/leases/${id}/wake`);
+    d.host.clock.t += HOUR;
+    const before = d.ledger.get(id)!.sleeping;
+    due = true;
+    assert.deepEqual(await sleep(), { status: 409, body: { error: 'waking' } });
+    assert.deepEqual(d.ledger.get(id)!.sleeping, before, 'and no sleep is counted');
+    due = false;
+    d.host.store.put({ ...d.host.store.get(id)!, sleep: undefined } as Lease);
+    assert.equal((await sleep()).status, 200, 'an honest answer is taken as before');
+    due = true;
+    assert.equal((await sleep()).status, 200, 'asleep by the door\'s own record: the host\'s word changes nothing');
   } finally {
     d.close();
   }

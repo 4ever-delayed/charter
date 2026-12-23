@@ -3,7 +3,7 @@ import { HostError, type HostApi } from '../tenant/host-api.js';
 import { parseSleep } from '../sleep.js';
 import type { Lease } from '../types.js';
 import { slidingLimit } from './limit.js';
-import { calling, fellAsleep, stopCounting, type SleepRecord } from './sleep-record.js';
+import { calling, fellAsleep, stopCounting, surelyAsleep, wakeIsDue, type SleepRecord } from './sleep-record.js';
 
 /** Sleep and wake calls one lease may make in an hour, together: each wake makes a box on the host. */
 export const SLEEP_CALLS_PER_HOUR = 12;
@@ -109,7 +109,12 @@ export function mountSleep(app: express.Express, d: SleepRoutesDeps): void {
       // A home that slept before the door kept records may have a schedule that only the host knows.
       (before, sent, lease) => fellAsleep(before ?? (first ? undefined : { slept: 0, unsure: sent }), sent, d.now(), ask, lease.sleep),
       () => { if (first) d.notSlept(id); },
-    );
+    ).then((lease) => {
+      // Nothing is counted for such a home, so its hours may be paid as awake: the renter hears that it wakes, and asks again.
+      if (ask.wakeAt !== undefined || !isLeaseOf(id, lease) || !wakeIsDue(lease.sleep, d.now()) || surelyAsleep(d.record(id), d.now())) return lease;
+      d.seen(id, lease);
+      throw new HostError(409, 'waking');
+    });
   }));
 
   app.post('/v1/leases/:id/wake', handle((api, id, _req, res) => {
