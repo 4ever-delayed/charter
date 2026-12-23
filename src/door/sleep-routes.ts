@@ -20,6 +20,8 @@ export interface SleepRoutesDeps {
   paidBy: (leaseId: string) => 'grant' | 'allowance' | undefined;
   /** Told the lease as the host answered it, so the next status read shows it. */
   seen: (leaseId: string, lease: Lease) => void;
+  /** The lease as payers are shown it: never an earlier paid time than was paid for. */
+  shown: (leaseId: string, lease: Lease) => Lease;
   /** Marks a lease as one whose paid time may have been rescaled. True when it was not marked before. */
   slept: (leaseId: string) => boolean;
   /** Takes that mark back: the host refused, so nothing was rescaled. */
@@ -46,7 +48,7 @@ export function mountSleep(app: express.Express, d: SleepRoutesDeps): void {
       const lease = await asked;
       if (typeof lease !== 'object' || lease === null || lease.id !== id || typeof lease.state !== 'string') return void res.status(502).json({ error: 'bad_host_answer' });
       d.seen(id, lease);
-      res.json({ lease });
+      res.json({ lease: d.shown(id, lease) });
     } catch (e) {
       if (!(e instanceof HostError)) return void res.status(502).json({ error: 'host_unreachable' });
       // A host from before sleep has no such route; one with it off says so. The lease is fine on both.

@@ -32,3 +32,6 @@ pub mod risk;
 
 /// Kind 12: an ended allowance's credit, sent back to the person.
 pub mod refund;
+
+/// Kind 13: the paid time a payer is shown, never before what the paid ticks bought.
+pub mod floor;

@@ -1,0 +1,21 @@
+//! Kind 13: the earliest paid time a host may be shown to say. What the rule means is specs/Floor.antt.
+
+use crate::Shown;
+
+/// The rule. `opened` is when the door opened the lease, `interval` the offer's interval in milliseconds, `ticks` how many
+/// ticks the door has paid the host on it, and `said` the paid time the host names (0 when it names none).
+#[total]
+pub fn decide(opened: u64, interval: u64, ticks: u64, said: u64) -> Shown
+    ensures decides { result ≡ specs.decide_floor opened interval ticks said }
+    ensures shows { (until : ℕ) → result ≡ types.Show until → specs.Shows opened interval ticks said until }
+{
+    let Some(paid) = interval.checked_mul(ticks) else { return Shown::ShowBig; };
+    if opened > u64::MAX - paid {
+        return Shown::ShowBig;
+    }
+    let floor = opened + paid;
+    if said > floor {
+        return Shown::Show(said);
+    }
+    Shown::Show(floor)
+}

@@ -3,6 +3,7 @@ import { basename, dirname } from 'node:path';
 import { CORE_CHECK_MS, CORE_PROGRAM, CORE_WAIT_MS, CoreClient, reportMissing } from '../core/client.js';
 import { modeOf, RULES, type CoreMode, type CoreRule } from '../core/rules.js';
 import { depositAnswerText, depositFields, type DepositAnswer, type DepositQuestion, type TimeoutAnswer } from './deposit-rule.js';
+import { floorAnswerText, floorFields, type FloorAnswer, type FloorQuestion } from './floor-rule.js';
 import { payoutAnswerText, payoutFields, type PayoutAnswer, type PayoutQuestion } from './payout-rule.js';
 import { riskAsks, type RiskQuestion } from './risk-rule.js';
 import { sweepAnswerText, type SweepAnswer } from './sweep.js';
@@ -14,7 +15,7 @@ export { CORE_ANSWER_MS, CORE_CHECK_MS, CORE_PROGRAM, CORE_RESTART_MS, CORE_SHAD
 export const CORE_STATE_FILE = 'core-state.json';
 /**
  * In shadow: the last difference seen (`CoreDiffer`), of any kind: a tick the door's book allowed that kind 2 refuses, or an
- * answer of kind 3, 4, 8, 9 or 11 other than the door's. Read by deploy/ops/charter-core-check.sh, which alerts on it under the key
+ * answer of kind 3, 4, 8, 9, 11 or 13 other than the door's. Read by deploy/ops/charter-core-check.sh, which alerts on it under the key
  * `core-shadow`. No such file while there has been none.
  */
 export const CORE_DIFFERS_FILE = 'core-differs.json';
@@ -45,6 +46,8 @@ export const REFERRAL = RULES[7]!;
 export const SWEEP = RULES[8]!;
 /** Kind 11: what the door has at risk with a host, and with its standing. */
 export const CAPITAL = RULES[10]!;
+/** Kind 13: the paid time a payer is shown. */
+export const FLOOR = RULES[12]!;
 
 /**
  * Kind 2 (CHARTER_CORE_RANGES), asked of the same program as kind 1. In shadow (`ask`) nothing waits for it. In charge
@@ -121,6 +124,17 @@ export interface RiskCore {
   held(why: string): void;
 }
 
+/**
+ * Kind 13 (CHARTER_CORE_FLOOR), asked of the same program about the paid time a payer is shown. In shadow (`ask`) nothing
+ * waits for it. In charge (`decide`) a lease is shown only on its yes to the door's own time.
+ */
+export interface FloorCore {
+  inCharge: boolean;
+  ask(leaseId: string, q: FloorQuestion, ours: FloorAnswer): void;
+  /** True only when `ours` is a `show` and the program says the same. Never throws. */
+  decide(leaseId: string, q: FloorQuestion, ours: FloorAnswer): Promise<boolean>;
+}
+
 /** CHARTER_CORE: unset or `off` (nothing runs), `shadow` (asked, and only logged), or `on` (in charge: no voucher without its yes). */
 export function coreMode(v: string | undefined): 'off' | 'shadow' | 'on' {
   return modeOf(TICK, { [TICK.setting]: v });
@@ -194,6 +208,8 @@ export class CoreShadow {
   readonly sweeps: SweepCore | undefined;
   /** Kind 11, on this program; undefined while CHARTER_CORE_CAPITAL is off. */
   readonly risks: RiskCore | undefined;
+  /** Kind 13, on this program; undefined while CHARTER_CORE_FLOOR is off. */
+  readonly floors: FloorCore | undefined;
 
   constructor(
     private readonly o: {
@@ -215,6 +231,8 @@ export class CoreShadow {
       sweep?: CoreMode;
       /** CHARTER_CORE_CAPITAL. */
       capital?: CoreMode;
+      /** CHARTER_CORE_FLOOR. */
+      floor?: CoreMode;
       /** CHARTER_CORE, for the hourly summary. Unsaid: `on` when `inCharge`, else `off` when another setting is given, else `shadow`. */
       tick?: CoreMode;
       /** CORE_DIFFERS_FILE: differences seen in shadow, alerted on. */
@@ -290,6 +308,13 @@ export class CoreShadow {
       },
       held: (why) => this.held(why),
     };
+    const floor = o.floor ?? 'off';
+    this.floors = floor === 'off' ? undefined : {
+      inCharge: floor === 'on',
+      ask: (id, q, ours) => this.shadowAsk(FLOOR, id, floorFields(q), floorAnswerText(ours), `lease ${id}`),
+      decide: (id, q, ours) =>
+        this.agrees(FLOOR, id, floorFields(q), floorAnswerText(ours), 'show' in ours, `charter-core gave no yes to ${floorAnswerText(ours)} for lease ${id}`, 'a paid time was not checked'),
+    };
     this.hourly = setInterval(() => this.summary(), HOUR_MS);
     this.hourly.unref();
     if (this.charge) {
@@ -314,7 +339,7 @@ export class CoreShadow {
   }
 
   /**
-   * In shadow, for kinds 3, 4, 8, 9 and 11: asks, and an answer other than the door's is written down and alerted on, naming what it
+   * In shadow, for kinds 3, 4, 8, 9, 11 and 13: asks, and an answer other than the door's is written down and alerted on, naming what it
    * was about as `about` says (`host <id>` unless said).
    */
   private shadowAsk(rule: CoreRule, who: string, fields: readonly bigint[], ours: string, about = `host ${who}`): void {
@@ -326,7 +351,7 @@ export class CoreShadow {
 
   /** Each setting but CHARTER_CORE, and its mode as given. */
   private settings(): Array<[string, CoreMode | undefined]> {
-    return [['CHARTER_CORE_RANGES', this.o.ranges], ['CHARTER_CORE_DEPOSIT', this.o.deposit], ['CHARTER_CORE_TIMEOUT', this.o.timeout], ['CHARTER_CORE_REFERRAL', this.o.referral], ['CHARTER_CORE_SWEEP', this.o.sweep], ['CHARTER_CORE_CAPITAL', this.o.capital]];
+    return [['CHARTER_CORE_RANGES', this.o.ranges], ['CHARTER_CORE_DEPOSIT', this.o.deposit], ['CHARTER_CORE_TIMEOUT', this.o.timeout], ['CHARTER_CORE_REFERRAL', this.o.referral], ['CHARTER_CORE_SWEEP', this.o.sweep], ['CHARTER_CORE_CAPITAL', this.o.capital], ['CHARTER_CORE_FLOOR', this.o.floor]];
   }
 
   private differs(host: string, q: RangeQuestion, said: RangeAnswer): void {

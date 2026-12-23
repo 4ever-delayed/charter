@@ -1567,6 +1567,24 @@ needs a newer charter-core`. The undo is the setting: remove it, or set `shadow`
 questions was answered as the door answered it, and every run came out as with the door alone. It also gave the door's own totals for
 a copy of the live records.
 
+### Kind 13: the paid time a payer is shown (`CHARTER_CORE_FLOOR`)
+
+Every payer (the home's own `charter-x402 renew`, `charter renew`, the lease page, the grant fund, the allowance biller) pays the next
+tick when `paidThrough` is about to run out, and that time comes from the host. A host that named an earlier one, or none, was paid tick
+after tick at once. So the door shows a lease with a paid tick by its own record too (`src/door/floor-rule.ts`): never an earlier paid
+time than the opening plus one interval for each tick it paid, always `running` until the host says it is over, and asleep only when it
+was put to sleep through the door. The read also carries `paidAtLeast`, that earliest time. This holds with the setting off.
+`charter-core` answers the time as kind 13: `show <time>` or `no too_big`.
+
+- **Off (unset) or `shadow`:** the door shows its own time. In `shadow` it also asks `charter-core` and writes both answers to
+  `core-shadow.jsonl` as `"rule":"floor"`; a difference alerts under the key `core-shadow`. The same time is asked about once.
+- **`on`:** `GET /v1/leases/:id` answers 503 `retry_later` with no yes to the door's own time, and payers read again before they pay.
+  `core-state.json` says "a paid time was not checked". A paid tick is answered at once, since its money has moved, and so are sleep and wake.
+
+**What is left.** Payers keep a sleeping home 12 to 18 paid hours ahead. For a home that has been put to sleep, a host can still say it
+is asleep and short of time, and draw about that many hours early, once. The host's too-late time is not limited here either.
+With `on`, a program without kind 13 stops the door at start with `CHARTER_CORE_FLOOR needs a newer charter-core`. The undo is the setting.
+
 ### Kind 12: an ended allowance's refund (`CHARTER_CORE_REFUND`)
 
 When an allowance ends the biller revokes the permission, books what the chain shows was pulled, and sends the credit back

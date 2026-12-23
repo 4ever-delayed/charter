@@ -15,7 +15,7 @@ const REFERRAL = RULES[7]!;
 const SWEEP = RULES[8]!;
 const PAID = RULES[9]!;
 /** A kind that no program answers yet. */
-const LATER: CoreRule = { kind: 13, name: 'later', setting: 'CHARTER_CORE_LATER', check: { fields: [1n], answer: 'yes' } };
+const LATER: CoreRule = { kind: 14, name: 'later', setting: 'CHARTER_CORE_LATER', check: { fields: [1n], answer: 'yes' } };
 /** A program from before kind 2: it answers kind 1 alone. */
 const KIND_1_ONLY = FAKE_CORE.replace("if (l.startsWith('2 '))", 'if (false)').replace("if (l.startsWith('3 '))", 'if (false)').replace("if (l.startsWith('4 '))", 'if (false)');
 /** A program from before kind 3: it answers kinds 1 and 2. */
@@ -28,6 +28,9 @@ const KIND_7_ONLY = FAKE_CORE.replace("if (l.startsWith('8 '))", 'if (false)').r
 const KIND_8_ONLY = FAKE_CORE.replace("if (l.startsWith('9 '))", 'if (false)').replace("if (l.startsWith('10 '))", 'if (false)');
 /** A program from before kind 10: it answers kinds 1 to 9. */
 const KIND_9_ONLY = FAKE_CORE.replace("if (l.startsWith('10 '))", 'if (false)');
+
+/** A program from before kind 13: it answers kinds 1 to 12. */
+const KIND_12_ONLY = FAKE_CORE.replace("if (l.startsWith('13 '))", 'if (false)');
 
 /** A program from before kinds 11 and 12: it answers kinds 1 to 10. */
 const KIND_10_ONLY = FAKE_CORE.replace("if (l.startsWith('11 '))", 'if (false)').replace("if (l.startsWith('12 '))", 'if (false)');
@@ -54,6 +57,7 @@ test('RULES: kind 1 is the tick rule under CHARTER_CORE, with the first example 
   assert.deepEqual(PAID, { kind: 10, name: 'paid', setting: 'CHARTER_CORE_PAID', check: { fields: [1000n, 3_600_000n, 12n], answer: 'until 43201000' } });
   assert.deepEqual(RULES[10], { kind: 11, name: 'capital', setting: 'CHARTER_CORE_CAPITAL', check: { fields: [0n, 500_000n, 13_000n, 5000n, 9000n], answer: 'risk 487000' } });
   assert.deepEqual(RULES[11], { kind: 12, name: 'refund', setting: 'CHARTER_CORE_REFUND', check: { fields: [161_000n, 1n, 0n], answer: 'refund 161000' } });
+  assert.deepEqual(RULES[12], { kind: 13, name: 'floor', setting: 'CHARTER_CORE_FLOOR', check: { fields: [1000n, 3_600_000n, 2n, 1n], answer: 'show 7201000' } });
   assert.deepEqual(RULES.map((r) => r.kind), RULES.map((_, i) => i + 1), 'kinds count up from 1');
 });
 
@@ -226,9 +230,15 @@ test('a setting that is `on` ahead of the binary stops the process', async () =>
   } finally {
     ten.core.stop();
   }
+  const twelve = client(nodeProgram(KIND_12_ONLY));
+  try {
+    await assert.rejects(requireRules(twelve.core, { CHARTER_CORE_FLOOR: 'on' }), /^Error: CHARTER_CORE_FLOOR needs a newer charter-core$/);
+  } finally {
+    twelve.core.stop();
+  }
   const now = client();
   try {
-    await requireRules(now.core, { CHARTER_CORE: 'on', CHARTER_CORE_RANGES: 'on', CHARTER_CORE_DEPOSIT: 'on', CHARTER_CORE_TIMEOUT: 'on', CHARTER_CORE_REFERRAL: 'on', CHARTER_CORE_SWEEP: 'on', CHARTER_CORE_PAID: 'on', CHARTER_CORE_CAPITAL: 'on', CHARTER_CORE_REFUND: 'on' });
+    await requireRules(now.core, { CHARTER_CORE: 'on', CHARTER_CORE_RANGES: 'on', CHARTER_CORE_DEPOSIT: 'on', CHARTER_CORE_TIMEOUT: 'on', CHARTER_CORE_REFERRAL: 'on', CHARTER_CORE_SWEEP: 'on', CHARTER_CORE_PAID: 'on', CHARTER_CORE_CAPITAL: 'on', CHARTER_CORE_REFUND: 'on', CHARTER_CORE_FLOOR: 'on' });
   } finally {
     now.core.stop();
   }
