@@ -199,11 +199,12 @@ contract says that it can't.
 | `body_ms`: the whole body, from the end of the head. The same again for the whole answer | 30 s | Closed, with no answer |
 | `idle_ms`: from the end of an answer to the next first byte. Caddy waits 2 minutes, so this is more | 125 s | Closed |
 | `body`: bytes in a body | 163,840 | 413 `{"error":"bad_request"}`, from the length alone if it is said, and closed |
-| `connections` at once | 512 | 503 `{"error":"capacity"}`, and closed. 64 of these at once have a second to read it, and any more are closed at once |
+| `connections` at once | 128 | 503 `{"error":"capacity"}`, and closed. 64 of these at once have a second to read it, and any more are closed at once |
+| `requests` on one connection | 1,000 | The last is answered as any other, with `Connection: close`, and closed. What came behind it gets no answer, and was not looked at |
 | A head of 16,384 bytes | | 400 `{"error":"bad_request"}`, and closed |
 
 - A head or a length that is refused gets that 400, and so does a request that does not name one `Host`. HTTP/1.0 may name none.
-- It closes after a refusal, after HTTP/1.0, and after `Connection: close`. The last answer says `Connection: close`. Then it
+- It closes after a refusal, after HTTP/1.0, after `Connection: close`, and after the last request of a connection. The last answer says `Connection: close`. Then it
   reads on for at most a second and 1 MiB, since a close with bytes unread can destroy the answer. A client that sends more
   after a 413 may not see it.
 - `Expect: 100-continue` gets its 100 if the body is wanted and none of it came. Any other `Expect` is passed over, where Node
@@ -218,12 +219,24 @@ contract says that it can't.
   handler.
 - Memory: 512 connections that each hold back the end of a body of 163,000 bytes took 263 MB in all when it came in
   chunks of one byte, and 226 MB in one chunk. Whoever sets a limit adds to this what the handler and its answers take.
-- A connection keeps most of what its largest requests took until it ends, as each thread has a heap of its own. 50 connections that
-  lasted, and echoed bodies of up to 160 KB, held 96 MB, and 512 held 864 MB. So `connections` has to fit the memory there is.
-- One hour under load (`docs/rattle-stage-2-report.md`): 89.6 million calls from 50 clients, one in ten hostile, and no wrong answer.
-  Memory went from 120 MB after 5 minutes to 149 MB, which is more than the 10% that the run allowed, and was 4 MB once they had left.
+- A connection keeps most of what its largest requests took until it ends, as each thread has a heap of its own. That is why it ends
+  after `requests`. This is the most that `base-serve` took while each connection echoed 999 bodies of random length, up to `body`:
 
-`base-serve <port> [head_ms body_ms idle_ms connections]` writes its port to its output, and Linux chooses one for 0.
+  | Bodies | 128 connections | 256 connections |
+  |---|---|---|
+  | One long string | 225 MB | 444 MB |
+  | The same, in chunks | 358 MB | 710 MB |
+  | `[1,1,..]`, the most values for its bytes | 450 MB | 828 MB |
+
+  So `usual()` has 128. These are the heaviest bodies we tried, and a handler that keeps more than this one does needs more: whoever
+  sets `connections` has to fit it to the memory there is. After the third kind about 90 MB stayed when all had left. It did not
+  grow when the same came twice more.
+- Before there was a limit on `requests`, one hour under load failed its test: memory went from 120 MB after 5 minutes to 149 MB, and
+  10% more was allowed. With it, and ten times as many large bodies, it stayed at 100 MB for 20 minutes, where it
+  had gone from 113 to 155 MB.
+- The hour again, with the limit (`docs/rattle-stage-2-report.md`): HOUR2.
+
+`base-serve <port> [head_ms body_ms idle_ms connections requests]` writes its port to its output, and Linux chooses one for 0.
 `GET /v1/health` gives `{"ok":true}`, `POST /echo` the JSON it was sent, a body that is not JSON 400 `{"error":"bad_request"}`,
 and anything else 404 `{"error":"not_found"}`. Unlike Express it takes a path only as it is written here, reads JSON whatever
 its `Content-Type`, and takes a number, a string, `true`, `false` or `null` alone.

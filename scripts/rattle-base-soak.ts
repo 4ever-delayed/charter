@@ -22,6 +22,8 @@ const WARM_UP = 5;
 /** The limits that base-serve has when it is given none, and how much later than these it may close. */
 const [HEAD_MS, BODY_MS, SLACK] = [10_000, 30_000, 4_000];
 const BODY = 163_840;
+/** After so many requests it closes a connection, and says so in the last answer. */
+const REQUESTS = 1_000;
 
 const [folder, port, seconds, seed = Date.now() % 1_000_000] = [process.argv[2]!, ...process.argv.slice(3).map(Number)] as [string, number, number, number?];
 if (!folder || !port || !seconds) throw new Error('rattle-base-soak <folder> <port> <seconds> [seed]');
@@ -35,6 +37,8 @@ const bytes = (text: string): string => Buffer.from(text).toString('latin1');
 function answer(status: number, body: string, { closes = false, isHead = false } = {}): string {
   return `HTTP/1.1 ${status} \r\nContent-Type: application/json; charset=utf-8\r\n${closes ? 'Connection: close\r\n' : ''}Content-Length: ${body.length}\r\n\r\n${isHead ? '' : body}`;
 }
+/** The same answer, on a connection that then closes. */
+const closing = (wanted: string): string => wanted.replace('\r\nContent-Length: ', '\r\nConnection: close\r\nContent-Length: ');
 const refusal = (status: number): string => answer(status, '{"error":"bad_request"}', { closes: true });
 const head = (...lines: string[]): string => [...lines, '', ''].join('\r\n');
 const HEALTH = head('GET /v1/health HTTP/1.1', 'Host: a');
@@ -93,6 +97,8 @@ function damaged(): string {
 class Client {
   text = '';
   isClosed = false;
+  /** How many right calls it has made. */
+  calls = 0;
   private wake: () => void = () => {};
   private constructor(readonly socket: Socket) {
     socket.setNoDelay(true).setEncoding('latin1');
@@ -120,7 +126,7 @@ class Client {
   }
 }
 
-const total = { calls: 0, hostile: 0, wrong: 0, records: 0, saves: 0, stalls: 0 };
+const total = { calls: 0, hostile: 0, wrong: 0, records: 0, saves: 0, stalls: 0, closes: 0 };
 const examples: string[] = [];
 function wrong(what: string, sent: string, got: string): void {
   total.wrong++;
@@ -192,15 +198,18 @@ async function client(): Promise<void> {
         continue;
       }
       kept ??= await Client.open();
-      const [sent, wanted] = right();
+      const isLast = ++kept.calls === REQUESTS;
+      const [sent, usual] = right();
+      const wanted = isLast ? closing(usual) : usual;
       const started = performance.now();
       const isWhole = await kept.send(sent).until(wanted.length, SLACK);
       const ms = performance.now() - started;
       total.calls++;
       times[Math.min(times.length - 1, Math.round(ms * 100))]!++;
       longest = Math.max(longest, ms);
-      if (isWhole && kept.text === wanted) {
+      if (isWhole && kept.text === wanted && (!isLast || (await closed(kept)))) {
         kept.text = '';
+        if (isLast) { total.closes++; kept = undefined; }
       } else {
         wrong('a right call', sent, kept.text);
         kept.socket.destroy();

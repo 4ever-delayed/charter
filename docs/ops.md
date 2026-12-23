@@ -1685,9 +1685,9 @@ another program and is in charge. `rattle/README.md` says what Rattle checked, w
 
 | Where | Runs | Skips |
 |---|---|---|
-| The Rattle host, with the `docker run` under "Changing it" | All 87 | None |
-| GitHub CI (`npm test`) | 80, the one that asks Docker among them. Counted in a container set up as CI is | 7: the six through Caddy, as CI's image has no Caddy, and the one on a full disk, which needs a small tmpfs |
-| A Mac | 1, that the programs were built from the source | 86, as the programs run on x86-64 Linux only |
+| The Rattle host, with the `docker run` under "Changing it" | All 89 | None |
+| GitHub CI (`npm test`) | 82, the one that asks Docker among them. Counted in a container set up as CI is | 7: the six through Caddy, as CI's image has no Caddy, and the one on a full disk, which needs a small tmpfs |
+| A Mac | 1, that the programs were built from the source | 88, as the programs run on x86-64 Linux only |
 
 So a change to the server, the client, the files or the egress Caddyfile is tested whole only by a run on the Rattle host.
 

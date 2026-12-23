@@ -45,12 +45,18 @@ pub struct Limits {
     pub body: usize,
     /// The most connections at once.
     pub connections: usize,
+    /// The most requests on one connection. The answer to the last says that it closes, and none counts as one.
+    ///
+    /// Each thread has a heap of its own, which keeps room for blocks of each size that it had, until it ends. So a
+    /// connection that never ended would hold more and more.
+    pub requests: usize,
 }
 
 impl Limits {
-    /// Caddy keeps a connection that is not in use for 2 minutes, so `idle_ms` is more.
+    /// Caddy keeps a connection that is not in use for 2 minutes, so `idle_ms` is more. So many `connections` with
+    /// the heaviest bodies we tried took under half of 1 GB (rattle/README.md).
     pub fn usual() -> Limits {
-        Limits { head_ms: 10000, body_ms: 30000, idle_ms: 125000, body: 163840, connections: 512 }
+        Limits { head_ms: 10000, body_ms: 30000, idle_ms: 125000, body: 163840, connections: 128, requests: 1000 }
     }
 }
 
@@ -180,6 +186,7 @@ where
     }
     // What came and was not taken yet.
     let mut buffer: Vec<u8> = Vec::new();
+    let mut left = limits.requests;
     loop {
         let request = match read_head(stream, &mut buffer, after(limits.head_ms)?) {
             Ok(request) => request,
@@ -191,7 +198,8 @@ where
             Err(bad) => return refuse(stream, bad, is_head, limits),
         };
         let answer = handler(&request, body.as_slice());
-        if request.is_old || says(request.headers.as_slice(), b"connection", b"close") {
+        left = left.saturating_sub(1);
+        if left == 0 || request.is_old || says(request.headers.as_slice(), b"connection", b"close") {
             return send_last(stream, &answer, is_head, limits.body_ms);
         }
         send(stream, &answer, is_head, false, limits.body_ms)?;

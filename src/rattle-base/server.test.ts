@@ -19,16 +19,16 @@ import { PROGRAM, SLACK, caddy, freePort } from './serve.js';
 const skip = coreRunsHere();
 const LIMIT = 163_840;
 
-type Limits = { head: number; body: number; idle: number; connections: number };
+type Limits = { head: number; body: number; idle: number; connections: number; requests: number };
 /** Long enough that nothing here meets one by chance. */
-const LONG: Limits = { head: 60_000, body: 60_000, idle: 60_000, connections: 512 };
+const LONG: Limits = { head: 60_000, body: 60_000, idle: 60_000, connections: 512, requests: 1_000_000 };
 
 type Server = { port: number; pid: number; alive: () => boolean };
 
 /** A base-serve on a free port of 127.0.0.1, which is stopped when the test ends. With a folder it also keeps files there. */
 async function serve(t: TestContext, limits: Partial<Limits> = {}, folder?: string): Promise<Server> {
-  const { head, body, idle, connections } = { ...LONG, ...limits };
-  const child = spawn(PROGRAM, [...(folder === undefined ? [] : ['keep', folder]), '0', head, body, idle, connections].map(String), { stdio: ['ignore', 'pipe', 'inherit'] });
+  const { head, body, idle, connections, requests } = { ...LONG, ...limits };
+  const child = spawn(PROGRAM, [...(folder === undefined ? [] : ['keep', folder]), '0', head, body, idle, connections, requests].map(String), { stdio: ['ignore', 'pipe', 'inherit'] });
   t.after(async () => {
     if (child.exitCode !== null || child.signalCode !== null) return;
     child.kill('SIGKILL');
@@ -130,6 +130,14 @@ async function isAnsweredWithin(port: number, ms: number): Promise<boolean> {
   return false;
 }
 
+/** So many clients that send half a head, once each has its place. A connection is open for its client before the server
+ *  takes it, and when many come at once the server may take a later one first. */
+async function stalling(server: { port: number; pid: number }, count: number): Promise<Client[]> {
+  const clients = await Promise.all(Array.from({ length: count }, async () => (await Client.open(server.port)).send('GET /v1')));
+  for (const until = performance.now() + 30_000; measure(server.pid).threads < 1 + count; await sleep(20)) assert.ok(performance.now() < until, 'not all have a place');
+  return clients;
+}
+
 /** The CPU time that a process has used, in user and system. Linux counts it in hundredths of a second here. */
 function cpuMs(pid: number): number {
   const fields = readFileSync(`/proc/${pid}/stat`, 'utf8').split(') ')[1]!.split(' ');
@@ -194,8 +202,8 @@ test('answers what the host\'s Express app answers', { skip }, async (t) => {
   assert.deepEqual(statuses, [200, 200, 200, 404, 404, 404, 404, 404, 200, 200, 200, 400, 413]);
 });
 
-test('base-serve takes a port, or a port and four limits, and nothing else', { skip }, () => {
-  for (const args of [[], ['x'], ['65536'], ['-1'], ['0', '1'], ['0', '1', '2', '3'], ['0', '1', '2', '3', '4', '5'], ['call', '0'], ['sign', 'x'], ['0', 'call'], ['keep'], ['keep', 'x'], ['keep', 'x', 'y'], ['0', 'keep', 'x'], ['keep', 'keep', 'x', '0']]) {
+test('base-serve takes a port, or a port and five limits, and nothing else', { skip }, () => {
+  for (const args of [[], ['x'], ['65536'], ['-1'], ['0', '1'], ['0', '1', '2', '3'], ['0', '1', '2', '3', '4'], ['0', '1', '2', '3', '4', '5', '6'], ['call', '0'], ['sign', 'x'], ['0', 'call'], ['keep'], ['keep', 'x'], ['keep', 'x', 'y'], ['0', 'keep', 'x'], ['keep', 'keep', 'x', '0']]) {
     assert.equal(spawnSync(PROGRAM, args, { timeout: 10_000 }).status, 2, JSON.stringify(args));
   }
 });
@@ -415,6 +423,53 @@ test('closes after HTTP/1.0 and after Connection: close, and says so', { skip },
   }
 });
 
+test('the last request that a connection may bring is answered with a close, and those behind it are not', { skip }, async (t) => {
+  const { port } = await serve(t, { requests: 5 });
+  const whole = [HEALTH, post('[1]'), chunked(['[1', ',2]']), HEALTH, post('[3]')];
+  const wanted = [OK, [200, '[1]'], [200, '[1,2]'], OK, [200, '[3]']];
+  const check = (got: Got[], what: string): void => {
+    assert.deepEqual(brief(got), wanted, what);
+    assert.deepEqual(got.map((it) => it.headers.connection), [undefined, undefined, undefined, undefined, 'close'], what);
+  };
+  // One after another. A client that then stays silent, and open, is told of the close.
+  const slow = await Client.open(port, { stays: true });
+  const end = once(slow.socket, 'end');
+  for (const [i, it] of whole.entries()) await slow.send(it).answers(i + 1);
+  await end;
+  check(await slow.answers(5), 'one after another');
+  slow.socket.destroy();
+  // With more behind it, up to what a server reads before it closes, in one write or while the last answer is on its way.
+  for (let i = 0; i < 20; i++) {
+    const behind = [HEALTH, HEALTH.repeat(1_000), post('x'.repeat(100_000)).repeat(8)][i % 3]!;
+    const client = await Client.open(port);
+    if (i % 2) client.send(whole.join('') + behind);
+    else {
+      client.send(whole.join(''));
+      await client.answers(5);
+      client.send(behind);
+    }
+    check(await client.all(), `${behind.length} bytes behind it`);
+  }
+  // A refusal still closes at once, and with one request, or none, each connection has one answer.
+  for (const requests of [1, 0]) {
+    const one = await serve(t, { requests });
+    const got = await (await Client.open(one.port)).send(HEALTH + HEALTH).all();
+    assert.deepEqual([brief(got), got[0]!.headers.connection], [[OK], 'close']);
+  }
+});
+
+test('with no limits given a connection may bring 1,000 requests, and 128 may be open', { skip }, async (t) => {
+  const child = spawn(PROGRAM, ['0'], { stdio: ['ignore', 'pipe', 'inherit'] });
+  t.after(() => child.kill('SIGKILL'));
+  const [line] = (await once(child.stdout, 'data')) as [Buffer];
+  const port = Number(line.toString());
+  const got = await (await Client.open(port)).send(HEALTH.repeat(1_001)).all();
+  assert.deepEqual([got.length, got.findIndex((it) => it.headers.connection === 'close')], [1_000, 999]);
+  const open = await stalling({ port, pid: child.pid! }, 128);
+  assert.deepEqual(brief(await (await Client.open(port)).all()), [[503, '{"error":"capacity"}']]);
+  for (const client of open) client.socket.destroy();
+});
+
 test('a client that is still sending gets its 413', { skip }, async (t) => {
   const { port } = await serve(t);
   for (let i = 0; i < 20; i++) {
@@ -508,7 +563,7 @@ function measure(pid: number): { threads: number; files: number; kib: number } {
 test('512 stalled clients: the 513th gets 503, and once they are gone a request is answered', { skip }, async (t) => {
   const server = await serve(t);
   const before = measure(server.pid);
-  const stalled = await Promise.all(Array.from({ length: 512 }, async () => (await Client.open(server.port)).send('GET /v1')));
+  const stalled = await stalling(server, 512);
   // As many as get time to read it: each gets it whole, though it is still sending.
   const refused = await Promise.all(Array.from({ length: 64 }, async () => (await Client.open(server.port)).send(LARGE)));
   for (const client of refused) {
@@ -578,7 +633,8 @@ test(`${STREAMS} random byte streams: every answer is whole, and the server goes
 // ---- Caddy
 
 test('behind Caddy', { skip: skip || (caddy() ? false : 'there is no caddy in PATH or CADDY') }, async (t) => {
-  const [server, theirs, port] = await Promise.all([serve(t), host(t), freePort()]);
+  // Each connection of Caddy ends after 7 requests, so it meets that many hundreds of times below.
+  const [server, theirs, port] = await Promise.all([serve(t, { requests: 7 }), host(t), freePort()]);
   const folder = mkdtempSync(join(tmpdir(), 'base-serve-'));
   // HTTP/2 without TLS, so that no certificate is made. Nothing listens on another address.
   writeFileSync(join(folder, 'Caddyfile'), `{
@@ -621,11 +677,18 @@ http://127.0.0.1:${port} {
     assert.deepEqual(await call(port, it), want, `${it.name}, HTTP/1.1`);
     if (it.body !== undefined) assert.deepEqual(await call(port, it, false), want, `${it.name}, HTTP/1.1 in chunks`);
   }
-  // Caddy keeps its connections to the server and uses them again.
-  const echo = CALLS.find((it) => it.name === 'JSON')!;
-  const want = await call(theirs, echo);
+  // Caddy keeps its connections to the server and uses them again, until the server says that one closes. No call fails then,
+  // a POST, which Caddy would not send twice, among them.
+  const calls = CALLS.filter((it) => ['JSON', 'health', 'a body of the most bytes'].includes(it.name));
+  const wants = await Promise.all(calls.map((it) => call(theirs, it)));
   let next = 0;
-  await Promise.all(Array.from({ length: 20 }, async () => { while (next++ < 2_000) assert.deepEqual(await callHttp2(echo, next % 2 === 0), want); }));
+  await Promise.all(Array.from({ length: 20 }, async () => {
+    while (next < 5_000) {
+      const i = next++;
+      const n = i % 50 ? i % 2 : 2;
+      assert.deepEqual(await callHttp2(calls[n]!, i % 4 < 2), wants[n], `call ${i}, ${calls[n]!.name}`);
+    }
+  }));
 });
 
 async function isAnsweredBy(port: number, ms: number): Promise<boolean> {

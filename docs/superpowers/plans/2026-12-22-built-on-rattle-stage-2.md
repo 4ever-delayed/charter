@@ -34,7 +34,7 @@ One run of 5 s each, on one machine, against a bare `node:http` server and not E
 - **Each of these needs Drew's yes, each time:** merging, anything on toonbox or hel1, any post. Building, proving and testing on the Rattle server in `/root/charter-stage2/` is approved; never touch `/srv/rattle`, and leave 2 CPUs for the live host there.
 - No foreign code and no axioms: either voids the theorem.
 - Every function in `json`, `http/head`, `http/body`, `lines` and `sha256` is under `#![never_panics]`. The socket and file layer uses no `unwrap`, `expect`, indexing that can fail, or `panic!`.
-- Every size that comes from outside has a limit, checked before memory is taken for it. Limits: head 16 KiB, body 160 KiB unless the caller gives less, JSON depth 64, 512 connections.
+- Every size that comes from outside has a limit, checked before memory is taken for it. Limits: head 16 KiB, body 160 KiB unless the caller gives less, JSON depth 64, 128 connections with 1,000 requests each (512 without a limit on requests, until the hour of Task 8 failed on memory).
 - Wording: "Rattle checked this rule" for what a contract states, and only that. Never "verified", "certified", "secure" or "guaranteed". No em dashes in anything that ships.
 - Where Rattle and TypeScript differ on an input, the difference is refused by Rattle, listed in `rattle/README.md`, and pinned by a test. No silent difference.
 - Programs are built only by `rattle/build.sh` on the Rattle server and committed with `rattle/bin/built.json`. Tests that need them skip elsewhere through `coreRunsHere()`. A skip is not a pass.
@@ -55,7 +55,7 @@ Each line's test is in the task named.
 - **Numbers.** `Int(i64)` for whole numbers within ±(2^53 - 1), written with no leading zero, fraction or exponent. Every other valid JSON number is `Raw`, its text kept as it came. No floating point, so no rounding. Charter's money is already decimal strings.
 - **Text is UTF-8.** Bytes that are not UTF-8, and a lone surrogate escape (`\ud800`), are refused. Node accepts both by replacing or keeping them. This is a listed difference.
 - **Repeated keys.** All are kept in order; `get` gives the last, as JavaScript does.
-- **A thread per connection,** at most 512, the next one answered 503 and closed. No async: Rattle's library has no reactor, and the door has far fewer callers than this.
+- **A thread per connection,** at most 128 (512 until Task 8), the next one answered 503 and closed. No async: Rattle's library has no reactor, and the door has far fewer callers than this.
 - **Idle connections close after 125 s,** longer than Caddy keeps them (120 s), so Caddy is always the side that closes and never sends a request into a closing connection.
 - **Outgoing HTTPS goes through Caddy on loopback, one listener for each fixed address** (the door, the facilitator, the RPC). It cannot serve addresses that are not known when it starts. See "Handed to stage 3".
 - **Signatures come from outside.** The client builds the exact message to sign and asks a signer on a Unix socket. Keys move only in stage 6.
@@ -188,7 +188,7 @@ The host checks a signature on every request from the door, over a text that has
 **Interfaces:**
 - Consumes: Task 1's `Json`, `read` and `write`; Task 4.
 - Produces:
-  - `pub struct Limits { head_ms: u64, body_ms: u64, idle_ms: u64, body: usize, connections: usize }` with `Limits::usual()` = 10,000, 30,000, 125,000, 163,840, 512
+  - `pub struct Limits { head_ms: u64, body_ms: u64, idle_ms: u64, body: usize, connections: usize, requests: usize }` with `Limits::usual()` = 10,000, 30,000, 125,000, 163,840, 128, 1,000 (Task 8 added `requests`, and lowered `connections` from 512)
   - `pub struct Answer { status: u16, headers: Vec<(String, String)>, body: Vec<u8> }` and `Answer::json(status: u16, v: &Json) -> Answer`
   - `pub fn serve<H>(listener: TcpListener, limits: Limits, handler: Arc<H>) -> io::Result<()> where H: Fn(&Request, &[u8]) -> Answer + Send + Sync + 'static`
   - `base-serve <port> [head_ms body_ms idle_ms connections]`, on 127.0.0.1 only: `GET /v1/health` gives `{"ok":true}`, `POST /echo` gives the JSON it was sent, anything else 404 `{"error":"not_found"}`, a body that is not JSON 400 `{"error":"bad_request"}`: the host's own answers (`finish` in `src/host/server.ts`).

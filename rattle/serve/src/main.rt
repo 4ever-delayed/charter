@@ -1,12 +1,12 @@
 //! base-serve: the server of rattle/base with a few routes, and its client, to test them (src/rattle-base/server.test.ts and
 //! client.test.ts). Nothing else uses it.
 //!
-//!     base-serve <port> [head_ms body_ms idle_ms connections]
+//!     base-serve <port> [head_ms body_ms idle_ms connections requests]
 //!
 //! It listens on 127.0.0.1 only, and first writes the port to its output, which Linux chooses if it is given as 0. It
 //! exits with 2 if its arguments are not these, or if it can't listen.
 //!
-//!     base-serve keep <folder> <port> [head_ms body_ms idle_ms connections]
+//!     base-serve keep <folder> <port> [head_ms body_ms idle_ms connections requests]
 //!
 //! The same, with two routes more, which keep the JSON that they are sent in files of that folder (`Keeper`). They are there
 //! for scripts/rattle-base-soak.ts.
@@ -155,12 +155,14 @@ fn read_arguments() -> Option<(Option<String>, u16, Limits)> {
     let mut limits = Limits::usual();
     let port = match numbers.as_slice() {
         &[port] => port,
-        &[port, head_ms, body_ms, idle_ms, connections] => {
+        &[port, head_ms, body_ms, idle_ms, connections, requests] => {
             limits.head_ms = head_ms;
             limits.body_ms = body_ms;
             limits.idle_ms = idle_ms;
             let Ok(connections) = usize::try_from(connections) else { return None; };
             limits.connections = connections;
+            let Ok(requests) = usize::try_from(requests) else { return None; };
+            limits.requests = requests;
             port
         }
         _ => return None,

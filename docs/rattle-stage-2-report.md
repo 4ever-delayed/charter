@@ -3,7 +3,8 @@
 For Drew, 2026-12-22. Nothing here is live. No Charter service uses this code yet, and it holds no key and moves no money.
 
 **In short.** The building blocks work. They were faster than what the host uses today, and gave no wrong answer in an hour under heavy load.
-That hour still failed its test: memory grew by 24%, and we had allowed 10%. It does not look like a leak (below). Stage 3 needs two decisions from you.
+That first hour still failed its test: memory grew by 24%, and we had allowed 10%. We found the cause, changed the code and ran the hour again:
+HOUR2. Stage 3 needs two decisions from you.
 
 ## What works
 
@@ -11,8 +12,10 @@ Rattle code that reads and writes JSON, answers and makes web requests, and save
 
 | Measured on the Rattle server | Result |
 |---|---|
-| One hour, 50 clients without a pause, one call in ten hostile, 2 CPUs and 1 GB | 89.6 million calls, 0 wrong. Same process throughout. All 3,600 records and the saved file were right |
-| Memory in that hour | 120 MB after the warm-up, 149 MB at the end, 4 MB once the clients had left. Threads and open files stayed level |
+| The first hour, 50 clients without a pause, one call in ten hostile, 2 CPUs and 1 GB | 89.6 million calls, 0 wrong. Same process throughout. All 3,600 records and the saved file were right |
+| Memory in that hour | **Failed:** 120 MB after the warm-up, 149 MB at the end. Threads and open files stayed level |
+| The second hour, the same load after the change | HOUR2 |
+| Memory in the second hour | HOUR2 |
 | Small requests, 50 at a time, against the host's current set-up (Express) | About 9 times as many a second: 105,000 against 11,600, and 82,000 against 8,800 with 1 KB |
 | Requests of 100 KB, 50 at a time | About twice as many: 4,400 against 2,200 |
 | One at a time | 2.6 and 3.2 times as many small ones, and about the same for 100 KB |
@@ -21,11 +24,12 @@ Rattle code that reads and writes JSON, answers and makes web requests, and save
 
 **No 24-hour run was done,** as you decided. A fault that needs many hours to show would not have been seen.
 
-**The memory.** Each connection keeps room for the largest requests it has had, about 2 MB, until it closes. With no large requests memory
-stayed level, and with ten times as many it had almost stopped growing after 20 minutes, at 155 MB. But 512 lasting connections with large
-requests took 864 MB, so each service needs a limit on connections that fits its memory.
+**The memory.** Each connection keeps room for the largest requests it has had until it closes, and in the first hour none ever closed. Now
+each closes after 1,000 requests, and the caller opens another. With ten times as many large requests, memory then stayed at 100 MB for 20
+minutes, where it had grown from 113 to 155 MB before. We also cut the connections allowed at once from 512 to 128: with the heaviest requests
+we tried, 256 took 828 MB of the 1 GB, and 128 took 450 MB. A service that keeps more for each request will need a lower limit still.
 
-**The speed** compares two test routes on one machine. Rattle used both CPUs and Express little more than one. Neither checked a signature,
+**The speed** was measured before that change. It compares two test routes on one machine. Rattle used both CPUs and Express little more than one. Neither checked a signature,
 and it was not the door's real traffic.
 
 ## What Rattle proved
@@ -41,7 +45,7 @@ and it was not the door's real traffic.
 That answers are the right ones, that time limits hold, what files look like after a kill, that a call is never sent twice, SHA-256, and
 the way out through Caddy. No proof covers speed, memory, or that a call ends. Nobody has tested a power cut.
 
-The Rattle server runs all 87 tests. GitHub should run 80, the one that needs Docker among them, and skip 7: six need Caddy, and one a tiny disk.
+The Rattle server runs all 89 tests. GitHub should run 82, the one that needs Docker among them, and skip 7: six need Caddy, and one a tiny disk.
 We counted that in a copy of its set-up, as this branch has not been there. A Mac runs 1, since the programs run on Linux only.
 
 ## What the compiler could not do
