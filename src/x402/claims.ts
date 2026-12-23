@@ -69,7 +69,9 @@ export function selectClaimable(channels: Channel[], now: number, idleMs = REFUN
  * it saw, so make one per process and call it with the full channel list on every round. The channels on
  * the first round are due at once, because how long they have waited is not known (a restart must not put
  * the collection off by another day); one first seen later starts its day then. A claim that failed leaves
- * `totalClaimed` where it was, so the channel is picked again next round.
+ * `totalClaimed` where it was, so the channel is picked again next round. The age is measured from the last
+ * change of `totalClaimed`, not from the oldest voucher owed, so the first voucher after a long unused spell
+ * may be collected when it is only minutes old, which only brings a collection forward.
  */
 export function overdueClaims(maxAgeMs: number): (channels: Channel[], now: number) => Channel[] {
   let seen = new Map<string, { claimed: string; since: number }>();

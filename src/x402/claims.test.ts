@@ -295,6 +295,14 @@ test('startClaims: a channel that is never quiet is claimed with collectAtLeastM
   assert.deepEqual(without([at(NOW + 86_400_000)], NOW + 86_400_000), []);
 });
 
+test('startClaims: the selector remembers across rounds, so a channel just collected is left alone', () => {
+  const daily = claimSelector({ collectAtLeastMs: COLLECT_AT_LEAST_MS });
+  const owing = channel({ lastRequestTimestamp: NOW });
+  assert.deepEqual(daily([owing], NOW), [owing]);
+  const after = channel({ lastRequestTimestamp: NOW + 600_000, totalClaimed: '15000', chargedCumulativeAmount: '20000' });
+  assert.deepEqual(daily([after], NOW + 600_000), []);
+});
+
 test('startClaims: a channel that is both quiet and overdue is given once', () => {
   const quiet = channel();
   assert.deepEqual(claimSelector({ collectAtLeastMs: COLLECT_AT_LEAST_MS })([quiet], NOW), [quiet]);
