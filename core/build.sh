@@ -123,6 +123,15 @@ as_many refused refunds-too-little "$(goals rules-refund-decide)" src/rules/refu
 as_many refused shows-an-early-time "$(goals rules-floor-decide)" src/rules/floor.rt 'if said > floor {' 'if said > 0 {'
 as_many refused forgets-a-tick "$(goals rules-floor-decide)" src/rules/floor.rt 'Shown::Show(floor)' 'Shown::Show(floor - interval)'
 as_many refused hides-a-later-time "$(goals rules-floor-decide)" src/rules/floor.rt 'return Shown::Show(said);' 'return Shown::Show(floor);'
+# And of a home that sleeps: its awake hours counted as asleep; the time after its last wake counted; an hour asleep that costs
+# nothing; the sleep left out; what is left stretched for a home that is awake, and not enough for one asleep; two numbers swapped.
+as_many refused sleeps-through-its-wakes "$(goals rules-floor-stretch)" src/rules/floor.rt '.checked_mul(every - awake)' '.checked_mul(every)'
+as_many refused sleeps-past-its-wake "$(goals rules-floor-stretch)" src/rules/floor.rt 'return Some(first);' 'return Some(now - since);'
+as_many refused sleeps-for-nothing "$(goals rules-floor-decide)" src/rules/floor.rt 'let more = saved / 12;' 'let more = saved / 11;'
+as_many refused forgets-the-sleep "$(goals rules-floor-decide)" src/rules/floor.rt 'let more = saved / 12;' 'let more = 0;'
+as_many refused stretches-an-awake-hour "$(goals rules-floor-decide)" src/rules/floor.rt 'if resting != 0 && end > now {' 'if end > now {'
+as_many refused stretches-too-little "$(goals rules-floor-decide)" src/rules/floor.rt '(end - now).checked_mul(12)' '(end - now).checked_mul(11)'
+as_many refused reads-another-number proofs/Lib.antt src/main.rt 'field(numbers, 5), field(numbers, 6)' 'field(numbers, 6), field(numbers, 5)'
 # The worked examples and the written-out claim are checked too.
 as_many refused a-false-example proofs/Guarantee.antt proofs/Guarantee.antt 'bytes "1 7 sign 55000\n"' 'bytes "1 7 sign 55001\n"'
 

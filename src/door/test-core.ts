@@ -21,10 +21,19 @@ export const FAKE_CORE = `require('readline').createInterface({ input: process.s
   }
   if (l.startsWith('13 ')) {
     const n = l.split(' ').map((x) => BigInt(x));
-    if (n.length !== 6) return process.stdout.write('1 0 no unreadable\\n');
-    const [, id, opened, interval, ticks, said] = n;
-    const floor = opened + interval * ticks;
-    return process.stdout.write('13 ' + id + (floor > top ? ' no too_big' : ' show ' + (said > floor ? said : floor)) + '\\n');
+    if (n.length !== 13) return process.stdout.write('1 0 no unreadable\\n');
+    const [, id, opened, interval, ticks, slept, since, wake, every, awake, now, resting, said] = n;
+    const plus = (x) => (x > 0n ? x : 0n);
+    let run = 0n;
+    if (since && now > since) {
+      if (!wake || now <= wake) run = now - since;
+      else if (wake >= since) run = wake - since + (every > awake ? ((now - wake) / every) * (every - awake) + plus(((now - wake) % every) - awake) : 0n);
+    }
+    const saved = (slept + run) * 11n;
+    const end = opened + interval * ticks + saved / 12n;
+    const floor = resting && end > now ? now + (end - now) * 12n : end;
+    const big = saved > top || floor > top || end > top;
+    return process.stdout.write('13 ' + id + (big ? ' no too_big' : ' show ' + (said > floor ? said : floor)) + '\\n');
   }
   if (l.startsWith('12 ')) {
     const n = l.split(' ').map((x) => BigInt(x));

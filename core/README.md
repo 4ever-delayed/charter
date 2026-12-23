@@ -78,9 +78,12 @@ kind, id, the total of the hosts counted before, and for each host counted now w
 withdrawn, and what it has charged. It answers `risk <total>`, where a host that has charged more counts as 0, or `no too_big`.
 The numbers of kind 12 are: kind, id, the credit the biller holds, 1 when the permission is closed, and 0 when no refund is
 out whose outcome is not known. It answers `refund <credit>`, `no open`, `no sent` or `no nothing` (no credit). The numbers of kind 13 are:
-kind, id, when the door opened the lease, the interval in milliseconds, the ticks the door has paid the host on it, and the paid
-time the host names (0 for none). It answers `show <time>`, the later of the host's time and the opening plus the interval times the
-ticks, or `no too_big` (the product or the sum past 64 bits). It runs on x86-64 Linux with AVX2
+kind, id, when the door opened the lease, the interval in milliseconds, the ticks the door has paid the host on it, how long the home
+slept before the sleep being counted, when that sleep began, its first wake, the period of its schedule and the awake part of it (0 for
+each that there is none of), the time now, 1 when the home is shown asleep, and the paid time the host names (0 for none). It answers
+`show <time>` or `no too_big` (a product or a sum past 64 bits). The time is the later of the host's and the door's: the opening, plus the
+interval times the ticks, plus eleven twelfths of the time asleep, and when the home is shown asleep what is left of that lasts twelve
+times as long. It runs on x86-64 Linux with AVX2
 only.
 
 | Path | What it is |
@@ -110,7 +113,8 @@ sent, it answers `until` only when the rate is more than 0, and then with exactl
 rate (kind 10); and given the numbers it is sent, every total it answers is exactly the total before and, for each host, its
 deposits less its charges or 0 (kind 11); and given the numbers it is sent, it answers `refund` only when the permission is
 closed and no refund is out, and then with exactly the credit, more than 0 (kind 12); and given the numbers it is sent,
-every paid time it answers is at least the opening plus one interval for each tick, and at least what the host named (kind 13).
+every paid time it answers is at least the opening plus one interval for each tick and eleven twelfths of the time asleep, with what
+is left stretched twelve times while the home is shown asleep, and at least what the host named (kind 13).
 
 **What that does not say:** that the process makes only those system calls, since Rattle's runtime makes its own to start, to get
 memory and to exit; that the door sends true numbers, or obeys; that the door's book of which tick owns each part
